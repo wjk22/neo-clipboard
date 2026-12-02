@@ -381,3 +381,60 @@ func TestDetails(t *testing.T) {
 		t.Errorf("files:\n%s", got)
 	}
 }
+
+func TestMarks(t *testing.T) {
+	m, s := open(t)
+	add(t, s, store.New{Content: "Rechnung Müller GmbH\nBetrag 120 EUR", Title: "Rechnung-4711.pdf", Tags: []string{"invoice", "inbox"}})
+	m.Open(nil)
+	if got := m.Marks("Rechnung Müller GmbH"); got != nil {
+		t.Errorf("no search marks %v", got)
+	}
+
+	// A word of the search is marked where it starts a word, whatever its
+	// capitals and accents, and not inside a word.
+	m.SetQuery("rech mull 12")
+	if len(m.Entries) != 1 {
+		t.Fatalf("found %d entries", len(m.Entries))
+	}
+	for text, want := range map[string][]Mark{
+		"Rechnung Müller GmbH Betrag 120 EUR": {{0, 4}, {9, 13}, {28, 30}},
+		"Abrechnung, Vermüller, 312":          nil,
+		"RECHNUNG-4711.pdf (müller)":         {{0, 4}, {19, 24}}, // the accent as a mark of its own belongs to its letter
+		"":                                    nil,
+	} {
+		if got := m.Marks(text); !reflect.DeepEqual(got, want) {
+			t.Errorf("Marks(%q) = %v, want %v", text, got, want)
+		}
+	}
+
+	// Of two words that start alike the longer is marked; a word with signs
+	// in it is looked for by its parts.
+	m.SetQuery("re rechnung-47")
+	if got := m.Marks("Rechnung-4711.pdf, Rest"); !reflect.DeepEqual(got, []Mark{{0, 8}, {9, 11}, {19, 21}}) {
+		t.Errorf("marks %v", got)
+	}
+
+	// A tag named with its # is marked whole in the line of tags, a word
+	// where it starts one.
+	m.SetQuery("#inbox inv")
+	if len(m.Entries) != 1 {
+		t.Fatalf("found %d entries", len(m.Entries))
+	}
+	if got := m.TagMarks("#inbox #invoice #app:chrome"); !reflect.DeepEqual(got, []Mark{{0, 6}, {8, 11}}) {
+		t.Errorf("tag marks %v", got)
+	}
+	m.SetQuery("#inbox in")
+	if got := m.TagMarks("#inbox #invoice"); !reflect.DeepEqual(got, []Mark{{0, 6}, {8, 10}}) {
+		t.Errorf("tag marks %v", got)
+	}
+
+	// A search that can't be read yet leaves the list, and its marks.
+	m.SetQuery("#inbox in @!2026-13")
+	if m.Note == "" || !reflect.DeepEqual(m.Marks("in"), []Mark{{0, 2}}) {
+		t.Errorf("note %q, marks %v", m.Note, m.Marks("in"))
+	}
+	m.Open(nil)
+	if got := m.TagMarks("#inbox"); got != nil {
+		t.Errorf("opened anew, marks %v", got)
+	}
+}

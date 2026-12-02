@@ -6,6 +6,7 @@ import (
 	_ "image/png"
 	"os"
 	"sync"
+	"unicode/utf8"
 
 	"gioui.org/layout"
 	"gioui.org/op"
@@ -13,6 +14,7 @@ import (
 	"gioui.org/widget"
 	"golang.org/x/image/draw"
 
+	"github.com/wjk22/neo-clipboard/internal/popup"
 	"github.com/wjk22/neo-clipboard/internal/store"
 )
 
@@ -63,19 +65,31 @@ func (u *UI) preview(gtx C) D {
 			gtx.Constraints.Min = image.Point{}
 			if !code {
 				// Ordinary writing wraps at words, in the ordinary font.
-				d := t.label(gtx, spanText(lines[i]), sizeText, t.Pal.Text, face, 0)
+				line := spanText(lines[i])
+				d := t.marked(gtx, line, sizeText, t.Pal.Text, face, 0, u.M.Marks(line))
 				d.Size.Y = max(d.Size.Y, ten.Size.Y)
 				return d
 			}
-			x := 0
+			// A line of code is drawn piece by piece, each in its colour;
+			// what the search found in the line is marked in each piece.
+			marks := u.M.Marks(spanText(lines[i]))
+			x, at := 0, 0
 			for _, s := range lines[i] {
 				c := s.Color
 				if c.A == 0 {
 					c = t.Pal.Text
 				}
+				n := utf8.RuneCountInString(s.Text)
+				var mine []popup.Mark
+				for _, m := range marks {
+					if m.From < at+n && m.To > at {
+						mine = append(mine, popup.Mark{From: max(m.From, at) - at, To: min(m.To, at+n) - at})
+					}
+				}
 				stack := op.Offset(image.Pt(x, 0)).Push(gtx.Ops)
-				x += t.label(gtx, s.Text, sizeCode, c, mono, 1).Size.X
+				x += t.marked(gtx, s.Text, sizeCode, c, mono, 1, mine).Size.X
 				stack.Pop()
+				at += n
 			}
 			return D{Size: image.Pt(x, ten.Size.Y)}
 		})

@@ -29,7 +29,7 @@ To update: `git pull`, then `install` again. To remove: `install -Uninstall`; yo
 
 Press **Ctrl+`** in any program. The history comes up with the cursor in the search field and the newest entry selected. Type to search, **↑ ↓** to select, **Enter** to paste the selected entry into the program you came from, at its cursor. **Esc** closes the popup and you are back where you were. Everything works from the keyboard; the mouse works too (a click selects, a double click pastes).
 
-What you type in lower case is the search, with the same words, `#tags`, `@copiers`, `@!dates` and `0xnumbers` as on the command line, and no backslashes. Capitals are commands:
+What you type in lower case is the search, with the same words, `#tags`, `@copiers`, `@!dates` and `0xnumbers` as on the command line, and no backslashes. What the search found is marked in yellow: the words where they start a word, the tags you named, in the list, the preview and the details. Capitals are commands:
 
 | | |
 | --- | --- |

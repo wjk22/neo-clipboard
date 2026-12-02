@@ -8,6 +8,7 @@ require (
 	github.com/ncruces/go-sqlite3 v0.38.2
 	golang.org/x/image v0.26.0
 	golang.org/x/sys v0.50.0
+	golang.org/x/text v0.44.0
 )
 
 require (
@@ -20,6 +21,5 @@ require (
 	golang.org/x/crypto v0.59.0 // indirect
 	golang.org/x/exp/shiny v0.0.0-20250408133849-7e4ce0ab07d0 // indirect
 	golang.org/x/net v0.62.0 // indirect
-	golang.org/x/text v0.44.0 // indirect
 	lukechampine.com/adiantum v1.1.1 // indirect
 )

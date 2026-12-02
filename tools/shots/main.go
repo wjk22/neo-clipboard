@@ -140,6 +140,21 @@ func main() {
 		press(key.NameTab, key.ModShift)
 		typ("@!today rech")
 		shot(look + "-8-search-persona")
+		m.Persona = ""
+		m.Open([]string{"wojtek-work", "wojtek-private"})
+		u.Opened()
+		frame()
+		typ("re")
+		shot(look + "-9-found-columns")
+		press(key.NameTab, 0)
+		shot(look + "-10-found-plain")
+		m.Open([]string{"wojtek-work", "wojtek-private"})
+		u.Opened()
+		frame()
+		typ("m #neo")
+		press("P", key.ModShift)
+		shot(look + "-11-found-preview")
+		press(key.NameEscape, 0)
 	}
 }
 

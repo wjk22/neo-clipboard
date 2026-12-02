@@ -358,3 +358,41 @@ func TestEveryViewDraws(t *testing.T) {
 		t.Errorf("after Shift+R: %q, search %q", d.m.Line(e), d.u.search.Text())
 	}
 }
+
+func TestMarkRects(t *testing.T) {
+	theme := &Theme{Shaper: NewShaper()}
+	theme.SetDark(false)
+	gtx := layout.Context{Ops: new(op.Ops), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}, Constraints: layout.Constraints{Max: image.Pt(600, 200)}}
+	width := func(s string) int { return theme.label(gtx, s, sizeText, theme.Pal.Text, face, 1).Size.X }
+
+	// One rectangle where the marked word is drawn.
+	rects := theme.markRects(gtx, "one two three", sizeText, face, 1, []popup.Mark{{From: 4, To: 7}})
+	if len(rects) != 1 {
+		t.Fatalf("rectangles %v", rects)
+	}
+	near := func(a, b int) bool { return a-b <= 1 && b-a <= 1 }
+	if r := rects[0]; !near(r.Min.X, width("one ")) || !near(r.Max.X, width("one two")) || r.Min.Y < 0 || r.Dy() < 10 {
+		t.Errorf("rectangle %v, the word is from %d to %d", r, width("one "), width("one two"))
+	}
+
+	// Two words, two rectangles; the second is on the second line when the
+	// text is broken there.
+	narrow := gtx
+	narrow.Constraints.Max.X = width("one two") + 4
+	rects = theme.markRects(narrow, "one two three", sizeText, face, 2, []popup.Mark{{From: 0, To: 3}, {From: 8, To: 13}})
+	if len(rects) != 2 || rects[0].Min.X != 0 || rects[1].Min.Y < rects[0].Max.Y-2 || !near(rects[1].Dx(), width("three")) {
+		t.Errorf("rectangles %v", rects)
+	}
+
+	// What is cut off has no rectangle.
+	rects = theme.markRects(narrow, "one two three four five", sizeText, face, 1, []popup.Mark{{From: 0, To: 3}, {From: 19, To: 23}})
+	if len(rects) != 1 || rects[0].Min.X != 0 {
+		t.Errorf("rectangles %v", rects)
+	}
+
+	// Drawing with marks takes the room that drawing without them takes.
+	plain := theme.label(gtx, "one two three", sizeText, theme.Pal.Text, face, 1)
+	if got := theme.marked(gtx, "one two three", sizeText, theme.Pal.Text, face, 1, []popup.Mark{{From: 4, To: 7}}); got != plain {
+		t.Errorf("marked takes %v, label %v", got, plain)
+	}
+}

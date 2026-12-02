@@ -60,6 +60,8 @@ type Model struct {
 	more     bool // the history has entries beyond those read
 	revealed map[int64]bool
 	known    []string
+	words    [][]rune // the words of the search, as Marks looks for them
+	asked    []string // the tags the search names
 }
 
 // Open starts a new use of the popup: an empty search, the newest entry
@@ -105,6 +107,7 @@ func (m *Model) reload() {
 		var found []store.Entry
 		if found, err = m.Store.Find(f); err == nil {
 			m.Entries, m.more, m.Selected, m.Note = found, len(found) == page, 0, ""
+			m.words, m.asked = needles(f.Words), f.Tags
 			return
 		}
 	}

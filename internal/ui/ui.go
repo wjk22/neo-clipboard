@@ -274,7 +274,8 @@ func (u *UI) top(gtx C) D {
 						return t.label(gtx, e.KindLabel()+"   "+popup.When(e)+"   ", sizeSearch, t.Pal.Text, face, 1)
 					}),
 					layout.Flexed(1, func(gtx C) D {
-						return t.label(gtx, popup.TagLine(e), sizeText, t.Pal.Muted, face, 1)
+						tags := popup.TagLine(e)
+						return t.marked(gtx, tags, sizeText, t.Pal.Muted, face, 1, m.TagMarks(tags))
 					}),
 				)
 			}),
@@ -419,12 +420,12 @@ func (u *UI) row(gtx C, e store.Entry, selected bool, height int) D {
 	return band(gtx, height, func(gtx C) D {
 		if !m.Columns {
 			// The plain view: the content and nothing else.
-			return t.label(gtx, line, sizeText, t.Pal.Text, face, 1)
+			return t.marked(gtx, line, sizeText, t.Pal.Text, face, 1, m.Marks(line))
 		}
 		// The two columns: the content on two lines, and beside it, always
 		// as wide, the number, the type and the time over the tags.
 		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-			layout.Flexed(1, func(gtx C) D { return t.label(gtx, line, sizeText, t.Pal.Text, face, 2) }),
+			layout.Flexed(1, func(gtx C) D { return t.marked(gtx, line, sizeText, t.Pal.Text, face, 2, m.Marks(line)) }),
 			layout.Rigid(layout.Spacer{Width: edge}.Layout),
 			layout.Rigid(func(gtx C) D {
 				gtx.Constraints.Min.X, gtx.Constraints.Max.X = gtx.Dp(rightWidth), gtx.Dp(rightWidth)
@@ -440,7 +441,10 @@ func (u *UI) row(gtx C, e store.Entry, selected bool, height int) D {
 							cell(54, store.Number(e.ID), mono), cell(96, e.KindLabel(), face), cell(142, popup.When(e), face))
 					}),
 					layout.Rigid(layout.Spacer{Height: 3}.Layout),
-					layout.Rigid(func(gtx C) D { return t.label(gtx, popup.TagLine(e), sizeSmall, t.Pal.Muted, face, 1) }),
+					layout.Rigid(func(gtx C) D {
+						tags := popup.TagLine(e)
+						return t.marked(gtx, tags, sizeSmall, t.Pal.Muted, face, 1, m.TagMarks(tags))
+					}),
 				)
 			}),
 		)
@@ -478,7 +482,19 @@ func (u *UI) details(gtx C) D {
 						gtx.Constraints.Min.X, gtx.Constraints.Max.X = gtx.Dp(96), gtx.Dp(96)
 						return t.label(gtx, rows[i].Name, sizeText, t.Pal.Muted, face, 1)
 					}),
-					layout.Flexed(1, func(gtx C) D { return t.label(gtx, shorten(rows[i].Value), sizeText, t.Pal.Text, face, 4) }),
+					layout.Flexed(1, func(gtx C) D {
+						// The search looks into the window's title and the
+						// tags, so what it found there is marked.
+						value := shorten(rows[i].Value)
+						var marks []popup.Mark
+						switch rows[i].Name {
+						case "Window":
+							marks = u.M.Marks(value)
+						case "Tags":
+							marks = u.M.TagMarks(value)
+						}
+						return t.marked(gtx, value, sizeText, t.Pal.Text, face, 4, marks)
+					}),
 				)
 			})
 		})

@@ -16,6 +16,9 @@ import (
 	"gioui.org/text"
 	"gioui.org/unit"
 	"gioui.org/widget"
+	"golang.org/x/image/math/fixed"
+
+	"github.com/wjk22/neo-clipboard/internal/popup"
 )
 
 type (
@@ -33,6 +36,8 @@ type Palette struct {
 	Line      color.NRGBA // the rules between the parts
 	Accent    color.NRGBA // the persona in the corner
 	Attention color.NRGBA // a query that can't be read, paused
+	Mark      color.NRGBA // the marker on what the search found
+	MarkText  color.NRGBA // the text on the marker
 }
 
 func rgb(v uint32) color.NRGBA {
@@ -44,10 +49,12 @@ var (
 	Dark = Palette{
 		Back: rgb(0x1f2023), Text: rgb(0xe8e8e8), Muted: rgb(0x9da3ab), Faint: rgb(0x6c7178),
 		Selected: rgb(0x2d4a73), Line: rgb(0x34373c), Accent: rgb(0x6cb0ff), Attention: rgb(0xe5a84b),
+		Mark: rgb(0xf7d038), MarkText: rgb(0x1c1c1c),
 	}
 	Light = Palette{
 		Back: rgb(0xffffff), Text: rgb(0x1c1c1c), Muted: rgb(0x5d636b), Faint: rgb(0x9aa0a8),
 		Selected: rgb(0xd4e5fc), Line: rgb(0xe2e4e8), Accent: rgb(0x1764c8), Attention: rgb(0xa35a00),
+		Mark: rgb(0xffe14a), MarkText: rgb(0x1c1c1c),
 	}
 )
 
@@ -111,6 +118,74 @@ func ink(gtx C, c color.NRGBA) op.CallOp {
 func (t *Theme) label(gtx C, s string, size unit.Sp, c color.NRGBA, tf font.Typeface, lines int) D {
 	l := widget.Label{MaxLines: lines, Truncator: "…"}
 	return l.Layout(gtx, t.Shaper, font.Font{Typeface: tf}, size, s, ink(gtx, c))
+}
+
+// marked draws text as label does, with the marker's yellow behind the
+// stretches the search found and the text on them in the marker's ink.
+func (t *Theme) marked(gtx C, s string, size unit.Sp, c color.NRGBA, tf font.Typeface, lines int, marks []popup.Mark) D {
+	d := t.label(gtx, s, size, c, tf, lines)
+	if len(marks) == 0 {
+		return d
+	}
+	rects := t.markRects(gtx, s, size, tf, lines, marks)
+	if len(rects) == 0 {
+		return d
+	}
+	m := op.Record(gtx.Ops)
+	t.label(gtx, s, size, t.Pal.MarkText, tf, lines)
+	inked := m.Stop()
+	for _, r := range rects {
+		fill(gtx, t.Pal.Mark, r)
+		stack := clip.Rect(r).Push(gtx.Ops)
+		inked.Add(gtx.Ops)
+		stack.Pop()
+	}
+	return d
+}
+
+// markRects is where the marked stretches of a text are once label has laid
+// it out: one rectangle for each stretch on each line it is on. What label
+// cuts off has none.
+func (t *Theme) markRects(gtx C, s string, size unit.Sp, tf font.Typeface, lines int, marks []popup.Mark) []image.Rectangle {
+	// The same layout as widget.Label's, so that the glyphs are where it
+	// draws them.
+	t.Shaper.LayoutString(text.Parameters{
+		Font: font.Font{Typeface: tf}, PxPerEm: fixed.I(gtx.Sp(size)),
+		MaxLines: lines, Truncator: "…",
+		MaxWidth: gtx.Constraints.Max.X, MinWidth: gtx.Constraints.Min.X, Locale: gtx.Locale,
+	}, s)
+	var rects []image.Rectangle
+	at, next := 0, 0 // the rune a cluster of glyphs starts at; the mark that is looked for
+	var left, right fixed.Int26_6
+	inCluster := false
+	for g, ok := t.Shaper.NextGlyph(); ok && next < len(marks); g, ok = t.Shaper.NextGlyph() {
+		if g.Flags&text.FlagTruncator != 0 {
+			break
+		}
+		if !inCluster {
+			left, right, inCluster = g.X, g.X+g.Advance, true
+		}
+		left, right = min(left, g.X), max(right, g.X+g.Advance)
+		if g.Flags&text.FlagClusterBreak == 0 {
+			continue
+		}
+		inCluster = false
+		from, to := at, at+int(g.Runes)
+		at = to
+		for next < len(marks) && marks[next].To <= from {
+			next++
+		}
+		if next == len(marks) || marks[next].From >= to {
+			continue
+		}
+		r := image.Rect(left.Floor(), int(g.Y)-g.Ascent.Ceil(), right.Ceil(), int(g.Y)+g.Descent.Ceil())
+		if n := len(rects) - 1; n >= 0 && rects[n].Min.Y == r.Min.Y && rects[n].Max.X >= r.Min.X && rects[n].Min.X <= r.Max.X {
+			rects[n] = rects[n].Union(r) // the next letters of the same stretch
+		} else {
+			rects = append(rects, r)
+		}
+	}
+	return rects
 }
 
 // rule draws a hairline across.
