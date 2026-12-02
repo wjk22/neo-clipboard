@@ -1,0 +1,549 @@
+// Package store keeps the clipboard history: one SQLite database, encrypted
+// as a whole, with a full-text index, and one PNG file per picture beside it.
+//
+// Every copy is its own entry. Nothing is stored once and shared: deleting an
+// entry removes its row, its index terms and its picture file.
+package store
+
+import (
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/ncruces/go-sqlite3"
+	"github.com/ncruces/go-sqlite3/driver"
+	"github.com/ncruces/go-sqlite3/ext/fts5"
+	_ "github.com/ncruces/go-sqlite3/vfs/adiantum" // the encrypting file layer
+
+	"github.com/wjk22/neo-clipboard/internal/query"
+	"github.com/wjk22/neo-clipboard/internal/secret"
+)
+
+// The kinds of entry, shown as a word and stored as a #type: tag.
+const (
+	Text    = "text"
+	Picture = "picture"
+	Link    = "link"   // a lone URL
+	File    = "file"   // paths of copied files, one per line; the files are never copied
+	Secret  = "secret" // a text that looks like a key, token or password
+)
+
+// SecretTag marks an entry as confidential, whatever its kind.
+const SecretTag = "secret"
+
+const (
+	dbName    = "history.db"
+	imagesDir = "images"
+	schema    = 1
+)
+
+var (
+	// ErrWrongKey: the database is there but this key doesn't open it.
+	ErrWrongKey = errors.New("the key doesn't open this history")
+	// ErrNotFound: there is no entry with that number.
+	ErrNotFound = errors.New("no such entry")
+)
+
+// Entry is one copy.
+type Entry struct {
+	ID      int64
+	At      time.Time
+	Kind    string
+	Copier  string // who copied it: a persona or an AI
+	App     string // the program that owned the clipboard
+	Title   string // the title of the window in front
+	Content string // the text, the URL, or the paths one per line; empty for a picture
+	Lines   int
+	File    string // a picture's file, relative to the history's folder, with slashes
+	Width   int
+	Height  int
+	Tags    []string // sorted; includes app: and type:
+}
+
+// Number is an entry number as people see it: five hex digits.
+func Number(id int64) string { return fmt.Sprintf("%05x", id) }
+
+// Secret reports whether the entry is tagged #secret.
+func (e Entry) Secret() bool { return slices.Contains(e.Tags, SecretTag) }
+
+// Store is an open history.
+type Store struct {
+	db  *sql.DB
+	dir string
+}
+
+// Exists reports whether a history database is in dir.
+func Exists(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, dbName))
+	return err == nil
+}
+
+// Open opens the history in dir with its 32-byte key, creating it if there
+// is none yet.
+func Open(dir string, key []byte) (*Store, error) {
+	if len(key) != 32 {
+		return nil, fmt.Errorf("a key has 32 bytes, not %d", len(key))
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	name := "file:" + (&url.URL{Path: filepath.ToSlash(filepath.Join(dir, dbName))}).EscapedPath() + "?vfs=adiantum"
+	db, err := driver.Open(name, func(c *sqlite3.Conn) error {
+		// The key comes first: nothing can be read before it is set.
+		err := c.Exec(`PRAGMA hexkey='` + hex.EncodeToString(key) + `';
+			PRAGMA busy_timeout=10000;
+			PRAGMA temp_store=memory;
+			PRAGMA secure_delete=on`)
+		if err != nil {
+			return err
+		}
+		return fts5.Register(c)
+	})
+	if err != nil {
+		return nil, err
+	}
+	// nclipd and nclip share the file; inside one program one connection is enough.
+	db.SetMaxOpenConns(1)
+	s := &Store{db: db, dir: dir}
+	if err := s.init(); err != nil {
+		db.Close()
+		if errors.Is(err, sqlite3.NOTADB) {
+			return nil, ErrWrongKey
+		}
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) Close() error { return s.db.Close() }
+
+func (s *Store) init() error {
+	var version int
+	if err := s.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		return err
+	}
+	switch {
+	case version == schema:
+		return nil
+	case version > schema:
+		return fmt.Errorf("this history was written by a newer nclip (format %d, this one knows %d)", version, schema)
+	}
+	_, err := s.db.Exec(`
+		BEGIN IMMEDIATE;
+		CREATE TABLE IF NOT EXISTS entries (
+			id      INTEGER PRIMARY KEY AUTOINCREMENT, -- never reused: a deleted entry leaves a gap
+			at      INTEGER NOT NULL,                  -- when it was copied, Unix milliseconds
+			kind    TEXT NOT NULL,
+			copier  TEXT NOT NULL,
+			app     TEXT NOT NULL,
+			title   TEXT NOT NULL,
+			content TEXT NOT NULL,
+			lines   INTEGER NOT NULL,
+			file    TEXT,
+			width   INTEGER NOT NULL DEFAULT 0,
+			height  INTEGER NOT NULL DEFAULT 0,
+			hash    BLOB NOT NULL                      -- SHA-256 of the content: finds earlier copies, for their tags
+		);
+		CREATE INDEX IF NOT EXISTS entries_at ON entries(at);
+		CREATE INDEX IF NOT EXISTS entries_hash ON entries(hash);
+		CREATE INDEX IF NOT EXISTS entries_copier ON entries(copier, id);
+		CREATE TABLE IF NOT EXISTS tags (
+			tag   TEXT NOT NULL,
+			entry INTEGER NOT NULL,
+			PRIMARY KEY (tag, entry)
+		) WITHOUT ROWID;
+		CREATE INDEX IF NOT EXISTS tags_entry ON tags(entry);
+		CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(
+			content, title, tags,
+			content='', contentless_delete=1,
+			tokenize="unicode61 remove_diacritics 2"
+		);
+		PRAGMA user_version=` + strconv.Itoa(schema) + `;
+		COMMIT`)
+	return err
+}
+
+// New is a copy to be stored.
+type New struct {
+	At      time.Time
+	Kind    string
+	Copier  string
+	App     string
+	Title   string
+	Content string
+	PNG     []byte // a picture's file content
+	Width   int
+	Height  int
+	Tags    []string // tags given with the copy, without the #
+	Secret  bool     // something marked it as confidential
+}
+
+var lone = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*://\S+$`)
+
+// Classify says what kind of entry a copied text is. marked means the
+// program that copied it flagged it as confidential, as password managers do.
+func Classify(text string, marked bool) string {
+	switch {
+	case marked || secret.Detect(text):
+		return Secret
+	case lone.MatchString(strings.TrimSpace(text)):
+		return Link
+	}
+	return Text
+}
+
+// CleanTag brings a tag into its stored form: lower case, no sign. Tags have
+// no spaces, and the app: and type: families belong to nclip.
+func CleanTag(tag string) (string, error) {
+	tag = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(tag), "#"))
+	switch {
+	case tag == "" || strings.ContainsFunc(tag, unicode.IsSpace):
+		return "", fmt.Errorf("%q is not a tag: a tag is one word", tag)
+	case strings.HasPrefix(tag, "app:") || strings.HasPrefix(tag, "type:"):
+		return "", fmt.Errorf("#%s: nclip sets #app: and #type: itself", tag)
+	}
+	return tag, nil
+}
+
+// Add stores a copy as a new entry. Tags that earlier copies of the same
+// content carry go onto the new one.
+func (s *Store) Add(n New) (Entry, error) {
+	e := Entry{
+		At: n.At.Truncate(time.Millisecond), Kind: n.Kind, Copier: strings.ToLower(n.Copier),
+		App: n.App, Title: n.Title, Content: n.Content, Width: n.Width, Height: n.Height,
+	}
+	hash := sha256.Sum256([]byte(n.Content))
+	switch e.Kind {
+	case Picture:
+		hash = sha256.Sum256(n.PNG)
+	case File:
+		e.Lines = len(strings.Split(e.Content, "\n"))
+	default:
+		e.Lines = strings.Count(strings.TrimSuffix(strings.ReplaceAll(e.Content, "\r\n", "\n"), "\n"), "\n") + 1
+	}
+	tags := map[string]bool{"type:" + e.Kind: true}
+	if e.App != "" {
+		tags["app:"+e.App] = true
+	}
+	if n.Secret || e.Kind == Secret {
+		tags[SecretTag] = true
+	}
+	for _, t := range n.Tags {
+		t, err := CleanTag(t)
+		if err != nil {
+			return Entry{}, err
+		}
+		tags[t] = true
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return Entry{}, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query(`SELECT DISTINCT t.tag FROM entries e JOIN tags t ON t.entry = e.id
+		WHERE e.hash = ? AND t.tag NOT LIKE 'app:%' AND t.tag NOT LIKE 'type:%'`, hash[:])
+	if err != nil {
+		return Entry{}, err
+	}
+	for rows.Next() {
+		var t string
+		if err := rows.Scan(&t); err != nil {
+			rows.Close()
+			return Entry{}, err
+		}
+		tags[t] = true
+	}
+	if err := rows.Close(); err != nil {
+		return Entry{}, err
+	}
+	res, err := tx.Exec(`INSERT INTO entries(at, kind, copier, app, title, content, lines, width, height, hash)
+		VALUES(?,?,?,?,?,?,?,?,?,?)`, e.At.UnixMilli(), e.Kind, e.Copier, e.App, e.Title, e.Content, e.Lines, e.Width, e.Height, hash[:])
+	if err != nil {
+		return Entry{}, err
+	}
+	if e.ID, err = res.LastInsertId(); err != nil {
+		return Entry{}, err
+	}
+	for t := range tags {
+		e.Tags = append(e.Tags, t)
+		if _, err := tx.Exec(`INSERT INTO tags(tag, entry) VALUES(?,?)`, t, e.ID); err != nil {
+			return Entry{}, err
+		}
+	}
+	slices.Sort(e.Tags)
+	if err := index(tx, e); err != nil {
+		return Entry{}, err
+	}
+	if e.Kind == Picture {
+		// The name carries the time and the number, so a flat view sorts by time.
+		at := e.At.Local()
+		e.File = path.Join(imagesDir, at.Format("2006/01/02"), at.Format("2006-01-02 15-04-05 ")+Number(e.ID)+".png")
+		if _, err := tx.Exec(`UPDATE entries SET file = ? WHERE id = ?`, e.File, e.ID); err != nil {
+			return Entry{}, err
+		}
+		full := s.Path(e)
+		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+			return Entry{}, err
+		}
+		if err := os.WriteFile(full, n.PNG, 0o600); err != nil {
+			os.Remove(full)
+			return Entry{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		if e.File != "" {
+			os.Remove(s.Path(e))
+		}
+		return Entry{}, err
+	}
+	return e, nil
+}
+
+// index writes an entry's row in the full-text index, replacing the old one.
+// A secret is found by its tags, its app and its window title, never by its
+// content.
+func index(tx *sql.Tx, e Entry) error {
+	if _, err := tx.Exec(`DELETE FROM search WHERE rowid = ?`, e.ID); err != nil {
+		return err
+	}
+	content := e.Content
+	if e.Secret() {
+		content = ""
+	}
+	_, err := tx.Exec(`INSERT INTO search(rowid, content, title, tags) VALUES(?,?,?,?)`,
+		e.ID, content, e.Title, strings.Join(e.Tags, " "))
+	return err
+}
+
+// Path is where a picture entry's file is.
+func (s *Store) Path(e Entry) string { return filepath.Join(s.dir, filepath.FromSlash(e.File)) }
+
+// Filter is a search.
+type Filter struct {
+	query.Query
+	Kind       string // only this kind
+	HideSecret bool   // leave out everything tagged #secret
+	Limit      int
+}
+
+// Find returns the entries a filter asks for, newest first.
+func (s *Store) Find(f Filter) ([]Entry, error) {
+	where, args := []string{"1"}, []any{}
+	add := func(cond string, a ...any) {
+		where = append(where, cond)
+		args = append(args, a...)
+	}
+	if len(f.Words) > 0 {
+		terms := make([]string, len(f.Words))
+		for i, w := range f.Words {
+			terms[i] = `"` + strings.ReplaceAll(w, `"`, `""`) + `"*`
+		}
+		add(`e.id IN (SELECT rowid FROM search WHERE search MATCH ?)`, strings.Join(terms, " "))
+	}
+	for _, t := range f.Tags {
+		add(`EXISTS (SELECT 1 FROM tags t WHERE t.tag = ? AND t.entry = e.id)`, t)
+	}
+	for _, c := range f.Copiers {
+		// "wojtek" is wojtek and every wojtek-… persona; '.' follows '-'.
+		add(`(e.copier = ? OR (e.copier >= ? AND e.copier < ?))`, c, c+"-", c+".")
+	}
+	for _, sp := range f.Spans {
+		add(`e.at >= ? AND e.at < ?`, sp.From.UnixMilli(), sp.To.UnixMilli())
+	}
+	if len(f.Numbers) > 0 {
+		marks := make([]string, len(f.Numbers))
+		for i, n := range f.Numbers {
+			marks[i] = "?"
+			args = append(args, n)
+		}
+		where = append(where, `e.id IN (`+strings.Join(marks, ",")+`)`)
+	}
+	if f.Kind != "" {
+		add(`e.kind = ?`, f.Kind)
+	}
+	if f.HideSecret {
+		add(`NOT EXISTS (SELECT 1 FROM tags t WHERE t.tag = '` + SecretTag + `' AND t.entry = e.id)`)
+	}
+	limit := f.Limit
+	if limit <= 0 {
+		limit = 20
+	}
+	rows, err := s.db.Query(`SELECT e.id, e.at, e.kind, e.copier, e.app, e.title, e.content, e.lines,
+		coalesce(e.file, ''), e.width, e.height FROM entries e WHERE `+strings.Join(where, " AND ")+
+		` ORDER BY e.id DESC LIMIT ?`, append(args, limit)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Entry
+	at := map[int64]int{}
+	for rows.Next() {
+		var e Entry
+		var ms int64
+		if err := rows.Scan(&e.ID, &ms, &e.Kind, &e.Copier, &e.App, &e.Title, &e.Content, &e.Lines, &e.File, &e.Width, &e.Height); err != nil {
+			return nil, err
+		}
+		e.At = time.UnixMilli(ms)
+		at[e.ID] = len(out)
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil || len(out) == 0 {
+		return nil, err
+	}
+	rows.Close()
+	// The tags of what is shown, in one statement.
+	ids := make([]string, len(out))
+	for i, e := range out {
+		ids[i] = strconv.FormatInt(e.ID, 10)
+	}
+	tags, err := s.db.Query(`SELECT entry, tag FROM tags WHERE entry IN (` + strings.Join(ids, ",") + `) ORDER BY tag`)
+	if err != nil {
+		return nil, err
+	}
+	defer tags.Close()
+	for tags.Next() {
+		var id int64
+		var t string
+		if err := tags.Scan(&id, &t); err != nil {
+			return nil, err
+		}
+		out[at[id]].Tags = append(out[at[id]].Tags, t)
+	}
+	return out, tags.Err()
+}
+
+// Get returns one entry by its number.
+func (s *Store) Get(id int64) (Entry, error) {
+	found, err := s.Find(Filter{Query: query.Query{Numbers: []int64{id}}, Limit: 1})
+	if err != nil {
+		return Entry{}, err
+	}
+	if len(found) == 0 {
+		return Entry{}, ErrNotFound
+	}
+	return found[0], nil
+}
+
+// Tag adds tags to an entry and returns it as it is afterwards.
+func (s *Store) Tag(id int64, tags []string) (Entry, error) {
+	clean := make([]string, len(tags))
+	for i, t := range tags {
+		var err error
+		if clean[i], err = CleanTag(t); err != nil {
+			return Entry{}, err
+		}
+	}
+	e, err := s.Get(id)
+	if err != nil {
+		return Entry{}, err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return Entry{}, err
+	}
+	defer tx.Rollback()
+	for _, t := range clean {
+		if slices.Contains(e.Tags, t) {
+			continue
+		}
+		if _, err := tx.Exec(`INSERT INTO tags(tag, entry) VALUES(?,?)`, t, id); err != nil {
+			return Entry{}, err
+		}
+		e.Tags = append(e.Tags, t)
+	}
+	slices.Sort(e.Tags)
+	if err := index(tx, e); err != nil {
+		return Entry{}, err
+	}
+	return e, tx.Commit()
+}
+
+// Delete removes an entry for good, with its picture file.
+func (s *Store) Delete(id int64) error {
+	e, err := s.Get(id)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{
+		`DELETE FROM search WHERE rowid = ?`,
+		`DELETE FROM tags WHERE entry = ?`,
+		`DELETE FROM entries WHERE id = ?`,
+	} {
+		if _, err := tx.Exec(q, id); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if e.File != "" {
+		s.removeFile(s.Path(e))
+	}
+	return nil
+}
+
+// removeFile deletes a picture and the date folders it leaves empty.
+func (s *Store) removeFile(full string) {
+	os.Remove(full)
+	root := filepath.Join(s.dir, imagesDir)
+	for dir := filepath.Dir(full); dir != root && strings.HasPrefix(dir, root); dir = filepath.Dir(dir) {
+		if os.Remove(dir) != nil { // not empty
+			break
+		}
+	}
+}
+
+var pictureName = regexp.MustCompile(`^\d{4}-\d\d-\d\d \d\d-\d\d-\d\d ([0-9a-f]{5,})\.png$`)
+
+// Sweep removes picture files that belong to no entry, as a crash between
+// writing a file and saving its entry can leave them. Files nclip did not
+// name are left alone. It returns how many it removed.
+func (s *Store) Sweep() (int, error) {
+	root := filepath.Join(s.dir, imagesDir)
+	removed := 0
+	err := filepath.WalkDir(root, func(full string, d os.DirEntry, err error) error {
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		m := pictureName.FindStringSubmatch(d.Name())
+		if d.IsDir() || m == nil {
+			return nil
+		}
+		id, err := strconv.ParseInt(m[1], 16, 64)
+		if err != nil {
+			return nil
+		}
+		rel, _ := filepath.Rel(s.dir, full)
+		var n int
+		if err := s.db.QueryRow(`SELECT count(*) FROM entries WHERE id = ? AND file = ?`, id, filepath.ToSlash(rel)).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			s.removeFile(full)
+			removed++
+		}
+		return nil
+	})
+	return removed, err
+}

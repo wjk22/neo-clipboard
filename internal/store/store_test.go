@@ -1,0 +1,476 @@
+package store
+
+import (
+	"bytes"
+	"crypto/rand"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/wjk22/neo-clipboard/internal/query"
+)
+
+func testKey() []byte {
+	key := make([]byte, 32)
+	rand.Read(key)
+	return key
+}
+
+func open(t *testing.T) (*Store, string, []byte) {
+	t.Helper()
+	// A folder name with a space, an umlaut and a percent sign: the database
+	// path goes through a URI.
+	dir := filepath.Join(t.TempDir(), "Jörg 100% nclip")
+	key := testKey()
+	s, err := Open(dir, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s, dir, key
+}
+
+func q(t *testing.T, s string) query.Query {
+	t.Helper()
+	parsed, err := query.Parse([]string{s}, time.Date(2026, 12, 2, 18, 21, 30, 0, time.Local))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return parsed
+}
+
+func numbers(es []Entry) []int64 {
+	out := []int64{}
+	for _, e := range es {
+		out = append(out, e.ID)
+	}
+	return out
+}
+
+func find(t *testing.T, s *Store, f Filter) []int64 {
+	t.Helper()
+	es, err := s.Find(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return numbers(es)
+}
+
+var day = time.Date(2026, 12, 2, 18, 0, 0, 0, time.Local)
+
+func add(t *testing.T, s *Store, n New) Entry {
+	t.Helper()
+	if n.At.IsZero() {
+		n.At = day
+	}
+	if n.Copier == "" {
+		n.Copier = "wojtek"
+	}
+	if n.Kind == "" {
+		n.Kind = Classify(n.Content, n.Secret)
+	}
+	e, err := s.Add(n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+func TestClassify(t *testing.T) {
+	for text, want := range map[string]string{
+		"hello":                                         Text,
+		"see https://example.com for more":              Text,
+		" https://example.com/a?b=c#d \r\n":             Link,
+		"ftp://files.example.com/x":                     Link,
+		"ghp_" + "16C7e42F292c6912E7710c838347Ae178B4a": Secret,
+		"https://user:hunter2secret@example.com/":       Secret, // a URL with a password is a secret first
+	} {
+		if got := Classify(text, false); got != want {
+			t.Errorf("Classify(%q) = %s, want %s", text, got, want)
+		}
+	}
+	if got := Classify("1234", true); got != Secret {
+		t.Errorf("a marked copy is %s", got)
+	}
+}
+
+func TestEveryCopyIsItsOwnEntry(t *testing.T) {
+	s, _, _ := open(t)
+	a := add(t, s, New{Content: "Neuer Zollhof 3", App: "firefox", Title: "Contact – Mozilla Firefox"})
+	b := add(t, s, New{Content: "Neuer Zollhof 3", App: "thunderbird", Title: "Re: Address", At: day.Add(time.Hour)})
+	if a.ID != 1 || b.ID != 2 || Number(b.ID) != "00002" {
+		t.Fatalf("numbers %d, %d", a.ID, b.ID)
+	}
+	if got := find(t, s, Filter{Query: q(t, "zollhof")}); !reflect.DeepEqual(got, []int64{2, 1}) {
+		t.Errorf("both copies, newest first: %v", got)
+	}
+	if got := find(t, s, Filter{Query: q(t, "#app:thunderbird")}); !reflect.DeepEqual(got, []int64{2}) {
+		t.Errorf("by app: %v", got)
+	}
+	e, err := s.Get(1)
+	if err != nil || e.App != "firefox" || e.Title != "Contact – Mozilla Firefox" || !e.At.Equal(day) ||
+		e.Copier != "wojtek" || e.Kind != Text || e.Lines != 1 || !reflect.DeepEqual(e.Tags, []string{"app:firefox", "type:text"}) {
+		t.Errorf("entry 1: %+v, %v", e, err)
+	}
+}
+
+func TestNumbersAreNeverReused(t *testing.T) {
+	s, dir, key := open(t)
+	add(t, s, New{Content: "one"})
+	two := add(t, s, New{Content: "two"})
+	if err := s.Delete(two.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Get(two.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("deleted entry: %v", err)
+	}
+	if err := s.Delete(two.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("deleting twice: %v", err)
+	}
+	if got := find(t, s, Filter{Query: q(t, "two")}); len(got) != 0 {
+		t.Errorf("deleted entry is still found: %v", got)
+	}
+	// Also after the program starts again.
+	s.Close()
+	s2, err := Open(dir, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	if three := add(t, s2, New{Content: "three"}); three.ID != 3 {
+		t.Errorf("the entry after a deleted 2 is %d, want 3", three.ID)
+	}
+}
+
+func TestSearch(t *testing.T) {
+	s, _, _ := open(t)
+	add(t, s, New{Content: "Rechnung Müller GmbH\nBetrag 120 EUR\nfällig 2026-12-15", App: "acrobat", Title: "Rechnung-4711.pdf", At: day.AddDate(0, 0, -1)}) // 1, yesterday
+	add(t, s, New{Content: "https://github.com/wjk22/neo-clipboard", App: "firefox", Title: "neo-clipboard"})                                                 // 2
+	add(t, s, New{Content: "error: connection refused", Copier: "kowalski", App: "nclip", Tags: []string{"error", "buildlog"}})                               // 3
+	add(t, s, New{Content: "meeting notes", Copier: "wojtek-work", App: "code", Title: "notes.md - Visual Studio Code"})                                      // 4
+	add(t, s, New{Kind: File, Content: "C:\\Users\\wjk\\Downloads\\offer.pdf\nC:\\Users\\wjk\\Downloads\\Müller Angebot.docx", App: "explorer"})              // 5
+	add(t, s, New{Content: "wojtekish", Copier: "wojtekx"})                                                                                                   // 6
+
+	for query, want := range map[string][]int64{
+		"":                                      {6, 5, 4, 3, 2, 1},
+		"muller":                                {5, 1}, // folded, in content and in a path
+		"MÜLL":                                  {5, 1}, // a prefix
+		"rechn betrag":                          {1},
+		"betrag zzz":                            {},
+		"4711":                                  {1}, // the window title
+		"visual studio":                         {4},
+		"firefox":                               {2}, // a tag's word
+		"buildlog":                              {3},
+		"github.com/wjk22":                      {2},
+		"clipboard":                             {2}, // a word inside the URL
+		"board":                                 {},  // words are matched from their start
+		"#error":                                {3},
+		"#Error #buildlog":                      {3},
+		"#error #nothing":                       {},
+		"#type:link":                            {2},
+		"#type:file":                            {5},
+		"#app:firefox":                          {2},
+		"@kowalski":                             {3},
+		"@wojtek":                               {5, 4, 2, 1}, // wojtek and wojtek-work, not wojtekx
+		"@wojtek-work":                          {4},
+		"@WOJTEKX":                              {6},
+		"@nobody":                               {},
+		"0x3":                                   {3},
+		"0x00003 0x5":                           {5, 3},
+		"0x3 #error":                            {3},
+		"0x3 #type:link":                        {},
+		"0x63":                                  {},
+		"@!yesterday":                           {1},
+		"@!today":                               {6, 5, 4, 3, 2},
+		"@!now-1d":                              {6, 5, 4, 3, 2, 1},
+		"@!now-10m":                             {},
+		"@!now-30m":                             {6, 5, 4, 3, 2},
+		"@!2026-12-01":                          {1},
+		"@!2026-12":                             {6, 5, 4, 3, 2, 1},
+		"@!2025":                                {},
+		"muller @!today":                        {5},
+		"@kowalski @!today":                     {3},
+		"error @kowalski #buildlog @!today 0x3": {3},
+		`"quoted" 'words'`:                      {},
+	} {
+		got := find(t, s, Filter{Query: q(t, query), Limit: 100})
+		if !reflect.DeepEqual(got, append([]int64{}, want...)) {
+			t.Errorf("%q found %v, want %v", query, got, want)
+		}
+	}
+	if got := find(t, s, Filter{Limit: 2}); !reflect.DeepEqual(got, []int64{6, 5}) {
+		t.Errorf("limit 2: %v", got)
+	}
+	if got := find(t, s, Filter{Kind: File}); !reflect.DeepEqual(got, []int64{5}) {
+		t.Errorf("kind file: %v", got)
+	}
+	e, _ := s.Get(1)
+	if e.Lines != 3 {
+		t.Errorf("three lines counted as %d", e.Lines)
+	}
+	if e, _ := s.Get(5); e.Lines != 2 {
+		t.Errorf("two files counted as %d", e.Lines)
+	}
+}
+
+func TestLineCount(t *testing.T) {
+	s, _, _ := open(t)
+	for text, want := range map[string]int{"a": 1, "a\n": 1, "a\nb": 2, "a\r\nb\r\n": 2, "a\n\nb": 3, "a\n\n": 2} {
+		if e := add(t, s, New{Content: text}); e.Lines != want {
+			t.Errorf("%q has %d lines, want %d", text, e.Lines, want)
+		}
+	}
+}
+
+func TestTagsFollowTheContent(t *testing.T) {
+	s, _, _ := open(t)
+	first := add(t, s, New{Content: "DE89 3704 0044 0532 0130 00", App: "firefox"})
+	if _, err := s.Tag(first.ID, []string{"#MyIBAN", "bank"}); err != nil {
+		t.Fatal(err)
+	}
+	if e, _ := s.Tag(first.ID, []string{"myiban"}); !reflect.DeepEqual(e.Tags, []string{"app:firefox", "bank", "myiban", "type:text"}) {
+		t.Errorf("tagging twice: %v", e.Tags)
+	}
+	again := add(t, s, New{Content: "DE89 3704 0044 0532 0130 00", App: "excel"})
+	if !reflect.DeepEqual(again.Tags, []string{"app:excel", "bank", "myiban", "type:text"}) {
+		t.Errorf("a new copy of tagged content has %v", again.Tags)
+	}
+	other := add(t, s, New{Content: "DE89 3704 0044 0532 0130 01"})
+	if !reflect.DeepEqual(other.Tags, []string{"type:text"}) {
+		t.Errorf("other content has %v", other.Tags)
+	}
+	if got := find(t, s, Filter{Query: q(t, "#myiban")}); !reflect.DeepEqual(got, []int64{2, 1}) {
+		t.Errorf("#myiban finds %v", got)
+	}
+	if got := find(t, s, Filter{Query: q(t, "bank")}); !reflect.DeepEqual(got, []int64{2, 1}) {
+		t.Errorf("the word bank finds %v", got)
+	}
+	for _, bad := range []string{"", "#", "two words", "app:firefox", "#type:secret", "TYPE:x"} {
+		if _, err := s.Tag(first.ID, []string{bad}); err == nil {
+			t.Errorf("tag %q was accepted", bad)
+		}
+	}
+	if _, err := s.Tag(99, []string{"x"}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("tagging a missing entry: %v", err)
+	}
+}
+
+func TestSecrets(t *testing.T) {
+	s, _, _ := open(t)
+	token := add(t, s, New{Content: "ghp_" + "16C7e42F292c6912E7710c838347Ae178B4a", App: "firefox", Title: "Personal access tokens"}) // 1
+	marked := add(t, s, New{Content: "hunter2", Secret: true, App: "bitwarden", Title: "Bitwarden"})                                   // 2
+	plain := add(t, s, New{Content: "the bank statement for hunter", App: "firefox"})                                                  // 3
+	if token.Kind != Secret || !token.Secret() || marked.Kind != Secret || !marked.Secret() || plain.Secret() {
+		t.Fatalf("kinds: %s %s %s", token.Kind, marked.Kind, plain.Kind)
+	}
+	// A secret is not found by its content, only by tags, app and title.
+	for query, want := range map[string][]int64{
+		"ghp":           {},
+		"hunter2":       {},
+		"hunter":        {3},
+		"#secret":       {2, 1},
+		"#type:secret":  {2, 1},
+		"bitwarden":     {2},
+		"access tokens": {1},
+	} {
+		if got := find(t, s, Filter{Query: q(t, query)}); !reflect.DeepEqual(got, append([]int64{}, want...)) {
+			t.Errorf("%q found %v, want %v", query, got, want)
+		}
+	}
+	// For an AI, secrets are not there.
+	for query, want := range map[string][]int64{"": {3}, "#secret": {}, "bitwarden": {}, "0x1": {}, "firefox": {3}} {
+		if got := find(t, s, Filter{Query: q(t, query), HideSecret: true}); !reflect.DeepEqual(got, append([]int64{}, want...)) {
+			t.Errorf("for an AI, %q found %v, want %v", query, got, want)
+		}
+	}
+	// Tagging by hand hides it, takes its content out of the index, and a
+	// later copy of the same content is secret too.
+	if _, err := s.Tag(plain.ID, []string{"secret"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := find(t, s, Filter{Query: q(t, "hunter")}); len(got) != 0 {
+		t.Errorf("content of a hand-tagged secret is still found: %v", got)
+	}
+	if got := find(t, s, Filter{HideSecret: true}); len(got) != 0 {
+		t.Errorf("an AI still sees %v", got)
+	}
+	again := add(t, s, New{Content: "the bank statement for hunter"})
+	if !again.Secret() || again.Kind != Text {
+		t.Errorf("a new copy of secret content: kind %s, tags %v", again.Kind, again.Tags)
+	}
+	if got := find(t, s, Filter{Query: q(t, "statement")}); len(got) != 0 {
+		t.Errorf("the new copy's content is found: %v", got)
+	}
+}
+
+func TestPictures(t *testing.T) {
+	s, dir, _ := open(t)
+	png := []byte("\x89PNG\r\n\x1a\nnot really a picture")
+	at := time.Date(2026, 12, 2, 18, 19, 3, 0, time.Local)
+	e := add(t, s, New{Kind: Picture, PNG: png, Width: 1280, Height: 400, At: at, App: "firefox", Title: "Tasks – Roundtable"})
+	if e.File != "images/2026/12/02/2026-12-02 18-19-03 00001.png" {
+		t.Fatalf("file %q", e.File)
+	}
+	got, err := os.ReadFile(s.Path(e))
+	if err != nil || !bytes.Equal(got, png) {
+		t.Fatalf("the picture file: %v", err)
+	}
+	if s.Path(e) != filepath.Join(dir, "images", "2026", "12", "02", "2026-12-02 18-19-03 00001.png") {
+		t.Errorf("path %q", s.Path(e))
+	}
+	back, _ := s.Get(e.ID)
+	if back.Width != 1280 || back.Height != 400 || back.Kind != Picture || back.File != e.File {
+		t.Errorf("stored as %+v", back)
+	}
+	if got := find(t, s, Filter{Query: q(t, "roundtable #type:picture")}); !reflect.DeepEqual(got, []int64{1}) {
+		t.Errorf("found by its window title: %v", got)
+	}
+	// The same picture again: its own file, and the first one's tags.
+	s.Tag(e.ID, []string{"bug"})
+	second := add(t, s, New{Kind: Picture, PNG: png, At: at.Add(time.Minute)})
+	if second.File == e.File || !reflect.DeepEqual(second.Tags, []string{"bug", "type:picture"}) {
+		t.Errorf("second copy: %q %v", second.File, second.Tags)
+	}
+
+	// Files without an entry go at the sweep; other files stay.
+	day := filepath.Dir(s.Path(e))
+	orphan := filepath.Join(day, "2026-12-02 18-20-00 00063.png")
+	moved := filepath.Join(dir, "images", "2026", "11", "30", "2026-12-02 18-19-03 00001.png") // entry 1's name in another folder
+	mine := filepath.Join(day, "holiday.png")
+	os.MkdirAll(filepath.Dir(moved), 0o700)
+	for _, f := range []string{orphan, moved, mine} {
+		os.WriteFile(f, png, 0o600)
+	}
+	n, err := s.Sweep()
+	if err != nil || n != 2 {
+		t.Fatalf("sweep removed %d, %v", n, err)
+	}
+	for f, want := range map[string]bool{orphan: false, moved: false, mine: true, s.Path(e): true, s.Path(second): true, filepath.Dir(moved): false} {
+		if _, err := os.Stat(f); (err == nil) != want {
+			t.Errorf("after the sweep, %s exists: %v, want %v", f, err == nil, want)
+		}
+	}
+
+	// Deleting an entry deletes its file, and the date folders once empty.
+	if err := s.Delete(e.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(s.Path(e)); !os.IsNotExist(err) {
+		t.Errorf("the file of a deleted entry is still there")
+	}
+	if _, err := os.Stat(day); err != nil {
+		t.Errorf("the folder went although files are left: %v", err)
+	}
+	os.Remove(mine)
+	if err := s.Delete(second.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "images", "2026")); !os.IsNotExist(err) {
+		t.Errorf("empty date folders are left")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "images")); err != nil {
+		t.Errorf("the images folder itself went: %v", err)
+	}
+}
+
+// Nothing a person copied can be read in the files on disk, and only the
+// right key opens them.
+func TestEncryptedAtRest(t *testing.T) {
+	s, dir, key := open(t)
+	const needle = "PLAINTEXTNEEDLE"
+	for i := 0; i < 50; i++ {
+		add(t, s, New{Content: needle + " content " + strings.Repeat("x", i), Title: needle + " title", App: "needleapp", Tags: []string{"needletag"}, Copier: "needlecopier"})
+	}
+	s.Tag(1, []string{"anotherneedletag"})
+	s.Delete(2)
+	// While a transaction is open, the journal is on disk too.
+	tx, err := s.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(`UPDATE entries SET title = title || ' journalled'`); err != nil {
+		t.Fatal(err)
+	}
+	files, _ := os.ReadDir(dir)
+	names := []string{}
+	for _, f := range files {
+		names = append(names, f.Name())
+		raw, err := os.ReadFile(filepath.Join(dir, f.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, word := range []string{needle, "needle", "SQLite format", "entries", "journalled"} {
+			if bytes.Contains(raw, []byte(word)) {
+				t.Errorf("%s contains %q in the clear", f.Name(), word)
+			}
+		}
+	}
+	if !reflect.DeepEqual(names, []string{"history.db", "history.db-journal"}) {
+		t.Errorf("files on disk: %v", names)
+	}
+	tx.Rollback()
+	s.Close()
+
+	wrong := append([]byte{}, key...)
+	wrong[0] ^= 1
+	if _, err := Open(dir, wrong); !errors.Is(err, ErrWrongKey) {
+		t.Errorf("a wrong key: %v", err)
+	}
+	if _, err := Open(dir, key[:16]); err == nil {
+		t.Error("a short key was accepted")
+	}
+	again, err := Open(dir, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	if got := find(t, again, Filter{Query: q(t, needle), Limit: 100}); len(got) != 49 {
+		t.Errorf("after reopening, %d of 49 entries are found", len(got))
+	}
+}
+
+// Two programs share the history: nclipd writes while nclip reads and writes.
+func TestTwoPrograms(t *testing.T) {
+	a, dir, key := open(t)
+	b, err := Open(dir, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	done := make(chan error, 2)
+	for _, s := range []*Store{a, b} {
+		go func() {
+			for i := 0; i < 100; i++ {
+				if _, err := s.Add(New{At: day, Kind: Text, Copier: "w", Content: "shared history"}); err != nil {
+					done <- err
+					return
+				}
+				if _, err := s.Find(Filter{Query: query.Query{Words: []string{"shared"}}}); err != nil {
+					done <- err
+					return
+				}
+			}
+			done <- nil
+		}()
+	}
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := find(t, a, Filter{Limit: 1000}); len(got) != 200 {
+		t.Errorf("%d of 200 entries arrived", len(got))
+	}
+	// Every number was given once.
+	seen := map[int64]bool{}
+	for _, id := range find(t, b, Filter{Limit: 1000}) {
+		seen[id] = true
+	}
+	if len(seen) != 200 {
+		t.Errorf("%d distinct numbers for 200 entries", len(seen))
+	}
+}

@@ -1,0 +1,127 @@
+// Package secret spots copied text that looks like a key, token or password,
+// and writes a secret so that it can be recognised without being read.
+//
+// Detection is a best effort: it knows common token formats and what a
+// password usually looks like. It will miss some secrets and take a few
+// harmless strings for one; a person can tag or reveal an entry by hand.
+package secret
+
+import (
+	"math"
+	"regexp"
+	"strings"
+	"unicode"
+)
+
+// Formats that mark a secret wherever they appear in a text.
+var anywhere = []*regexp.Regexp{
+	regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----`),
+	regexp.MustCompile(`\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}`),                        // GitHub
+	regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{22,}`),                                  // GitHub
+	regexp.MustCompile(`\bglpat-[A-Za-z0-9_-]{20,}`),                                      // GitLab
+	regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{20,}`),                                         // OpenAI, Anthropic
+	regexp.MustCompile(`\b[sr]k_(live|test)_[A-Za-z0-9]{16,}`),                            // Stripe
+	regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9-]{10,}`),                                  // Slack
+	regexp.MustCompile(`\b(AKIA|ASIA)[0-9A-Z]{16}\b`),                                     // AWS access key ID
+	regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}`),                                         // Google API key
+	regexp.MustCompile(`\bnpm_[A-Za-z0-9]{36}`),                                           // npm
+	regexp.MustCompile(`\bhf_[A-Za-z0-9]{30,}`),                                           // Hugging Face
+	regexp.MustCompile(`\bAGE-SECRET-KEY-1[A-Z0-9]{50,}`),                                 // age
+	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`), // JWT
+	regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/-]{20,}`),
+	regexp.MustCompile(`\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s/:@]+:[^\s/@]+@`), // URL with a password
+	// password = value, api_key: value and the like, with a value that is not code.
+	regexp.MustCompile(`(?i)(password|passwd|passwort|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)["']?\s*[=:]\s*["']?[A-Za-z0-9+/_.!@#%^&*~=-]{8,}["']?\s*($|[\r\n,;])`),
+}
+
+// Detect reports whether a copied text looks like a secret.
+func Detect(text string) bool {
+	for _, re := range anywhere {
+		if re.MatchString(text) {
+			return true
+		}
+	}
+	word := strings.TrimSpace(text)
+	if word == "" || strings.ContainsFunc(word, unicode.IsSpace) {
+		return false
+	}
+	return passwordLike(word) || randomLike(word)
+}
+
+// passwordLike: one word of 8 to 64 characters with lower case, upper case, a
+// digit and punctuation that is not just what names and versions are made of.
+func passwordLike(word string) bool {
+	n := len([]rune(word))
+	if n < 8 || n > 64 || strings.Contains(word, "://") || strings.ContainsAny(word, `/\`) {
+		return false
+	}
+	var lower, upper, digit, symbol bool
+	for _, r := range word {
+		switch {
+		case unicode.IsLower(r):
+			lower = true
+		case unicode.IsUpper(r):
+			upper = true
+		case unicode.IsDigit(r):
+			digit = true
+		case strings.ContainsRune("_-.@:,()[]{}<>='\"", r):
+			// identifiers, file names, versions, e-mail addresses, code
+		default:
+			symbol = true
+		}
+	}
+	return lower && upper && digit && symbol
+}
+
+// randomLike: one long word of letters and digits that is too evenly mixed to
+// be a name, such as a key without a known prefix. Hex strings (hashes, IDs)
+// are not secrets.
+func randomLike(word string) bool {
+	if len(word) < 24 || len(word) > 512 {
+		return false
+	}
+	var lower, upper, digit bool
+	count := map[rune]int{}
+	for _, r := range word {
+		switch {
+		case r >= 'a' && r <= 'z':
+			lower = true
+		case r >= 'A' && r <= 'Z':
+			upper = true
+		case r >= '0' && r <= '9':
+			digit = true
+		case strings.ContainsRune("+/=_-", r):
+		default:
+			return false
+		}
+		count[r]++
+	}
+	if !lower || !upper || !digit {
+		return false
+	}
+	bits := 0.0
+	for _, c := range count {
+		p := float64(c) / float64(len(word))
+		bits -= p * math.Log2(p)
+	}
+	return bits >= 4
+}
+
+// Mask shows a secret as its first four and last two characters. A secret
+// shorter than twelve characters would give too much of itself away, so it
+// is hidden whole.
+func Mask(text string) string {
+	r := []rune(strings.TrimSpace(text))
+	if len(r) < 12 {
+		return "••••••"
+	}
+	plain := func(part []rune) string {
+		return strings.Map(func(c rune) rune {
+			if unicode.IsControl(c) {
+				return ' '
+			}
+			return c
+		}, string(part))
+	}
+	return plain(r[:4]) + "…" + plain(r[len(r)-2:])
+}
