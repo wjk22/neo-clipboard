@@ -1,0 +1,187 @@
+//go:build shots
+
+// shots draws the popup's views into PNG files without a window or a
+// Windows computer, to look at a change before it is tried for real:
+//
+//	go run -tags shots ./tools/shots temp/shots
+//
+// It needs a graphics driver that can draw off screen (EGL on Linux). The
+// fonts are Go's and the computer's, so the pictures show the layout, not
+// exactly what Windows shows.
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/png"
+	"log"
+	"os"
+	"path/filepath"
+	"time"
+
+	"gioui.org/gpu/headless"
+	"gioui.org/io/input"
+	"gioui.org/io/key"
+	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/unit"
+
+	"github.com/wjk22/neo-clipboard/internal/popup"
+	"github.com/wjk22/neo-clipboard/internal/store"
+	"github.com/wjk22/neo-clipboard/internal/ui"
+)
+
+const scale = 1.5
+
+var size = image.Pt(1350, 840)
+
+func main() {
+	out := "temp/shots"
+	if len(os.Args) > 1 {
+		out = os.Args[1]
+	}
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		log.Fatal(err)
+	}
+	dir, err := os.MkdirTemp("", "nclip-shots")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	s, err := store.Open(dir, make([]byte, 32))
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 12, 2, 18, 21, 30, 0, time.Local)
+	fill(s, now)
+
+	m := &popup.Model{Store: s, Now: func() time.Time { return now }}
+	theme := &ui.Theme{Shaper: ui.NewShaper()}
+	u := ui.New(m, theme)
+	w, err := headless.NewWindow(size.X, size.Y)
+	if err != nil {
+		log.Fatal("no off-screen drawing here: ", err)
+	}
+	defer w.Release()
+	var router input.Router
+	var ops op.Ops
+	frame := func() {
+		ops.Reset()
+		now = now.Add(16 * time.Millisecond)
+		u.Layout(layout.Context{Ops: &ops, Metric: unit.Metric{PxPerDp: scale, PxPerSp: scale},
+			Constraints: layout.Exact(size), Source: router.Source(), Now: now})
+		router.Frame(&ops)
+	}
+	press := func(name key.Name, mods key.Modifiers) {
+		router.Queue(key.Event{Name: name, Modifiers: mods, State: key.Press})
+		frame()
+		frame()
+	}
+	typ := func(text string) {
+		for i, r := range text {
+			router.Queue(key.EditEvent{Range: key.Range{Start: i, End: i}, Text: string(r)}, key.SelectionEvent{Start: i + 1, End: i + 1})
+			frame()
+		}
+	}
+	shot := func(name string) {
+		time.Sleep(150 * time.Millisecond) // a picture may still be read
+		frame()
+		if err := w.Frame(&ops); err != nil {
+			log.Fatal(err)
+		}
+		img := image.NewRGBA(image.Rectangle{Max: size})
+		if err := w.Screenshot(img); err != nil {
+			log.Fatal(err)
+		}
+		var buf bytes.Buffer
+		png.Encode(&buf, img)
+		file := filepath.Join(out, name+".png")
+		if err := os.WriteFile(file, buf.Bytes(), 0o644); err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(file)
+	}
+
+	for _, dark := range []bool{true, false} {
+		look := "light"
+		if dark {
+			look = "dark"
+		}
+		theme.SetDark(dark)
+		m.Columns = false
+		m.Persona = ""
+		m.Open([]string{"wojtek-work", "wojtek-private"})
+		u.Opened()
+		frame()
+		frame()
+		press(key.NameDownArrow, 0)
+		press(key.NameDownArrow, 0)
+		shot(look + "-1-plain")
+		press(key.NameTab, 0)
+		shot(look + "-2-columns")
+		press("P", key.ModShift) // the Go text
+		shot(look + "-3-preview-code")
+		press(key.NameDownArrow, 0)
+		shot(look + "-4-preview-picture")
+		press(key.NameDownArrow, 0)
+		press(key.NameDownArrow, 0)
+		shot(look + "-5-preview-writing")
+		press("D", key.ModShift)
+		shot(look + "-6-details")
+		press(key.NameEscape, 0)
+		press("T", key.ModShift)
+		typ("in")
+		shot(look + "-7-tag-line")
+		press(key.NameEscape, 0)
+		press(key.NameTab, key.ModShift)
+		typ("@!today rech")
+		shot(look + "-8-search-persona")
+	}
+}
+
+// fill makes a small history of the kinds of things people copy.
+func fill(s *store.Store, now time.Time) {
+	at := now.Add(-3 * time.Hour)
+	add := func(n store.New) {
+		at = at.Add(7 * time.Minute)
+		n.At = at
+		if n.Kind == "" {
+			n.Kind = store.Classify(n.Content, n.Secret)
+		}
+		if n.Copier == "" {
+			n.Copier = "wojtek-work"
+		}
+		if _, err := s.Add(n); err != nil {
+			log.Fatal(err)
+		}
+	}
+	for i := 0; i < 30; i++ {
+		add(store.New{Content: fmt.Sprintf("older entry %d, one of many", i), App: "firefox", Title: "Mozilla Firefox"})
+	}
+	add(store.New{Content: "ghp_" + "16C7e42F292c6912E7710c838347Ae178B4a", App: "firefox", Title: "Personal access tokens"})
+	add(store.New{Kind: store.File, Content: "C:\\Users\\wjk\\Downloads\\offer.pdf\nC:\\Users\\wjk\\Downloads\\Müller Angebot.docx\nC:\\Users\\wjk\\Downloads\\notes.txt", App: "explorer", Title: "Downloads"})
+	add(store.New{Content: "Rechnung Müller GmbH\nBetrag 120 EUR\nfällig 2026-12-15", App: "acrobat", Title: "Rechnung-4711.pdf - Adobe Acrobat", Tags: []string{"invoice", "inbox"}})
+	add(store.New{Content: "Hi Private, Doc here. This is step 2 of 3, built on nclip 1. The design comes from Wojtek's talk with Doc this evening.\n\nThe popup opens from any app with focus in the search field. Enter pastes the selected entry into the window you came from, at its cursor. Esc hides it. These two focus moments are the first thing every test checks.\n\nKeyboard only; the mouse may work, but it's never needed.", App: "chrome", Title: "Tasks – Roundtable - Google Chrome", Copier: "wojtek-private"})
+	add(store.New{Content: "https://github.com/wjk22/neo-clipboard", App: "chrome", Title: "wjk22/neo-clipboard - Google Chrome"})
+	add(store.New{Kind: store.Picture, PNG: sample(640, 360), Width: 640, Height: 360, App: "snippingtool", Title: "Tasks – Roundtable - Google Chrome"})
+	add(store.New{Content: "// Move moves the selection by a number of entries, as far as the list goes.\nfunc (m *Model) Move(by int) {\n\tm.Selected = max(0, min(len(m.Entries)-1, m.Selected+by))\n\tif m.more && m.Selected >= len(m.Entries)-page/4 {\n\t\tf, err := m.filter()\n\t\tif err != nil {\n\t\t\treturn\n\t\t}\n\t\tf.Before = m.Entries[len(m.Entries)-1].ID\n\t\tolder, err := m.Store.Find(f) // a long comment that runs on and on to show how a line that does not fit is carried over to the next one\n\t\tm.Entries, m.more = append(m.Entries, older...), len(older) == page\n\t}\n}\n", App: "code", Title: "popup.go - neo-clipboard - Visual Studio Code", Tags: []string{"neo"}})
+	add(store.New{Content: "error: connection refused", Copier: "kowalski", App: "nclip", Title: "wjk@Ryzen: ~", Tags: []string{"error", "buildlog"}})
+	add(store.New{Content: "git remote set-url origin git@github.com:wjk22/neo-clipboard.git", App: "windowsterminal", Title: "wjk@Ryzen: ~/src"})
+}
+
+// sample is a picture to preview.
+func sample(w, h int) []byte {
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	draw.Draw(img, img.Bounds(), &image.Uniform{color.RGBA{0x46, 0x82, 0xb4, 255}}, image.Point{}, draw.Src)
+	for i := 0; i < 6; i++ {
+		r := image.Rect(40+i*95, 60+i*20, 110+i*95, 300-i*15)
+		draw.Draw(img, r, &image.Uniform{color.RGBA{uint8(250 - 30*i), uint8(200 + 8*i), uint8(60 + 30*i), 255}}, image.Point{}, draw.Src)
+	}
+	var buf bytes.Buffer
+	png.Encode(&buf, img)
+	return buf.Bytes()
+}
