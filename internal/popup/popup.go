@@ -58,6 +58,7 @@ type Model struct {
 
 	back     Mode // where the tag line was opened from
 	more     bool // the history has entries beyond those read
+	stale    bool // the list is not what the search field asks for
 	revealed map[int64]bool
 	known    []string
 	words    [][]rune // the words of the search, as Marks looks for them
@@ -76,7 +77,8 @@ func (m *Model) Open(personas []string) {
 }
 
 // lowerT is the T of a date with a time, typed in lower case: capitals are
-// commands in the popup, so the search field never holds one.
+// commands in the popup, so the search field never holds one, and the
+// grammar, like Neo's, takes the capital only.
 var lowerT = regexp.MustCompile(`(\d{4}-\d{2}-\d{2})t(\d{2}:\d{2})`)
 
 // SetQuery searches for what the search field holds.
@@ -100,19 +102,25 @@ func (m *Model) filter() (store.Filter, error) {
 }
 
 // reload reads the list anew. A query that can't be read yet, as while a
-// date is being typed, leaves the list as it is and says why.
+// date is being typed, leaves the list as it is and says why; the list is
+// stale until a query reads again.
 func (m *Model) reload() {
 	f, err := m.filter()
 	if err == nil {
 		var found []store.Entry
 		if found, err = m.Store.Find(f); err == nil {
-			m.Entries, m.more, m.Selected, m.Note = found, len(found) == page, 0, ""
+			m.Entries, m.more, m.Selected, m.Note, m.stale = found, len(found) == page, 0, "", false
 			m.words, m.asked = needles(f.Words), f.Tags
 			return
 		}
 	}
-	m.Note = err.Error()
+	m.Note, m.stale = err.Error(), true
 }
+
+// Stale reports that the list is not what the search field asks for: the
+// query can't be read, and the entries are those of the last one that
+// could. They are shown, but none of them is to be pasted for this query.
+func (m *Model) Stale() bool { return m.stale }
 
 // Move moves the selection by a number of entries, as far as the list goes.
 func (m *Model) Move(by int) {
@@ -192,7 +200,7 @@ func (m *Model) Command(letter rune) {
 		}
 		m.known, m.back, m.Mode, m.Tag = known, m.Mode, Tagging, ""
 	case 'R':
-		if !e.Secret() || e.Kind == store.Picture {
+		if !e.Secret() {
 			m.Note = "R reveals a secret; this entry is none"
 			return
 		}
@@ -235,10 +243,14 @@ func (m *Model) Behind() Mode {
 	return m.Mode
 }
 
+// Hidden reports whether an entry is a secret that has not been revealed.
+func (m *Model) Hidden(e store.Entry) bool { return e.Secret() && !m.revealed[e.ID] }
+
 // Text is an entry's content as the popup may show it: a secret as its first
-// four and last two characters until it is revealed.
+// four and last two characters until it is revealed. A secret picture has no
+// such form; the preview shows none of it until then.
 func (m *Model) Text(e store.Entry) string {
-	if e.Secret() && e.Kind != store.Picture && !m.revealed[e.ID] {
+	if m.Hidden(e) && e.Kind != store.Picture {
 		return secret.Mask(e.Content)
 	}
 	return e.Content
@@ -246,10 +258,20 @@ func (m *Model) Text(e store.Entry) string {
 
 // Line is an entry on one line.
 func (m *Model) Line(e store.Entry) string {
-	if e.Secret() && e.Kind != store.Picture && !m.revealed[e.ID] {
+	if m.Hidden(e) && e.Kind != store.Picture {
 		return secret.Mask(e.Content)
 	}
 	return e.Summary()
+}
+
+// MarksIn are Marks for a piece of an entry's content as Text and Line give
+// it. A hidden secret has none: what is left of it are a few characters and
+// a sign, and the search does not look into a secret's content.
+func (m *Model) MarksIn(e store.Entry, text string) []Mark {
+	if m.Hidden(e) && e.Kind != store.Picture {
+		return nil
+	}
+	return m.Marks(text)
 }
 
 // When is an entry's date and time as the list shows it.
@@ -296,6 +318,11 @@ func (m *Model) Details(e store.Entry) []Detail {
 		d = append(d, Detail{"Size", size}, Detail{"Path", m.Store.Path(e)})
 	case store.File:
 		d = append(d, Detail{"Size", plural(e.Lines, "file")})
+		if m.Hidden(e) {
+			// The paths are this entry's content.
+			d = append(d, Detail{"Path", secret.Mask(e.Content)})
+			break
+		}
 		for i, p := range strings.Split(e.Content, "\n") {
 			name := ""
 			if i == 0 {

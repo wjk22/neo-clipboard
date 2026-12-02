@@ -2,6 +2,7 @@ package platform
 
 import (
 	"errors"
+	"image"
 	"os"
 	"runtime"
 	"sync"
@@ -32,6 +33,7 @@ var (
 	pGetWindowLongPtrW            = user32.NewProc("GetWindowLongPtrW")
 	pSetWindowLongPtrW            = user32.NewProc("SetWindowLongPtrW")
 	pMonitorFromWindow            = user32.NewProc("MonitorFromWindow")
+	pMonitorFromRect              = user32.NewProc("MonitorFromRect")
 	pGetMonitorInfoW              = user32.NewProc("GetMonitorInfoW")
 	pSetThreadDpiAwarenessContext = user32.NewProc("SetThreadDpiAwarenessContext")
 	pGetSystemMetricsForDpi       = user32.NewProc("GetSystemMetricsForDpi")
@@ -45,6 +47,9 @@ var (
 	pDestroyMenu                  = user32.NewProc("DestroyMenu")
 	pGetCursorPos                 = user32.NewProc("GetCursorPos")
 	pSendInput                    = user32.NewProc("SendInput")
+	pGetWindowRect                = user32.NewProc("GetWindowRect")
+	pEnumDisplayMonitors          = user32.NewProc("EnumDisplayMonitors")
+	pGetClipboardSequenceNumber   = user32.NewProc("GetClipboardSequenceNumber")
 	pGetAsyncKeyState             = user32.NewProc("GetAsyncKeyState")
 	pShellNotifyIconW             = shell32.NewProc("Shell_NotifyIconW")
 	pDwmSetWindowAttribute        = dwmapi.NewProc("DwmSetWindowAttribute")
@@ -458,51 +463,144 @@ func PreparePopup(hwnd uintptr) {
 	const exStyle = ^uintptr(19) // GWL_EXSTYLE, -20
 	ex, _, _ := pGetWindowLongPtrW.Call(hwnd, exStyle)
 	pSetWindowLongPtrW.Call(hwnd, exStyle, ex&^0x00040000|0x00000080 /* not WS_EX_APPWINDOW, WS_EX_TOOLWINDOW */)
+	// No maximize box, which is not seen anyway: with one, a double click on
+	// the row the preview is moved by, or moving it to the screen's upper
+	// edge, makes Windows fill the screen with it.
+	const style = ^uintptr(15) // GWL_STYLE, -16
+	st, _, _ := pGetWindowLongPtrW.Call(hwnd, style)
+	pSetWindowLongPtrW.Call(hwnd, style, st&^0x00030000 /* not WS_MAXIMIZEBOX, not WS_MINIMIZEBOX */)
 	round := uint32(2) // DWMWCP_ROUND
 	pDwmSetWindowAttribute.Call(hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, uintptr(unsafe.Pointer(&round)), 4)
 }
 
-// PlacePopup puts the popup in the middle of the screen that a window is
-// on, in its ordinary size or, for the preview, nearly as large as the
-// screen. It does not show it. Call it from Desk's thread or the popup's
-// own, which count in real pixels.
-func PlacePopup(hwnd, near uintptr, large, dark bool) {
-	if near == 0 {
-		near, _, _ = pGetForegroundWindow.Call()
+// pixels runs f on a thread that counts in real pixels on every screen,
+// whatever thread asks.
+func pixels(f func()) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	before, _, _ := pSetThreadDpiAwarenessContext.Call(^uintptr(3)) // per monitor, version 2
+	if before != 0 {
+		defer pSetThreadDpiAwarenessContext.Call(before)
 	}
-	monitor, _, _ := pMonitorFromWindow.Call(near, 2 /* MONITOR_DEFAULTTONEAREST */)
+	f()
+}
+
+// Screen is a monitor.
+type Screen struct {
+	Name string          // Windows' name for it, as in \\.\DISPLAY1
+	Work image.Rectangle // the part programs may use, without the taskbar, in real pixels
+	DPI  int             // 96 at 100 %
+}
+
+type rect struct{ left, top, right, bottom int32 }
+
+func (r rect) image() image.Rectangle {
+	return image.Rect(int(r.left), int(r.top), int(r.right), int(r.bottom))
+}
+
+// screen reads a monitor by its handle.
+func screen(monitor uintptr) (Screen, bool) {
 	var info struct {
 		size          uint32
-		monitor, work struct{ left, top, right, bottom int32 }
+		monitor, work rect
 		flags         uint32
+		device        [32]uint16
 	}
 	info.size = uint32(unsafe.Sizeof(info))
 	if ok, _, _ := pGetMonitorInfoW.Call(monitor, uintptr(unsafe.Pointer(&info))); ok == 0 {
-		return
+		return Screen{}, false
 	}
 	var dpi, dpiY uint32 = 96, 96
 	pGetDpiForMonitor.Call(monitor, 0 /* MDT_EFFECTIVE_DPI */, uintptr(unsafe.Pointer(&dpi)), uintptr(unsafe.Pointer(&dpiY)))
-	if dpi < 96 {
-		dpi = 96
-	}
-	width, height := int32(info.work.right-info.work.left), int32(info.work.bottom-info.work.top)
-	w, h := width*88/100, height*88/100
-	if !large {
-		w, h = min(popupWidth*int32(dpi)/96, width*92/100), min(popupHeight*int32(dpi)/96, height*86/100)
-	}
-	x, y := info.work.left+(width-w)/2, info.work.top+(height-h)/2
-	on := uint32(0)
+	return Screen{Name: windows.UTF16ToString(info.device[:]), Work: info.work.image(), DPI: max(96, int(dpi))}, true
+}
+
+// Screens are the monitors that are there now.
+func Screens() (all []Screen) {
+	pixels(func() {
+		each := windows.NewCallback(func(monitor, dc, r, data uintptr) uintptr {
+			if s, ok := screen(monitor); ok {
+				all = append(all, s)
+			}
+			return 1
+		})
+		pEnumDisplayMonitors.Call(0, 0, each, 0)
+	})
+	return all
+}
+
+// ScreenOf is the monitor a window is on, or most of it; for no window, the
+// one of the window in front.
+func ScreenOf(hwnd uintptr) (s Screen) {
+	pixels(func() {
+		if hwnd == 0 {
+			hwnd, _, _ = pGetForegroundWindow.Call()
+		}
+		monitor, _, _ := pMonitorFromWindow.Call(hwnd, 2 /* MONITOR_DEFAULTTONEAREST */)
+		s, _ = screen(monitor)
+	})
+	return s
+}
+
+// WindowRect is where a window is, in real pixels.
+func WindowRect(hwnd uintptr) (r image.Rectangle) {
+	pixels(func() {
+		var at rect
+		if ok, _, _ := pGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&at))); ok != 0 {
+			r = at.image()
+		}
+	})
+	return r
+}
+
+// MoveWindow puts the popup's window somewhere, in real pixels, above the
+// other windows and without giving it the keyboard. It waits for the window
+// to have moved: don't call it from the goroutine that draws the window.
+func MoveWindow(hwnd uintptr, r image.Rectangle) {
+	pixels(func() {
+		pSetWindowPos.Call(hwnd, ^uintptr(0) /* HWND_TOPMOST */, uintptr(r.Min.X), uintptr(r.Min.Y), uintptr(r.Dx()), uintptr(r.Dy()), 0x0010 /* SWP_NOACTIVATE */)
+	})
+}
+
+// Pointer is where the mouse pointer is, in real pixels, and the monitor it
+// is on.
+func Pointer() (at image.Point, on Screen) {
+	pixels(func() {
+		var p struct{ x, y int32 }
+		pGetCursorPos.Call(uintptr(unsafe.Pointer(&p)))
+		at = image.Pt(int(p.x), int(p.y))
+		spot := rect{p.x, p.y, p.x + 1, p.y + 1}
+		monitor, _, _ := pMonitorFromRect.Call(uintptr(unsafe.Pointer(&spot)), 2 /* MONITOR_DEFAULTTONEAREST */)
+		on, _ = screen(monitor)
+	})
+	return at, on
+}
+
+// PlacePopup puts the popup, in its ordinary size, with its upper left
+// corner at a point of a screen, moved inward where it would stick out of
+// that screen, and gives its frame Windows' dark or light look. It does not
+// show it.
+func PlacePopup(hwnd uintptr, on Screen, at image.Point, dark bool) {
+	size := image.Pt(min(popupWidth*on.DPI/96, on.Work.Dx()*92/100), min(popupHeight*on.DPI/96, on.Work.Dy()*86/100))
+	flag := uint32(0)
 	if dark {
-		on = 1
+		flag = 1
 	}
-	pDwmSetWindowAttribute.Call(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, uintptr(unsafe.Pointer(&on)), 4)
-	pSetWindowPos.Call(hwnd, ^uintptr(0) /* HWND_TOPMOST */, uintptr(x), uintptr(y), uintptr(w), uintptr(h), 0x0010 /* SWP_NOACTIVATE */)
+	pDwmSetWindowAttribute.Call(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, uintptr(unsafe.Pointer(&flag)), 4)
+	MoveWindow(hwnd, inward(at, size, on.Work))
 }
 
 // ShowPopup shows the popup and gives it the keyboard.
 func ShowPopup(hwnd uintptr) {
 	pShowWindow.Call(hwnd, 5 /* SW_SHOW */)
 	pSetForegroundWindow.Call(hwnd)
+}
+
+// InFront reports whether a window is the one in front, which has the
+// keyboard.
+func InFront(hwnd uintptr) bool {
+	front, _, _ := pGetForegroundWindow.Call()
+	return hwnd != 0 && front == hwnd
 }
 
 // HidePopup hides the popup.
@@ -536,29 +634,47 @@ type keyInput struct {
 	_     [8]byte
 }
 
-// SendPaste types Ctrl+V into the window in front.
-func SendPaste() error {
-	// Keys still held down would make another shortcut of Ctrl+V.
-	const shift, control, alt, leftWin, rightWin = 0x10, 0x11, 0x12, 0x5B, 0x5C
-	for range 70 {
-		held := false
-		for _, vk := range []uintptr{shift, control, alt, leftWin, rightWin} {
-			state, _, _ := pGetAsyncKeyState.Call(vk)
-			held = held || state&0x8000 != 0
+// ClipboardSequence is Windows' count of the clipboard's changes.
+func ClipboardSequence() uint32 {
+	n, _, _ := pGetClipboardSequenceNumber.Call()
+	return uint32(n)
+}
+
+// PasteInto types Ctrl+V into a window, if that window is in front and the
+// clipboard is as it was at the given sequence number; see typing.paste.
+func PasteInto(target uintptr, sequence uint32) error {
+	return desktop.paste(target, sequence)
+}
+
+// desktop is Windows as pasting sees it.
+var desktop = typing{
+	held: func() bool {
+		for _, vk := range []uintptr{0x10, 0x11, 0x12, 0x5B, 0x5C} { // Shift, Ctrl, Alt, the two Windows keys
+			if state, _, _ := pGetAsyncKeyState.Call(vk); state&0x8000 != 0 {
+				return true
+			}
 		}
-		if !held {
-			break
+		return false
+	},
+	front: func() uintptr {
+		front, _, _ := pGetForegroundWindow.Call()
+		return front
+	},
+	sequence: ClipboardSequence,
+	own: func() bool {
+		ok, _, _ := pIsClipboardFormatAvailable.Call(fmtOwn())
+		return ok != 0
+	},
+	send: func() error {
+		const control, keyUp = 0x11, 2
+		keys := []keyInput{
+			{kind: 1, vk: control}, {kind: 1, vk: 'V'},
+			{kind: 1, vk: 'V', flags: keyUp}, {kind: 1, vk: control, flags: keyUp},
 		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	time.Sleep(40 * time.Millisecond) // the window takes the keyboard
-	const keyUp = 2
-	keys := []keyInput{
-		{kind: 1, vk: control}, {kind: 1, vk: 'V'},
-		{kind: 1, vk: 'V', flags: keyUp}, {kind: 1, vk: control, flags: keyUp},
-	}
-	if n, _, err := pSendInput.Call(uintptr(len(keys)), uintptr(unsafe.Pointer(&keys[0])), unsafe.Sizeof(keys[0])); int(n) != len(keys) {
-		return errors.New("Windows did not let nclip paste (" + err.Error() + "); the entry is on the clipboard")
-	}
-	return nil
+		if n, _, err := pSendInput.Call(uintptr(len(keys)), uintptr(unsafe.Pointer(&keys[0])), unsafe.Sizeof(keys[0])); int(n) != len(keys) {
+			return errors.New("Windows did not let nclip paste (" + err.Error() + "); the entry is on the clipboard")
+		}
+		return nil
+	},
+	wait: time.Sleep,
 }

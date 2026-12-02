@@ -11,6 +11,7 @@ import (
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/paint"
+	"gioui.org/unit"
 	"gioui.org/widget"
 	"golang.org/x/image/draw"
 
@@ -24,23 +25,67 @@ type shownText struct {
 	id      int64
 	text    string
 	dark    bool
-	columns int
-	lines   []Line
+	raw     []Line // as Highlight gives them
 	code    bool
+	columns int
+	lines   []Line // code: raw, wrapped at so many columns
+
+	fitFor image.Point // the room the text was measured for
+	fit    image.Point // the room it wants of that
 }
 
+// The preview's window is never narrower than this: the row above the
+// content says what entry it is.
+const previewLeast = unit.Dp(600)
+
+// Writing makes the preview's window no wider than this, where its lines are
+// still good to read; a longer line wraps. Code takes the width it has.
+const previewProse = unit.Dp(880)
+
 // preview shows the selected entry whole: a text with its syntax coloured, a
-// picture at its full size, or as large as fits.
+// picture at its full size, or as large as fits. A secret picture is not
+// shown until it is revealed.
+//
+// It also says how large the window should be for what it shows, as
+// PreviewWant: a short line wants a small window.
 func (u *UI) preview(gtx C) D {
 	e, ok := u.M.Current()
 	if !ok {
 		return D{Size: gtx.Constraints.Max}
 	}
+	t := u.Theme
+	// What the window has around the preview, and the room the preview may
+	// ask for.
+	around := u.window.Sub(gtx.Constraints.Max)
+	room := u.PreviewMax.Sub(around)
+	want := func(content image.Point) {
+		if u.PreviewMax == (image.Point{}) {
+			return
+		}
+		w := max(content.X+around.X, gtx.Dp(previewLeast))
+		u.PreviewWant = image.Pt(min(w, u.PreviewMax.X), min(content.Y+around.Y, u.PreviewMax.Y))
+	}
 	if e.Kind == store.Picture {
+		edge := 2 * gtx.Dp(8)
+		if u.M.Hidden(e) {
+			return layout.Center.Layout(gtx, func(gtx C) D {
+				d := t.label(gtx, "A secret picture. Shift+R shows it.", sizeText, t.Pal.Muted, face, 1)
+				want(d.Size.Add(image.Pt(edge, 6*d.Size.Y)))
+				return d
+			})
+		}
+		// One pixel of the picture on one pixel of the screen, or as much
+		// smaller as the room asks.
+		if w, h := e.Width, e.Height; w > 0 && h > 0 {
+			scale := min(1, float64(room.X-edge)/float64(w), float64(room.Y-edge)/float64(h))
+			want(image.Pt(int(float64(w)*scale)+edge, int(float64(h)*scale)+edge))
+		} else {
+			want(room)
+		}
 		return u.picture(gtx, e)
 	}
-	t := u.Theme
-	return layout.Inset{Left: edge, Right: edge, Top: 8, Bottom: 8}.Layout(gtx, func(gtx C) D {
+	inset := layout.Inset{Left: edge, Right: edge, Top: 8, Bottom: 8}
+	return inset.Layout(gtx, func(gtx C) D {
 		// One character of the code font, to know how many fit in a line.
 		m := op.Record(gtx.Ops)
 		gtx0 := gtx
@@ -51,49 +96,98 @@ func (u *UI) preview(gtx C) D {
 		u.bodyRows = max(1, gtx.Constraints.Max.Y/max(1, ten.Size.Y))
 
 		text := u.M.Text(e)
-		if s := &u.text; s.id != e.ID || s.text != text || s.dark != t.Dark || (s.code && s.columns != columns) {
-			if s.id != e.ID {
-				u.body.Position = layout.Position{}
-			}
-			*s = shownText{id: e.ID, text: text, dark: t.Dark, columns: columns}
-			if s.lines, s.code = Highlight(text, t.Dark); s.code {
-				s.lines = Wrap(s.lines, columns)
-			}
+		s := &u.text
+		if s.id != e.ID || s.text != text || s.dark != t.Dark {
+			*s = shownText{id: e.ID, text: text, dark: t.Dark}
+			s.raw, s.code = Highlight(text, t.Dark)
+			s.lines = s.raw
 		}
-		lines, code := u.text.lines, u.text.code
-		return u.body.Layout(gtx, len(lines), func(gtx C, i int) D {
+		if s.code && s.columns != columns {
+			s.lines, s.columns = Wrap(s.raw, columns), columns
+		}
+		padding := image.Pt(gtx.Dp(inset.Left+inset.Right), gtx.Dp(inset.Top+inset.Bottom))
+		if within := room.Sub(padding); u.PreviewMax != (image.Point{}) {
+			if !s.code {
+				within.X = min(within.X, gtx.Dp(previewProse))
+			}
+			if s.fitFor != within {
+				s.fitFor, s.fit = within, u.measure(gtx0, e, s, within, ten.Size)
+			}
+			want(s.fit.Add(padding))
+		}
+		return u.body.Layout(gtx, len(s.lines), func(gtx C, i int) D {
 			gtx.Constraints.Min = image.Point{}
-			if !code {
-				// Ordinary writing wraps at words, in the ordinary font.
-				line := spanText(lines[i])
-				d := t.marked(gtx, line, sizeText, t.Pal.Text, face, 0, u.M.Marks(line))
-				d.Size.Y = max(d.Size.Y, ten.Size.Y)
-				return d
-			}
-			// A line of code is drawn piece by piece, each in its colour;
-			// what the search found in the line is marked in each piece.
-			marks := u.M.Marks(spanText(lines[i]))
-			x, at := 0, 0
-			for _, s := range lines[i] {
-				c := s.Color
-				if c.A == 0 {
-					c = t.Pal.Text
-				}
-				n := utf8.RuneCountInString(s.Text)
-				var mine []popup.Mark
-				for _, m := range marks {
-					if m.From < at+n && m.To > at {
-						mine = append(mine, popup.Mark{From: max(m.From, at) - at, To: min(m.To, at+n) - at})
-					}
-				}
-				stack := op.Offset(image.Pt(x, 0)).Push(gtx.Ops)
-				x += t.marked(gtx, s.Text, sizeCode, c, mono, 1, mine).Size.X
-				stack.Pop()
-				at += n
-			}
-			return D{Size: image.Pt(x, ten.Size.Y)}
+			return u.line(gtx, e, s.lines[i], s.code, ten.Size.Y)
 		})
 	})
+}
+
+// line draws one line of the preview's text.
+func (u *UI) line(gtx C, e store.Entry, l Line, code bool, height int) D {
+	t := u.Theme
+	if !code {
+		// Ordinary writing wraps at words, in the ordinary font.
+		line := spanText(l)
+		d := t.marked(gtx, line, sizeText, t.Pal.Text, face, 0, u.M.MarksIn(e, line))
+		d.Size.Y = max(d.Size.Y, height)
+		return d
+	}
+	// A line of code is drawn piece by piece, each in its colour; what the
+	// search found in the line is marked in each piece.
+	marks := u.M.MarksIn(e, spanText(l))
+	x, at := 0, 0
+	for _, s := range l {
+		c := s.Color
+		if c.A == 0 {
+			c = t.Pal.Text
+		}
+		n := utf8.RuneCountInString(s.Text)
+		var mine []popup.Mark
+		for _, m := range marks {
+			if m.From < at+n && m.To > at {
+				mine = append(mine, popup.Mark{From: max(m.From, at) - at, To: min(m.To, at+n) - at})
+			}
+		}
+		stack := op.Offset(image.Pt(x, 0)).Push(gtx.Ops)
+		x += t.marked(gtx, s.Text, sizeCode, c, mono, 1, mine).Size.X
+		stack.Pop()
+		at += n
+	}
+	return D{Size: image.Pt(x, height)}
+}
+
+// measure is the room a text wants of the room it may have: as wide as its
+// widest line, as high as its lines. Lines are laid out as they will be
+// drawn, down to the last that the room has place for; of those below, the
+// one with the most letters is.
+func (u *UI) measure(gtx C, e store.Entry, s *shownText, room image.Point, ten image.Point) image.Point {
+	lines := s.raw
+	if s.code {
+		lines = Wrap(s.raw, room.X*10/max(1, ten.X))
+	}
+	m := op.Record(gtx.Ops)
+	defer m.Stop()
+	gtx.Constraints = layout.Constraints{Max: image.Pt(max(1, room.X), 1<<20)}
+	size := image.Point{}
+	i, longest, letters := 0, -1, 0
+	for ; i < len(lines) && size.Y < room.Y; i++ {
+		d := u.line(gtx, e, lines[i], s.code, ten.Y)
+		size.X, size.Y = max(size.X, d.Size.X), size.Y+d.Size.Y
+		letters = max(letters, utf8.RuneCountInString(spanText(lines[i])))
+	}
+	for ; i < len(lines); i++ {
+		if n := utf8.RuneCountInString(spanText(lines[i])); n > letters {
+			longest, letters = i, n
+		}
+	}
+	if longest >= 0 {
+		size.X = max(size.X, u.line(gtx, e, lines[longest], s.code, ten.Y).Size.X)
+	}
+	if s.code {
+		// As many columns as the longest line has, whatever the rounding.
+		size.X = max(size.X, (letters*ten.X+9)/10)
+	}
+	return image.Pt(min(size.X+2, room.X), min(size.Y, room.Y))
 }
 
 func spanText(l Line) string {

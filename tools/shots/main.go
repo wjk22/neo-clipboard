@@ -36,7 +36,12 @@ import (
 
 const scale = 1.5
 
-var size = image.Pt(1350, 840)
+// The list's window, and the largest the preview's may be: the popup's
+// size and 88 % of a screen of 1920×1080 at 150 %.
+var (
+	listSize   = image.Pt(1350, 840)
+	previewMax = image.Pt(1689, 908)
+)
 
 func main() {
 	out := "temp/shots"
@@ -62,11 +67,13 @@ func main() {
 	m := &popup.Model{Store: s, Now: func() time.Time { return now }}
 	theme := &ui.Theme{Shaper: ui.NewShaper()}
 	u := ui.New(m, theme)
+	u.PreviewMax = previewMax
+	size := listSize
 	w, err := headless.NewWindow(size.X, size.Y)
 	if err != nil {
 		log.Fatal("no off-screen drawing here: ", err)
 	}
-	defer w.Release()
+	defer func() { w.Release() }()
 	var router input.Router
 	var ops op.Ops
 	frame := func() {
@@ -90,6 +97,21 @@ func main() {
 	shot := func(name string) {
 		time.Sleep(150 * time.Millisecond) // a picture may still be read
 		frame()
+		// As nclipd does it: the preview gets the window it asks for, and
+		// everything else the list's.
+		fits := listSize
+		if u.PreviewWant != (image.Point{}) {
+			fits = u.PreviewWant
+		}
+		if fits != size {
+			size = fits
+			w.Release()
+			if w, err = headless.NewWindow(size.X, size.Y); err != nil {
+				log.Fatal(err)
+			}
+			frame()
+			frame()
+		}
 		if err := w.Frame(&ops); err != nil {
 			log.Fatal(err)
 		}
@@ -155,6 +177,14 @@ func main() {
 		press("P", key.ModShift)
 		shot(look + "-11-found-preview")
 		press(key.NameEscape, 0)
+		m.Open([]string{"wojtek-work", "wojtek-private"})
+		u.Opened()
+		frame()
+		typ("pers")
+		shot(look + "-12-found-secret")
+		press("P", key.ModShift)
+		shot(look + "-13-preview-short")
+		press(key.NameEscape, 0)
 	}
 }
 
@@ -178,6 +208,7 @@ func fill(s *store.Store, now time.Time) {
 		add(store.New{Content: fmt.Sprintf("older entry %d, one of many", i), App: "firefox", Title: "Mozilla Firefox"})
 	}
 	add(store.New{Content: "ghp_" + "16C7e42F292c6912E7710c838347Ae178B4a", App: "firefox", Title: "Personal access tokens"})
+	add(store.New{Content: "personal-vault-key-0042-ffee", App: "keepassxc", Title: "Personal vault - KeePassXC", Tags: []string{"secret"}})
 	add(store.New{Kind: store.File, Content: "C:\\Users\\wjk\\Downloads\\offer.pdf\nC:\\Users\\wjk\\Downloads\\Müller Angebot.docx\nC:\\Users\\wjk\\Downloads\\notes.txt", App: "explorer", Title: "Downloads"})
 	add(store.New{Content: "Rechnung Müller GmbH\nBetrag 120 EUR\nfällig 2026-12-15", App: "acrobat", Title: "Rechnung-4711.pdf - Adobe Acrobat", Tags: []string{"invoice", "inbox"}})
 	add(store.New{Content: "Hi Private, Doc here. This is step 2 of 3, built on nclip 1. The design comes from Wojtek's talk with Doc this evening.\n\nThe popup opens from any app with focus in the search field. Enter pastes the selected entry into the window you came from, at its cursor. Esc hides it. These two focus moments are the first thing every test checks.\n\nKeyboard only; the mouse may work, but it's never needed.", App: "chrome", Title: "Tasks – Roundtable - Google Chrome", Copier: "wojtek-private"})

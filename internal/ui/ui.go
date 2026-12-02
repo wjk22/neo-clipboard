@@ -10,8 +10,10 @@ import (
 	"gioui.org/font"
 	"gioui.org/io/event"
 	"gioui.org/io/key"
+	"gioui.org/io/system"
 	"gioui.org/layout"
 	"gioui.org/op"
+	"gioui.org/op/clip"
 	"gioui.org/unit"
 	"gioui.org/widget"
 
@@ -31,17 +33,27 @@ type UI struct {
 	Invalidate func()            // draw again: a picture has been read
 	Paused     func() bool       // recording is paused
 
-	search, tag widget.Editor
-	list, body  layout.List
-	clicks      []widget.Clickable
+	// PreviewMax is the largest the window may be for the preview, in
+	// pixels; the program around the popup says so. PreviewWant is how large
+	// the preview wants the window for what it shows, no larger than that;
+	// nothing while there is no preview, or no PreviewMax.
+	PreviewMax, PreviewWant image.Point
 
-	refocus   bool      // give the keyboard back to the field
-	swallow   bool      // a command was given, and its letter will still arrive as typed text
-	swallowed time.Time // when that command was given
-	shownID   int64     // the selection at the last frame, to keep it in view when it moves
-	shownAt   int
-	rows      int // how many rows of the list fit
-	bodyRows  int // how many lines of the preview fit
+	search, tag       widget.Editor
+	list, body, facts layout.List
+	clicks            []widget.Clickable
+
+	refocus  bool     // give the keyboard back to the field
+	expect   expected // a command whose letter has not arrived as typed text yet
+	shownID  int64    // the selection at the last frame, to keep it in view when it moves
+	shownAt  int
+	rows     int // how many rows of the list fit
+	bodyRows int // how many lines of the preview fit
+	window   image.Point
+	viewed   struct { // what the preview or the details showed at the last frame
+		mode popup.Mode
+		id   int64
+	}
 
 	text    shownText
 	pics    pictures
@@ -52,7 +64,7 @@ type UI struct {
 func New(m *popup.Model, t *Theme) *UI {
 	u := &UI{M: m, Theme: t}
 	u.search.SingleLine, u.tag.SingleLine = true, true
-	u.list.Axis, u.body.Axis = layout.Vertical, layout.Vertical
+	u.list.Axis, u.body.Axis, u.facts.Axis = layout.Vertical, layout.Vertical, layout.Vertical
 	u.Paste, u.Hide, u.Remember, u.Invalidate = func(store.Entry) {}, func() {}, func() {}, func() {}
 	u.Paused = func() bool { return false }
 	return u
@@ -63,8 +75,8 @@ func New(m *popup.Model, t *Theme) *UI {
 func (u *UI) Opened() {
 	u.search.SetText("")
 	u.tag.SetText("")
-	u.list.Position, u.body.Position = layout.Position{}, layout.Position{}
-	u.refocus, u.swallow, u.shownID = true, false, 0
+	u.list.Position, u.body.Position, u.facts.Position = layout.Position{}, layout.Position{}, layout.Position{}
+	u.refocus, u.expect, u.shownID = true, expected{}, 0
 }
 
 // The keys the popup takes before the search field sees them. Letters with
@@ -83,16 +95,135 @@ var keys = func() []event.Filter {
 	return f
 }()
 
-func (u *UI) keys(gtx C) {
+// pressed are the keys of this frame, in their order.
+func (u *UI) pressed(gtx C) (pressed []key.Event) {
 	for {
 		ev, ok := gtx.Event(keys...)
 		if !ok {
-			return
+			return pressed
 		}
 		if k, ok := ev.(key.Event); ok && k.State == key.Press {
-			u.key(gtx, k)
+			pressed = append(pressed, k)
 		}
 	}
+}
+
+// command is the letter of a key that is a command, or 0.
+func command(k key.Event) rune {
+	if len(k.Name) == 1 && strings.Contains("PDTR", string(k.Name)) {
+		return rune(k.Name[0])
+	}
+	return 0
+}
+
+// expected is the letter of a command that was given while the search field
+// had the keyboard, and that the keyboard has not typed yet.
+type expected struct {
+	letter rune
+	at     time.Time
+}
+
+// field is an input line as it was before something was typed into it.
+type field struct {
+	e             *widget.Editor
+	text          string
+	caret, anchor int
+}
+
+// edits takes what was typed in this frame into the field that has the
+// keyboard, before the frame's keys are acted on: Enter pastes what the
+// search found once all of it was typed, and tags what the tag line holds.
+//
+// The key of a command types its letter as well, whatever the keyboard makes
+// of it (with Caps Lock on, Shift+P types a small p). That letter is taken
+// out again before the search sees it. Every other capital becomes a small
+// letter: the search knows no upper case, and capitals are commands. In the
+// tag line there are no commands, and capitals just become small.
+func (u *UI) edits(gtx C, pressed []key.Event) {
+	var e *widget.Editor
+	switch u.M.Mode {
+	case popup.List:
+		e = &u.search
+	case popup.Tagging:
+		e = &u.tag
+	default:
+		return // the preview and the details have no field; what is typed there goes nowhere
+	}
+	was := field{e: e, text: e.Text()}
+	was.caret, was.anchor = e.Selection()
+	changed := false
+	for {
+		ev, ok := e.Update(gtx)
+		if !ok {
+			break
+		}
+		if _, ok := ev.(widget.ChangeEvent); ok {
+			changed = true
+		}
+	}
+	if changed {
+		if text := e.Text(); strings.ToLower(text) != text {
+			caret, anchor := e.Selection()
+			e.SetText(strings.ToLower(text))
+			e.SetCaret(min(caret, e.Len()), min(anchor, e.Len()))
+		}
+	}
+	if e == &u.tag {
+		if changed {
+			u.M.SetTag(e.Text())
+		}
+		return
+	}
+	// A command of an earlier frame whose letter comes only now: it is taken
+	// out if it is all that was typed, and otherwise the typing is left alone.
+	if x := u.expect; changed && x.letter != 0 {
+		if gtx.Now.Sub(x.at) < 500*time.Millisecond {
+			was.untype(x.letter, true)
+		}
+		u.expect = expected{}
+	}
+	for _, k := range pressed {
+		if letter := command(k); letter != 0 && !(changed && was.untype(letter, false)) {
+			u.expect = expected{letter, gtx.Now}
+		}
+	}
+	if changed {
+		u.M.SetQuery(e.Text())
+	}
+}
+
+// untype takes a command's letter out of what was typed into the field since
+// f was noted, and reports whether it was there. When the letter is all
+// that was typed, the field is again as it was, with what was selected. When
+// alone is not asked for and more was typed in the same moment, the last
+// such letter of it goes.
+func (f field) untype(letter rune, alone bool) bool {
+	letter = unicode.ToLower(letter)
+	from, to := min(f.caret, f.anchor), max(f.caret, f.anchor)
+	was, is := []rune(f.text), []rune(f.e.Text())
+	n := len(is) - (len(was) - (to - from)) // so many letters were typed over the selection
+	if n < 1 || from+n > len(is) || string(is[:from]) != string(was[:from]) || string(is[from+n:]) != string(was[to:]) {
+		return false
+	}
+	if n == 1 {
+		if is[from] != letter {
+			return false
+		}
+		f.e.SetText(f.text)
+		f.e.SetCaret(f.caret, f.anchor)
+		return true
+	}
+	if alone {
+		return false
+	}
+	for i := from + n - 1; i >= from; i-- {
+		if is[i] == letter {
+			f.e.SetText(string(append(is[:i:i], is[i+1:]...)))
+			f.e.SetCaret(from+n-1, from+n-1)
+			return true
+		}
+	}
+	return false
 }
 
 func (u *UI) key(gtx C, k key.Event) {
@@ -120,9 +251,12 @@ func (u *UI) key(gtx C, k key.Event) {
 		if k.Name == key.NamePageUp {
 			by = -1
 		}
-		if m.Mode == popup.Preview {
+		switch m.Mode {
+		case popup.Preview:
 			u.body.ScrollBy(float32(by * max(1, u.bodyRows-1)))
-		} else {
+		case popup.Details:
+			u.facts.ScrollBy(float32(by * max(1, u.facts.Position.Count-1)))
+		default:
 			m.Move(by * max(1, u.rows-1))
 		}
 	case key.NameHome:
@@ -134,9 +268,7 @@ func (u *UI) key(gtx C, k key.Event) {
 			u.Hide()
 		}
 	case key.NameReturn, key.NameEnter:
-		if e, ok := m.Current(); ok {
-			u.Paste(e)
-		}
+		u.paste()
 	case key.NameTab:
 		if k.Modifiers.Contain(key.ModShift) {
 			m.CyclePersona()
@@ -146,52 +278,19 @@ func (u *UI) key(gtx C, k key.Event) {
 			u.Remember()
 		}
 	default: // P, D, T or R with Shift
-		m.Command(rune(k.Name[0]))
-		// The key's letter follows as typed text. It reaches the field that
-		// has the keyboard after the command; the preview and the details
-		// have none, and there it is lost by itself.
-		u.swallow, u.swallowed = m.Mode == popup.List || m.Mode == popup.Tagging, gtx.Now
+		m.Command(command(k))
 		if m.Mode == popup.Tagging {
 			u.tag.SetText("")
 		}
 	}
 }
 
-// typed takes what was typed into a field. The letter of a command that was
-// just given is taken out again, whatever the keyboard made of it (with Caps
-// Lock on, Shift+P types a small p). Every other capital becomes a small
-// letter: the search knows no upper case, and capitals are commands.
-func (u *UI) typed(gtx C, e *widget.Editor) (text string, changed bool) {
-	for {
-		ev, ok := e.Update(gtx)
-		if !ok {
-			break
-		}
-		if _, ok := ev.(widget.ChangeEvent); ok {
-			changed = true
-		}
+// paste pastes the selected entry, unless the list is not what the search
+// field asks for: then there is nothing this search has found.
+func (u *UI) paste() {
+	if e, ok := u.M.Current(); ok && !u.M.Stale() {
+		u.Paste(e)
 	}
-	if !changed {
-		return e.Text(), false
-	}
-	text = e.Text()
-	r := []rune(text)
-	_, caret := e.Selection()
-	if u.swallow && gtx.Now.Sub(u.swallowed) < 500*time.Millisecond && caret > 0 && caret <= len(r) {
-		r = append(r[:caret-1], r[caret:]...)
-		caret--
-		e.SetText(string(r))
-		e.SetCaret(caret, caret)
-		text = string(r)
-	}
-	u.swallow = false
-	if lower := strings.ToLower(string(r)); lower != text {
-		e.SetText(lower)
-		caret = min(caret, e.Len())
-		e.SetCaret(caret, caret)
-		text = lower
-	}
-	return text, true
 }
 
 // Release lets go of what the popup held to show its last use: the
@@ -210,7 +309,17 @@ func (u *UI) Blank(gtx C) D {
 
 // Layout draws the popup and takes its keys.
 func (u *UI) Layout(gtx C) D {
-	u.keys(gtx)
+	pressed := u.pressed(gtx)
+	u.edits(gtx, pressed)
+	for _, k := range pressed {
+		u.key(gtx, k)
+	}
+	// Another entry, or another view of it, starts at its top.
+	if e, _ := u.M.Current(); u.viewed.mode != u.M.Behind() || u.viewed.id != e.ID {
+		u.viewed.mode, u.viewed.id = u.M.Behind(), e.ID
+		u.body.Position, u.facts.Position = layout.Position{}, layout.Position{}
+	}
+	u.window, u.PreviewWant = gtx.Constraints.Max, image.Point{}
 	fill(gtx, u.Theme.Pal.Back, image.Rectangle{Max: gtx.Constraints.Max})
 	d := layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(u.top),
@@ -249,6 +358,13 @@ func (u *UI) Layout(gtx C) D {
 // preview and the details show; and in its corner the persona.
 func (u *UI) top(gtx C) D {
 	t, m := u.Theme, u.M
+	if m.Mode == popup.Preview {
+		// The preview's window is moved by this row, with the mouse.
+		defer func() {
+			defer clip.Rect(image.Rectangle{Max: image.Pt(gtx.Constraints.Max.X, gtx.Dp(rowTop))}).Push(gtx.Ops).Pop()
+			system.ActionInputOp(system.ActionMove).Add(gtx.Ops)
+		}()
+	}
 	return band(gtx, gtx.Dp(rowTop), func(gtx C) D {
 		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 			layout.Flexed(1, func(gtx C) D {
@@ -256,10 +372,6 @@ func (u *UI) top(gtx C) D {
 				case m.Mode == popup.Tagging:
 					return u.tagLine(gtx)
 				case m.Mode == popup.List:
-					text, changed := u.typed(gtx, &u.search)
-					if changed {
-						m.SetQuery(text)
-					}
 					return u.field(gtx, &u.search, "search: words  #tag  @copier  @!today  0x3f", "")
 				}
 				e, ok := m.Current()
@@ -350,9 +462,6 @@ func (u *UI) field(gtx C, e *widget.Editor, empty, offer string) D {
 // tagLine is the one line that takes tags for the selected entry.
 func (u *UI) tagLine(gtx C) D {
 	t, m := u.Theme, u.M
-	if text, changed := u.typed(gtx, &u.tag); changed {
-		m.SetTag(text)
-	}
 	e, _ := m.Current()
 	rest, _ := m.Completion()
 	return layout.Flex{Alignment: layout.Baseline}.Layout(gtx,
@@ -403,7 +512,7 @@ func (u *UI) entries(gtx C) D {
 			m.Selected, u.shownID = i, m.Entries[i].ID
 			u.shownAt = i
 			if click.NumClicks >= 2 {
-				u.Paste(m.Entries[i])
+				u.paste()
 			}
 			gtx.Execute(op.InvalidateCmd{})
 		}
@@ -420,12 +529,12 @@ func (u *UI) row(gtx C, e store.Entry, selected bool, height int) D {
 	return band(gtx, height, func(gtx C) D {
 		if !m.Columns {
 			// The plain view: the content and nothing else.
-			return t.marked(gtx, line, sizeText, t.Pal.Text, face, 1, m.Marks(line))
+			return t.marked(gtx, line, sizeText, t.Pal.Text, face, 1, m.MarksIn(e, line))
 		}
 		// The two columns: the content on two lines, and beside it, always
 		// as wide, the number, the type and the time over the tags.
 		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-			layout.Flexed(1, func(gtx C) D { return t.marked(gtx, line, sizeText, t.Pal.Text, face, 2, m.Marks(line)) }),
+			layout.Flexed(1, func(gtx C) D { return t.marked(gtx, line, sizeText, t.Pal.Text, face, 2, m.MarksIn(e, line)) }),
 			layout.Rigid(layout.Spacer{Width: edge}.Layout),
 			layout.Rigid(func(gtx C) D {
 				gtx.Constraints.Min.X, gtx.Constraints.Max.X = gtx.Dp(rightWidth), gtx.Dp(rightWidth)
@@ -475,7 +584,7 @@ func (u *UI) details(gtx C) D {
 	}
 	rows := u.M.Details(e)
 	return layout.UniformInset(edge).Layout(gtx, func(gtx C) D {
-		return u.body.Layout(gtx, len(rows), func(gtx C, i int) D {
+		return u.facts.Layout(gtx, len(rows), func(gtx C, i int) D {
 			return layout.Inset{Bottom: 8}.Layout(gtx, func(gtx C) D {
 				return layout.Flex{Alignment: layout.Baseline}.Layout(gtx,
 					layout.Rigid(func(gtx C) D {
@@ -517,7 +626,7 @@ func (u *UI) foot(gtx C) D {
 	case m.Mode == popup.List:
 		words = "Enter paste   Tab view   Shift+Tab persona   Shift+P preview   Shift+D details   Shift+T tag   Shift+R reveal   Esc close"
 	default:
-		words = "↑ ↓ previous, next   Enter paste   Shift+P preview   Shift+D details   Shift+T tag   Shift+R reveal   Esc back"
+		words = "↑ ↓ previous, next   PgUp PgDn scroll   Enter paste   Shift+P preview   Shift+D details   Shift+T tag   Shift+R reveal   Esc back"
 	}
 	where := ""
 	if len(m.Entries) > 0 {

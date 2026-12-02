@@ -27,23 +27,25 @@ To update: `git pull`, then `install` again. To remove: `install -Uninstall`; yo
 
 ## The popup
 
-Press **Ctrl+`** in any program. The history comes up with the cursor in the search field and the newest entry selected. Type to search, **↑ ↓** to select, **Enter** to paste the selected entry into the program you came from, at its cursor. **Esc** closes the popup and you are back where you were. Everything works from the keyboard; the mouse works too (a click selects, a double click pastes).
+Press **Ctrl+`** in any program. The history comes up at the mouse pointer, on the screen the pointer is on, with the cursor in the search field and the newest entry selected; near an edge of the screen it is moved inward, so that all of it is seen. Type to search, **↑ ↓** to select, **Enter** to paste the selected entry into the program you came from, at its cursor. **Esc** closes the popup and you are back where you were. Everything works from the keyboard; the mouse works too (a click selects, a double click pastes).
 
 What you type in lower case is the search, with the same words, `#tags`, `@copiers`, `@!dates` and `0xnumbers` as on the command line, and no backslashes. What the search found is marked in yellow: the words where they start a word, the tags you named, in the list, the preview and the details. Capitals are commands:
 
 | | |
 | --- | --- |
-| **Shift+P** | preview the selected entry whole: text with its syntax coloured, a picture at full size. ↑ ↓ go to the previous and next entry, Esc goes back. |
+| **Shift+P** | preview the selected entry whole: text with its syntax coloured, a picture at full size. ↑ ↓ go to the previous and next entry, PgUp PgDn scroll, Esc goes back. |
 | **Shift+D** | its details: when it was copied to the second, the program, the window, its size, a picture's file, who copied it, its number and tags |
 | **Shift+T** | tag it: type tags in the one line that opens, Tab completes a tag you used before, Enter adds them |
-| **Shift+R** | show a secret in full, until the popup closes |
+| **Shift+R** | show a secret in full, until the popup closes. A picture you tagged `#secret` is not shown in the preview before. |
 | **Tab** | switch between one plain line per entry and two columns: the content on two lines, and beside it the number, the type, date and time, and the tags. nclip remembers which you used last. |
 | **Shift+Tab** | whose copies: all, then each of your personas (see [Who copied](#who-copied)) |
 | **PgUp PgDn, Ctrl+Home, Ctrl+End** | move further |
 
-Because capitals are commands, the search field holds none: a date with a time is typed with a small t, `@!2026-12-02t18:00`.
+Because capitals are commands, the search field holds none: a date with a time is typed with a small t, `@!2026-12-02t18:00`. While the search can't be read, as a date half typed, the list stays as it was and the last row says what is wrong; Enter pastes nothing then.
 
-Pasting gives the original: a text as it was copied, a picture as the picture, copied files as files (or as their paths, in a program that takes text). What you paste stays on the clipboard. A window that runs as administrator takes no paste from nclip; the entry is on the clipboard then, and Ctrl+V pastes it.
+The preview's window is as large as what it shows: a short line gives a small window, a long text or a large picture one of up to most of the screen. You can move it with the mouse by its top row and resize it by its edges. It comes up there the next time, and is then never larger than you made it. Until you move it, it is in the middle of the screen. This is remembered for each screen you call the popup on; if the screen you left the preview on is gone, it opens in the middle of the one you are on.
+
+Pasting gives the original: a text as it was copied, a picture as the picture, copied files as files (or as their paths, in a program that takes text). What you paste stays on the clipboard. nclip types the paste only into the window you came from: if another window is in front by then, if something else was copied meanwhile, or if you keep Ctrl, Shift, Alt or the Windows key down, it types nothing; the entry is on the clipboard, and Ctrl+V pastes it. The same goes for a window that runs as administrator, which takes no paste from nclip.
 
 The popup follows Windows' dark or light setting.
 
@@ -55,11 +57,11 @@ Another hotkey goes into `%LOCALAPPDATA%\nclip\config.json` and counts from the 
 }
 ```
 
-`Ctrl`, `Alt`, `Shift` and `Win` with a letter, a digit, `F1` to `F24` or `Space`; the `` ` `` is the key left of the 1, whatever your keyboard prints on it. If another program has the hotkey already, `nclipd.log` says so, and the tray icon still opens the popup. (Ctrl+` is also what VS Code and Windows Terminal use for their terminal; while nclipd runs, the key is nclip's.)
+`Ctrl`, `Alt`, `Shift` and `Win` with a letter, a digit, `F1` to `F24` or `Space`; the `` ` `` is the key left of the 1, whatever your keyboard prints on it. A key alone or with Shift only is a key you type, and no hotkey (function keys are the exception); `nclipd.log` says so, and there is no hotkey then. If another program has the hotkey already, `nclipd.log` says so, and the tray icon still opens the popup. (Ctrl+` is also what VS Code and Windows Terminal use for their terminal; while nclipd runs, the key is nclip's.)
 
 ### The tray icon
 
-The clipboard icon in the tray opens the popup with a click; pointing at it shows the persona your copies are recorded for. A right click offers your personas, **Pause** and **Quit**. While paused nothing is recorded, and the icon turns grey with a pause sign. Windows puts new icons behind the **^** of the tray; drag it out to keep it in view.
+The clipboard icon in the tray opens the popup with a click; pointing at it shows the persona your copies are recorded for. A right click offers your personas, **Pause** and **Quit**. While paused, nothing you copy is recorded, and the icon turns grey with a pause sign; what you pipe into `nclip` yourself is still stored. Pause lasts until you end it or nclipd starts again: it always starts recording. Windows puts new icons behind the **^** of the tray; drag it out to keep it in view.
 
 ## The command line
 
@@ -136,7 +138,7 @@ Everything is in `%LOCALAPPDATA%\nclip`:
 | `key` | the key to it, locked by Windows (DPAPI) to your login |
 | `images\2026\12\2026-12-02 18-21-07 0a3f4.png` | pictures, one PNG each in a folder for each month, **not encrypted**, so you can open them from Explorer |
 | `config.json` | your personas and the hotkey |
-| `state.json` | the popup's view and persona, as you left them |
+| `state.json` | the popup's view and persona, as you left them, and where you left the preview |
 | `nclipd.log` | what went wrong, never what was copied |
 
 Copied files are not kept, only their paths.

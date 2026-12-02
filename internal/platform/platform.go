@@ -6,8 +6,10 @@ package platform
 
 import (
 	"errors"
+	"image"
 	"os"
 	"strings"
+	"time"
 	"unicode/utf16"
 	"unicode/utf8"
 )
@@ -96,6 +98,52 @@ func publish(forms []form, set func(form) error, empty func()) error {
 	return nil
 }
 
+// typing is what pasting asks of the desktop. Windows answers in nclipd; the
+// tests have a desktop of their own.
+type typing struct {
+	held     func() bool    // Ctrl, Shift, Alt or the Windows key is down
+	front    func() uintptr // the window in front
+	sequence func() uint32  // counts the changes of the clipboard
+	own      func() bool    // what is on the clipboard carries nclip's marker
+	send     func() error   // types Ctrl+V into the window in front
+	wait     func(time.Duration)
+}
+
+// paste types Ctrl+V into the target window, if everything is still as it
+// was when the entry went onto the clipboard under the given sequence number:
+// the target in front, the clipboard untouched, no key held that would make
+// another shortcut of Ctrl+V. Otherwise it types nothing and says why; the
+// entry is on the clipboard then. It looks at the last moment before it
+// types. Windows gives no way to type into one window only, so a window that
+// comes to the front in that very instant can still get the keys.
+func (t typing) paste(target uintptr, sequence uint32) error {
+	for tries := 0; t.held(); tries++ {
+		if tries == 70 {
+			return errors.New("a key was still held down, so nothing was typed; the entry is on the clipboard")
+		}
+		t.wait(10 * time.Millisecond)
+	}
+	t.wait(40 * time.Millisecond) // the window takes the keyboard
+	switch {
+	case t.held():
+		return errors.New("a key was pressed meanwhile, so nothing was typed; the entry is on the clipboard")
+	case t.front() != target:
+		return errors.New("another window came to the front, so nothing was typed; the entry is on the clipboard")
+	case t.sequence() != sequence || !t.own():
+		return errors.New("the clipboard was changed meanwhile, so nothing was typed")
+	}
+	return t.send()
+}
+
+// inward is where a window of a size goes that is to have its upper left
+// corner at a point: there, or as far inward as it takes for all of it to be
+// in the screen's work area.
+func inward(at, size image.Point, work image.Rectangle) image.Rectangle {
+	at.X = max(work.Min.X, min(at.X, work.Max.X-size.X))
+	at.Y = max(work.Min.Y, min(at.Y, work.Max.Y-size.Y))
+	return image.Rectangle{Min: at, Max: at.Add(size)}
+}
+
 // Item is a line of the tray icon's menu.
 type Item struct {
 	Text    string
@@ -131,7 +179,7 @@ func ParseHotkey(s string) (Hotkey, error) {
 		case !last && (p == "WIN" || p == "WINDOWS"):
 			h.Win = true
 		case !last:
-			return h, bad
+			return Hotkey{}, bad
 		case len(p) == 1 && (p[0] >= 'A' && p[0] <= 'Z' || p[0] >= '0' && p[0] <= '9' || p[0] == '`'):
 			h.Key = p
 		case p == "SPACE":
@@ -139,12 +187,12 @@ func ParseHotkey(s string) (Hotkey, error) {
 		case len(p) >= 2 && p[0] == 'F' && functionKey(p[1:]) > 0:
 			h.Key = p
 		default:
-			return h, bad
+			return Hotkey{}, bad
 		}
 	}
 	// A letter alone, or with Shift, is a key people type.
 	if !h.Ctrl && !h.Alt && !h.Win && !strings.HasPrefix(h.Key, "F") || len(h.Key) == 1 && h.Key[0] == 'F' && !h.Ctrl && !h.Alt && !h.Win {
-		return h, bad
+		return Hotkey{}, bad
 	}
 	return h, nil
 }

@@ -116,6 +116,20 @@ type State struct {
 	View string `json:"view"`
 	// Persona is whose copies the popup lists; empty for everyone's.
 	Persona string `json:"persona"`
+	// Preview is where the preview's window was left, for each screen the
+	// popup can come up on, by Windows' name for that screen.
+	Preview map[string]Place `json:"preview,omitempty"`
+}
+
+// Place is where a window was left: the screen it was on, by Windows' name
+// for it, and its place and size there in pixels, counted from the corner
+// of what that screen leaves to programs.
+type Place struct {
+	Screen string `json:"screen"`
+	X      int    `json:"x"`
+	Y      int    `json:"y"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
 }
 
 const stateName = "state.json"
@@ -134,7 +148,8 @@ func LoadState(dir string) State {
 	return s
 }
 
-// SaveState remembers the popup's view and persona.
+// SaveState remembers the popup's view and persona, and where its preview
+// was left.
 func SaveState(dir string, s State) error {
 	raw, _ := json.MarshalIndent(s, "", "  ")
 	return replaceFile(filepath.Join(dir, stateName), append(raw, '\n'))

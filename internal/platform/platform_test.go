@@ -8,6 +8,7 @@ import (
 	"image/color"
 	"image/png"
 	"testing"
+	"time"
 )
 
 // bitmap builds a CF_DIB: 2×2 pixels, red and green on top, blue and white below.
@@ -190,10 +191,76 @@ func TestParseHotkey(t *testing.T) {
 			t.Errorf("%q: %+v, %v", in, got, err)
 		}
 	}
-	for _, in := range []string{"", "V", "Shift+V", "F", "Ctrl+F25", "Ctrl+F0", "Ctrl+", "Ctrl+Enter", "Hyper+V", "Ctrl+V+Alt", "Ctrl+ab"} {
-		if got, err := ParseHotkey(in); err == nil {
-			t.Errorf("%q is taken for a hotkey: %+v", in, got)
+	// What is no hotkey leaves nothing that could be taken for one: a key
+	// alone would be taken from every program's typing.
+	for _, in := range []string{"", "V", "Shift+V", "Space", "`", "F", "Ctrl+F25", "Ctrl+F0", "Ctrl+", "Ctrl+Enter", "Hyper+V", "Ctrl+V+Alt", "Ctrl+ab"} {
+		if got, err := ParseHotkey(in); err == nil || got != (Hotkey{}) {
+			t.Errorf("%q is taken for a hotkey: %+v, %v", in, got, err)
 		}
+	}
+}
+
+// desk is a desktop for pasting: a window in front, a clipboard that counts
+// its changes, keys that may be held, and what was typed into which window.
+type pasteDesk struct {
+	front    uintptr
+	sequence uint32
+	own      bool
+	held     int // for so many looks a key is still down
+	typed    []uintptr
+	waits    int
+	during   func(waits int) // what happens while paste waits
+}
+
+func (d *pasteDesk) typing() typing {
+	return typing{
+		held:     func() bool { d.held--; return d.held >= 0 },
+		front:    func() uintptr { return d.front },
+		sequence: func() uint32 { return d.sequence },
+		own:      func() bool { return d.own },
+		send:     func() error { d.typed = append(d.typed, d.front); return nil },
+		wait: func(time.Duration) {
+			d.waits++
+			if d.during != nil {
+				d.during(d.waits)
+			}
+		},
+	}
+}
+
+func TestPasteTypesIntoTheTargetOnly(t *testing.T) {
+	const target, other = 100, 200
+	// All as it should be: the target gets the keys.
+	d := &pasteDesk{front: target, sequence: 7, own: true}
+	if err := d.typing().paste(target, 7); err != nil || len(d.typed) != 1 || d.typed[0] != target {
+		t.Errorf("the plain case: %v, typed into %v", err, d.typed)
+	}
+	// The keys of the hotkey are still down for a moment: it waits.
+	d = &pasteDesk{front: target, sequence: 7, own: true, held: 5}
+	if err := d.typing().paste(target, 7); err != nil || len(d.typed) != 1 || d.waits != 6 {
+		t.Errorf("keys held for a moment: %v, typed into %v after %d waits", err, d.typed, d.waits)
+	}
+	for name, d := range map[string]*pasteDesk{
+		// Another window comes to the front after the target was brought
+		// there, while paste waits for the target to take the keyboard.
+		"another window in front": {front: target, sequence: 7, own: true, during: nil},
+		"the popup again":         {front: other, sequence: 7, own: true},
+		"the clipboard changed":   {front: target, sequence: 8, own: true},
+		"another program's copy":  {front: target, sequence: 7, own: false},
+		"keys held on":            {front: target, sequence: 7, own: true, held: 1000},
+	} {
+		if name == "another window in front" {
+			d.during = func(int) { d.front = other }
+		}
+		if err := d.typing().paste(target, 7); err == nil || len(d.typed) != 0 {
+			t.Errorf("%s: %v, typed into %v", name, err, d.typed)
+		}
+	}
+	// A key pressed during the last wait stops it too.
+	d = &pasteDesk{front: target, sequence: 7, own: true}
+	d.during = func(int) { d.held = 1 }
+	if err := d.typing().paste(target, 7); err == nil || len(d.typed) != 0 {
+		t.Errorf("a key pressed meanwhile: %v, typed into %v", err, d.typed)
 	}
 }
 
@@ -224,6 +291,29 @@ func TestTrayIcon(t *testing.T) {
 }
 
 // A copy goes onto the clipboard whole or not at all.
+// The popup has its corner at the mouse pointer, and is all on the screen.
+func TestInward(t *testing.T) {
+	work := image.Rect(-1920, 0, 0, 1040) // a screen left of the main one, with a taskbar
+	size := image.Pt(960, 678)
+	for _, c := range []struct {
+		name string
+		at   image.Point
+		want image.Point
+	}{
+		{"room on all sides", image.Pt(-1800, 100), image.Pt(-1800, 100)},
+		{"too far right", image.Pt(-300, 100), image.Pt(-960, 100)},
+		{"too far down", image.Pt(-1800, 900), image.Pt(-1800, 362)},
+		{"in the lower right corner", image.Pt(-1, 1039), image.Pt(-960, 362)},
+		{"on the taskbar, below the work area", image.Pt(-1000, 1070), image.Pt(-1000, 362)},
+		{"left of the screen", image.Pt(-2000, -5), image.Pt(-1920, 0)},
+	} {
+		got := inward(c.at, size, work)
+		if got.Min != c.want || got.Size() != size {
+			t.Errorf("%s: at %v the popup is %v, want its corner at %v", c.name, c.at, got, c.want)
+		}
+	}
+}
+
 func TestPublish(t *testing.T) {
 	forms := []form{{1, []byte("own")}, {2, []byte("private")}, {3, []byte("the words")}}
 	var set []uintptr

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"image"
 	"reflect"
 	"strings"
@@ -394,5 +395,273 @@ func TestMarkRects(t *testing.T) {
 	plain := theme.label(gtx, "one two three", sizeText, theme.Pal.Text, face, 1)
 	if got := theme.marked(gtx, "one two three", sizeText, theme.Pal.Text, face, 1, []popup.Mark{{From: 4, To: 7}}); got != plain {
 		t.Errorf("marked takes %v, label %v", got, plain)
+	}
+}
+
+// batch queues text and then a key so that both arrive in one frame, as
+// fast typing does.
+func (d *desk) batch(text string, name key.Name) {
+	at, _ := d.u.search.Selection()
+	if d.m.Mode == popup.Tagging {
+		at, _ = d.u.tag.Selection()
+	}
+	for _, r := range text {
+		d.router.Queue(key.EditEvent{Range: key.Range{Start: at, End: at}, Text: string(r)}, key.SelectionEvent{Start: at + 1, End: at + 1})
+		at++
+	}
+	d.router.Queue(key.Event{Name: name, State: key.Press})
+	d.frame()
+	d.frame()
+}
+
+// Enter acts on what the field holds once everything typed is in it, also
+// when the last letters and Enter come in the same frame.
+func TestEnterComesAfterWhatWasTyped(t *testing.T) {
+	d := newDesk(t)
+	d.add(store.New{Content: "the invoice"}) // 1
+	d.add(store.New{Content: "a letter"})    // 2
+	d.add(store.New{Content: "some notes"})  // 3
+	d.open()
+	d.batch("invoice", key.NameReturn)
+	if !reflect.DeepEqual(d.pasted, []int64{1}) || d.m.Query != "invoice" {
+		t.Fatalf("typed invoice and Enter in one frame: pasted %v, query %q", d.pasted, d.m.Query)
+	}
+	// The same in the tag line: the tag is whole when Enter applies it.
+	d.u.search.SetText("")
+	d.m.SetQuery("")
+	d.shift("T")
+	d.batch("urgent", key.NameReturn)
+	if e, _ := d.m.Current(); d.m.Mode != popup.List || !reflect.DeepEqual(e.Tags, []string{"type:text", "urgent"}) {
+		t.Errorf("typed a tag and Enter in one frame: mode %d, tags %v", d.m.Mode, e.Tags)
+	}
+}
+
+// A search that can't be read leaves the list of the last one that could.
+// Nothing of it is pasted for the search that stands in the field.
+func TestNoPasteFromAStaleList(t *testing.T) {
+	d := newDesk(t)
+	d.add(store.New{Content: "the invoice"})
+	d.add(store.New{Content: "a letter"})
+	d.open()
+	d.typ("@!2026-13")
+	if !d.m.Stale() || d.m.Note == "" || len(d.m.Entries) != 2 {
+		t.Fatalf("a date that is none: stale %v, note %q, %d entries", d.m.Stale(), d.m.Note, len(d.m.Entries))
+	}
+	d.press(key.NameReturn, 0)
+	if len(d.pasted) != 0 || d.hidden != 0 {
+		t.Errorf("Enter on a stale list pasted %v", d.pasted)
+	}
+	// Made a date, the search reads again, and Enter pastes what it found.
+	d.u.search.SetText("@!2026-1")
+	d.u.search.SetCaret(8, 8)
+	d.typ("2")
+	if d.m.Stale() || len(d.m.Entries) != 2 {
+		t.Fatalf("@!2026-12: stale %v, %d entries", d.m.Stale(), len(d.m.Entries))
+	}
+	d.press(key.NameReturn, 0)
+	if !reflect.DeepEqual(d.pasted, []int64{2}) {
+		t.Errorf("Enter on a list that is read: pasted %v", d.pasted)
+	}
+}
+
+// The letter of a command is taken out of the search field, and nothing
+// else is: not what is typed next, and not what was selected.
+func TestOnlyTheCommandsLetterIsTakenOut(t *testing.T) {
+	d := newDesk(t)
+	d.add(store.New{Content: "apple pie"})
+	d.add(store.New{Content: "a plum"})
+	d.open()
+
+	// Shift+P and Shift+P again: back on the list, the next letter stays.
+	d.shift("P")
+	d.shift("P")
+	if d.m.Mode != popup.List {
+		t.Fatalf("Shift+P twice: mode %d", d.m.Mode)
+	}
+	d.typ("a")
+	if d.u.search.Text() != "a" || d.m.Query != "a" {
+		t.Errorf("typing after Shift+P twice: field %q, query %q", d.u.search.Text(), d.m.Query)
+	}
+	d.u.search.SetText("")
+	d.m.SetQuery("")
+
+	// Shift+D and Shift+D again, then Backspace: it takes one letter.
+	d.typ("pl")
+	d.shift("D")
+	d.shift("D")
+	d.typ("u")
+	if d.u.search.Text() != "plu" {
+		t.Errorf("typing after Shift+D twice: %q", d.u.search.Text())
+	}
+	d.u.search.SetText("")
+	d.m.SetQuery("")
+
+	// Shift+T from the preview: the first letter of the tag stays.
+	d.shift("P")
+	d.shift("T")
+	d.typ("xy")
+	if d.m.Mode != popup.Tagging || d.u.tag.Text() != "xy" || d.m.Tag != "xy" {
+		t.Errorf("Shift+T from the preview, then xy: mode %d, field %q, tag %q", d.m.Mode, d.u.tag.Text(), d.m.Tag)
+	}
+	d.press(key.NameEscape, 0)
+	d.press(key.NameEscape, 0)
+
+	// Shift+R with the search selected: the R replaces it for a moment, and
+	// then the search is as it was, selected.
+	d.typ("apple")
+	d.u.search.SetCaret(5, 0)
+	d.shift("R")
+	if start, end := d.u.search.Selection(); d.u.search.Text() != "apple" || d.m.Query != "apple" || start != 5 || end != 0 {
+		t.Errorf("Shift+R over a selection: field %q, query %q, selection %d to %d", d.u.search.Text(), d.m.Query, start, end)
+	}
+	if len(d.m.Entries) != 1 || !strings.Contains(d.m.Note, "none") {
+		t.Errorf("Shift+R over a selection: %d entries, note %q", len(d.m.Entries), d.m.Note)
+	}
+
+	// The command keeps its entry: its letter never reaches the search, so
+	// the list and the selection stay.
+	d.u.search.SetText("")
+	d.m.SetQuery("")
+	d.frame()
+	d.press(key.NameDownArrow, 0)
+	d.shift("P")
+	if e, _ := d.m.Current(); d.m.Mode != popup.Preview || e.ID != 1 || d.m.Query != "" {
+		t.Errorf("Shift+P on the second entry: mode %d, entry %d, query %q", d.m.Mode, e.ID, d.m.Query)
+	}
+	d.press(key.NameEscape, 0)
+
+	// The letter comes a frame after its key: it is still taken out. Any
+	// other letter after a command stays.
+	d.router.Queue(key.Event{Name: "R", Modifiers: key.ModShift, State: key.Press})
+	d.frame()
+	d.insert("R")
+	d.frame()
+	d.frame()
+	if d.u.search.Text() != "" {
+		t.Errorf("a letter that came a frame late stayed: %q", d.u.search.Text())
+	}
+	d.router.Queue(key.Event{Name: "R", Modifiers: key.ModShift, State: key.Press})
+	d.frame()
+	d.typ("a")
+	if d.u.search.Text() != "a" {
+		t.Errorf("another letter after a command: %q", d.u.search.Text())
+	}
+}
+
+func TestDetailsStartAtTheirTop(t *testing.T) {
+	d := newDesk(t)
+	var paths []string
+	for i := 0; i < 80; i++ {
+		paths = append(paths, fmt.Sprintf(`C:\Users\wjk\Documents\file-%02d.pdf`, i))
+	}
+	d.add(store.New{Content: strings.Repeat("A long line of ordinary writing.\n", 300)}) // 1
+	d.add(store.New{Kind: store.File, Content: strings.Join(paths, "\n")})               // 2
+	d.open()
+	// The preview of the long text, scrolled; its details start at the top.
+	d.press(key.NameDownArrow, 0)
+	d.shift("P")
+	d.press(key.NamePageDown, 0)
+	d.frame()
+	if d.u.body.Position.First == 0 {
+		t.Fatal("PageDown did not scroll the preview")
+	}
+	d.shift("D")
+	d.frame()
+	if d.u.facts.Position.First != 0 || d.u.facts.Position.Offset != 0 {
+		t.Errorf("the details opened at row %d", d.u.facts.Position.First)
+	}
+	// PageDown scrolls long details and stays with the entry; another
+	// entry's start at the top again.
+	d.press(key.NameUpArrow, 0)
+	d.press(key.NamePageDown, 0)
+	d.frame()
+	if e, _ := d.m.Current(); e.ID != 2 || d.u.facts.Position.First == 0 {
+		t.Errorf("PageDown in the details: entry %d, first row %d", e.ID, d.u.facts.Position.First)
+	}
+	d.press(key.NameDownArrow, 0)
+	d.frame()
+	if d.u.facts.Position.First != 0 {
+		t.Errorf("the next entry's details opened at row %d", d.u.facts.Position.First)
+	}
+}
+
+func TestSecretPictureIsShownWhenRevealed(t *testing.T) {
+	d := newDesk(t)
+	d.add(store.New{Kind: store.Picture, PNG: []byte("not a picture"), Width: 40, Height: 30, Title: "Bank", Tags: []string{"secret"}})
+	d.open()
+	d.shift("P")
+	d.frame()
+	e, _ := d.m.Current()
+	if _, read := d.u.pics.held[e.ID]; d.m.Mode != popup.Preview || read {
+		t.Fatalf("the preview of a secret picture: mode %d, file read %v", d.m.Mode, read)
+	}
+	d.shift("R")
+	d.frame()
+	if _, read := d.u.pics.held[e.ID]; !read || d.m.Note != "" {
+		t.Errorf("after Shift+R: file read %v, note %q", read, d.m.Note)
+	}
+}
+
+// The preview asks for a window as large as what it shows.
+func TestPreviewWantsTheSizeOfItsContent(t *testing.T) {
+	d := newDesk(t)
+	d.add(store.New{Kind: store.Picture, PNG: []byte("not a picture"), Width: 700, Height: 300, Title: "Shot"})                      // 1
+	d.add(store.New{Kind: store.Picture, PNG: []byte("not a picture"), Width: 4000, Height: 1000, Title: "Wide"})                    // 2
+	d.add(store.New{Content: strings.Repeat("A long line of ordinary writing that goes on. ", 400)})                                 // 3
+	d.add(store.New{Content: "package main\n\nfunc main() {\n\tprintln(\"a fairly long line of code, longer than the rest\")\n}\n"}) // 4
+	d.add(store.New{Content: "a short line"})                                                                                        // 5
+	d.open()
+	d.frame()
+	if d.u.PreviewWant != (image.Point{}) {
+		t.Errorf("the list wants a preview of %v", d.u.PreviewWant)
+	}
+	max := image.Pt(1600, 900)
+	d.u.PreviewMax = max
+	d.shift("P")
+	short := d.u.PreviewWant
+	if short.X != 600 || short.Y < 100 || short.Y > 130 {
+		t.Errorf("a short line wants %v", short)
+	}
+	// The window given, the line is drawn in it and wants the same.
+	d.size = short
+	d.frame()
+	d.frame()
+	if d.u.PreviewWant != short {
+		t.Errorf("in its window the short line wants %v, not %v", d.u.PreviewWant, short)
+	}
+	d.press(key.NameDownArrow, 0)
+	d.frame()
+	code := d.u.PreviewWant
+	if code.X < 600 || code.X >= 800 || code.Y <= short.Y || code.Y > 220 {
+		t.Errorf("five lines of code want %v", code)
+	}
+	// Given that window, no line of the code wraps.
+	d.size = code
+	d.frame()
+	d.frame()
+	if len(d.u.text.lines) != 5 || d.u.PreviewWant != code {
+		t.Errorf("the code in its window: %d lines, wants %v", len(d.u.text.lines), d.u.PreviewWant)
+	}
+	d.press(key.NameDownArrow, 0)
+	d.frame()
+	// One very long line of writing wraps at a width that reads well; it
+	// does not ask for the whole width of the screen.
+	if got := d.u.PreviewWant; got.X < 880 || got.X > 880+60 || got.Y != max.Y {
+		t.Errorf("a long text wants %v", got)
+	}
+	d.press(key.NameDownArrow, 0)
+	d.frame()
+	if got := d.u.PreviewWant; got.X != 1600 || got.Y < 400+70 || got.Y > 400+100 {
+		t.Errorf("a picture of 4000×1000 wants %v", got)
+	}
+	d.press(key.NameDownArrow, 0)
+	d.frame()
+	if got := d.u.PreviewWant; got.X != 700+16 || got.Y < 300+16+70 || got.Y > 300+16+90 {
+		t.Errorf("a picture of 700×300 wants %v", got)
+	}
+	d.press(key.NameEscape, 0)
+	d.frame()
+	if d.u.PreviewWant != (image.Point{}) {
+		t.Errorf("back on the list it wants %v", d.u.PreviewWant)
 	}
 }

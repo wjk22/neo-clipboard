@@ -53,10 +53,22 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, UIntPtr wP
 }
 
 function Stop-Watcher {
-    # Only the installed nclipd, not one that is run from somewhere else.
+    # Only the installed nclipd, not one that is run from somewhere else. It
+    # is asked to close, so that it takes its tray icon along; one that does
+    # not close is ended. taskkill asks one window at a time, and nclipd has
+    # two once its popup was used: the popup's window goes first.
     Get-Process -Name nclipd -ErrorAction SilentlyContinue |
         Where-Object { $_.Path -eq $Watcher } |
-        ForEach-Object { Stop-Process -Id $_.Id -Force; $_.WaitForExit(5000) | Out-Null }
+        ForEach-Object {
+            foreach ($ask in 1..3) {
+                & cmd.exe /c "taskkill /PID $($_.Id) >NUL 2>&1"
+                if ($_.WaitForExit(1500)) { break }
+            }
+            if (-not $_.HasExited) {
+                Stop-Process -Id $_.Id -Force
+                $_.WaitForExit(5000) | Out-Null
+            }
+        }
 }
 
 function Find-Go {

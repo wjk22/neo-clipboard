@@ -2,6 +2,7 @@ package popup
 
 import (
 	"fmt"
+	"image"
 	"reflect"
 	"strings"
 	"testing"
@@ -436,5 +437,124 @@ func TestMarks(t *testing.T) {
 	m.Open(nil)
 	if got := m.TagMarks("#inbox"); got != nil {
 		t.Errorf("opened anew, marks %v", got)
+	}
+}
+
+func TestPreviewPlace(t *testing.T) {
+	left, right := image.Rect(0, 0, 2560, 1400), image.Rect(2560, 0, 4480, 1040)
+	screens := map[string]image.Rectangle{"left": left, "right": right}
+
+	// Nothing remembered: most of the popup's screen, in its middle.
+	frame, work := Frame(Place{}, left, screens)
+	if want := image.Rect(154, 84, 2406, 1316); frame != want || work != left {
+		t.Fatalf("the default frame is %v on %v", frame, work)
+	}
+	// A short line gives a small window, in the middle.
+	small := Fit(frame, work, image.Pt(520, 110)) // any small size
+	if want := image.Rect(1020, 645, 1540, 755); small != want {
+		t.Errorf("a short line: %v", small)
+	}
+	// A long text gets the frame and no more.
+	if got := Fit(frame, work, image.Pt(9000, 9000)); got != frame {
+		t.Errorf("a long text: %v", got)
+	}
+
+	// Dragged to the upper right corner: the next one opens around the same
+	// point, and a larger one stays on the screen.
+	found := small.Add(image.Pt(900, -600))
+	frame = Moved(frame, small, found)
+	if got := Fit(frame, work, image.Pt(520, 110)); got != found {
+		t.Errorf("after a move the same content is at %v, not %v", got, found)
+	}
+	if got := Fit(frame, work, image.Pt(1600, 900)); !got.In(work) || got.Size() != image.Pt(1600, 900) || got.Max.X != work.Max.X || got.Min.Y != 0 {
+		t.Errorf("a larger content after the move: %v", got)
+	}
+	// Resized: that is the frame from then on.
+	resized := image.Rect(300, 200, 1500, 900)
+	frame = Moved(frame, found, resized)
+	if got := Fit(frame, work, image.Pt(9000, 9000)); got != resized {
+		t.Errorf("after resizing a long text is at %v", got)
+	}
+	if got := Fit(frame, work, image.Pt(600, 100)); got != image.Rect(600, 500, 1200, 600) {
+		t.Errorf("after resizing a short line is at %v", got)
+	}
+
+	// Remembered on the right screen, counted from its corner: it is used
+	// from wherever the popup is, as long as that screen is there.
+	place := Place{Screen: "right", Frame: image.Rect(100, 50, 1100, 850)}
+	frame, work = Frame(place, left, screens)
+	if frame != image.Rect(2660, 50, 3660, 850) || work != right {
+		t.Errorf("remembered on the right screen: %v on %v", frame, work)
+	}
+	// That screen is gone: the middle of the popup's own.
+	frame, work = Frame(place, left, map[string]image.Rectangle{"left": left})
+	if frame != DefaultFrame(left) || work != left {
+		t.Errorf("the remembered screen is gone: %v on %v", frame, work)
+	}
+	// The screen is smaller than it was: the frame is no larger than it,
+	// and the window stays on it.
+	tiny := image.Rect(2560, 0, 3360, 600)
+	frame, work = Frame(place, left, map[string]image.Rectangle{"left": left, "right": tiny})
+	if got := Fit(frame, work, image.Pt(9000, 9000)); !got.In(tiny) || got.Size() != image.Pt(800, 600) {
+		t.Errorf("on a screen that became smaller: %v", got)
+	}
+}
+
+func TestStaleListAndHiddenSecrets(t *testing.T) {
+	m, s := open(t)
+	add(t, s, store.New{Content: "personal-vault-key-0042-ffee", Title: "Personal vault", Tags: []string{"secret"}})                            // 1
+	add(t, s, store.New{Kind: store.File, Content: "C:\\Users\\wjk\\keys\\id_ed25519\nC:\\Users\\wjk\\keys\\id.pub", Tags: []string{"secret"}}) // 2
+	add(t, s, store.New{Kind: store.Picture, PNG: []byte("png"), Width: 80, Height: 60, Title: "Personal bank", Tags: []string{"secret"}})      // 3
+	m.Open(nil)
+
+	// A query that can't be read: the list stays, and says that it is not
+	// this query's.
+	m.SetQuery("@!2026-13")
+	if !m.Stale() || m.Note == "" || len(m.Entries) != 3 {
+		t.Errorf("a date that is none: stale %v, note %q, %d entries", m.Stale(), m.Note, len(m.Entries))
+	}
+	m.SetQuery("pers")
+	if m.Stale() || m.Note != "" || !reflect.DeepEqual(numbers(m), []int64{3, 1}) {
+		t.Fatalf("pers: stale %v, note %q, list %v", m.Stale(), m.Note, numbers(m))
+	}
+
+	// The picture's line is its window and size, where the search found
+	// "pers"; a hidden picture can be revealed like any secret.
+	pic := m.Entries[0]
+	if line := m.Line(pic); !reflect.DeepEqual(m.MarksIn(pic, line), []Mark{{0, 4}}) || !m.Hidden(pic) {
+		t.Errorf("the secret picture's line %q: marks %v, hidden %v", line, m.MarksIn(pic, line), m.Hidden(pic))
+	}
+	m.Command('R')
+	if m.Hidden(pic) || m.Note != "" {
+		t.Errorf("Shift+R on a secret picture: hidden %v, note %q", m.Hidden(pic), m.Note)
+	}
+
+	// The masked text starts with what the search asked for, by chance: it
+	// is not marked. Revealed, it is text like any other.
+	m.Move(1)
+	text := m.Entries[1]
+	if line := m.Line(text); line != "pers…ee" || m.MarksIn(text, line) != nil || m.MarksIn(text, m.Text(text)) != nil {
+		t.Errorf("the masked secret %q is marked: %v", line, m.MarksIn(text, line))
+	}
+	m.Command('R')
+	if line := m.Line(text); !reflect.DeepEqual(m.MarksIn(text, line), []Mark{{0, 4}}) {
+		t.Errorf("the revealed secret %q: marks %v", line, m.MarksIn(text, line))
+	}
+
+	// Secret files: their paths are the secret, also in the details.
+	m.SetQuery("#type:file")
+	files, _ := m.Current()
+	for _, d := range m.Details(files) {
+		if strings.Contains(d.Value, "ed25519") || strings.Contains(d.Value, "id.pub") {
+			t.Errorf("the details of secret files show %q", d.Value)
+		}
+	}
+	m.Command('R')
+	shown := false
+	for _, d := range m.Details(files) {
+		shown = shown || strings.Contains(d.Value, "id_ed25519")
+	}
+	if !shown {
+		t.Error("the details of revealed secret files don't show their paths")
 	}
 }

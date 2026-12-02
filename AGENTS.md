@@ -19,7 +19,7 @@ A clipboard history for Windows in two programs. `nclipd.exe` records every copy
 - **A history without its key stays locked.** No new key is made over an existing history.
 - **The grammar is a subset of Neo's.** `docs/grammar.md` is the written form and `docs/grammar-examples.json` the contract; a change to the grammar changes both, and nothing is added that Neo reads differently.
 - **In the popup, lower case is the search and capitals are commands.** A new command takes Shift and a letter, never a plain key, and nothing puts a capital into the search field. The popup is used with the keyboard alone; the mouse may work and is never needed.
-- **The popup opens with the keyboard in the search field, and Enter pastes into the window it was called from.** Every change to the popup is checked on these two first. If that window can't be brought back to the front, nothing is typed anywhere.
+- **The popup opens with the keyboard in the search field, and Enter pastes into the window it was called from.** Every change to the popup is checked on these two first, on a watcher that was just started too: its first popup is made differently from the later ones. If that window can't be brought back to the front, nothing is typed anywhere.
 - **Real dates and times everywhere**, as `2026-12-02 18:21`. No "2h ago".
 - **No settings window and no notifications.**
 - **Static programs.** `CGO_ENABLED=0`; SQLite is github.com/ncruces/go-sqlite3, which needs no C compiler.
@@ -59,6 +59,8 @@ set NCLIP_HOME=C:\Temp\nclip-try
 builds\nclipd.exe
 builds\nclip.exe
 ```
+
+`GOOS=windows go test -c -tags live -o builds/platform-live.test.exe ./internal/platform` builds the one test that pastes for real: into two windows of its own, with the clipboard's text put back afterwards. Run it on such a computer too, as `platform-live.test.exe -test.run TestLivePaste -test.v`.
 
 `NCLIP_HOME` moves the whole history, key included. A watcher started this way runs beside the installed one, with a tray icon of its own; stop it when you are done (Quit in its tray menu). Only one program can have a hotkey: the watcher that starts second writes into its `nclipd.log` that the hotkey is taken, and opens its popup from its tray icon only. `go run ./tools/fixture 10000` fills an empty `NCLIP_HOME` with ten thousand entries.
 

@@ -36,13 +36,16 @@ func TestConfigAndState(t *testing.T) {
 		t.Errorf("after SetActive: %+v\n%s", c, raw)
 	}
 
-	if s := LoadState(dir); s != (State{View: "plain"}) {
+	if s := LoadState(dir); !reflect.DeepEqual(s, State{View: "plain"}) {
 		t.Errorf("nothing remembered: %+v", s)
 	}
-	if err := SaveState(dir, State{View: "columns", Persona: "wojtek-work"}); err != nil {
+	state := State{View: "columns", Persona: "wojtek-work", Preview: map[string]Place{
+		`\\.\DISPLAY1`: {Screen: `\\.\DISPLAY2`, X: -40, Y: 120, Width: 1200, Height: 800},
+	}}
+	if err := SaveState(dir, state); err != nil {
 		t.Fatal(err)
 	}
-	if s := LoadState(dir); s != (State{View: "columns", Persona: "wojtek-work"}) {
+	if s := LoadState(dir); !reflect.DeepEqual(s, state) {
 		t.Errorf("remembered: %+v", s)
 	}
 	os.WriteFile(filepath.Join(dir, "state.json"), []byte(`{"view": "sideways"`), 0o600)
