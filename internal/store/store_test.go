@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -330,14 +331,14 @@ func TestPictures(t *testing.T) {
 	png := []byte("\x89PNG\r\n\x1a\nnot really a picture")
 	at := time.Date(2026, 12, 2, 18, 19, 3, 0, time.Local)
 	e := add(t, s, New{Kind: Picture, PNG: png, Width: 1280, Height: 400, At: at, App: "firefox", Title: "Tasks – Roundtable"})
-	if e.File != "images/2026/12/02/2026-12-02 18-19-03 00001.png" {
+	if e.File != "images/2026/12/2026-12-02 18-19-03 00001.png" {
 		t.Fatalf("file %q", e.File)
 	}
 	got, err := os.ReadFile(s.Path(e))
 	if err != nil || !bytes.Equal(got, png) {
 		t.Fatalf("the picture file: %v", err)
 	}
-	if s.Path(e) != filepath.Join(dir, "images", "2026", "12", "02", "2026-12-02 18-19-03 00001.png") {
+	if s.Path(e) != filepath.Join(dir, "images", "2026", "12", "2026-12-02 18-19-03 00001.png") {
 		t.Errorf("path %q", s.Path(e))
 	}
 	back, _ := s.Get(e.ID)
@@ -354,11 +355,28 @@ func TestPictures(t *testing.T) {
 		t.Errorf("second copy: %q %v", second.File, second.Tags)
 	}
 
+	// A picture from the time of one folder per day stays where it is: an
+	// entry knows its file.
+	old := add(t, s, New{Kind: Picture, PNG: png, At: at.AddDate(0, -1, 0)})
+	daily := "images/2026/11/02/" + path.Base(old.File)
+	if err := os.MkdirAll(filepath.Join(dir, "images", "2026", "11", "02"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(s.Path(old), filepath.Join(dir, filepath.FromSlash(daily))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE entries SET file = ? WHERE id = ?`, daily, old.ID); err != nil {
+		t.Fatal(err)
+	}
+	if old, _ = s.Get(old.ID); old.File != daily {
+		t.Fatalf("the old picture's file is %q", old.File)
+	}
+
 	// Files without an entry go at the sweep; other files stay.
-	day := filepath.Dir(s.Path(e))
-	orphan := filepath.Join(day, "2026-12-02 18-20-00 00063.png")
-	moved := filepath.Join(dir, "images", "2026", "11", "30", "2026-12-02 18-19-03 00001.png") // entry 1's name in another folder
-	mine := filepath.Join(day, "holiday.png")
+	month := filepath.Dir(s.Path(e))
+	orphan := filepath.Join(month, "2026-12-02 18-20-00 00063.png")
+	moved := filepath.Join(dir, "images", "2026", "10", "2026-12-02 18-19-03 00001.png") // entry 1's name in another folder
+	mine := filepath.Join(month, "holiday.png")
 	os.MkdirAll(filepath.Dir(moved), 0o700)
 	for _, f := range []string{orphan, moved, mine} {
 		os.WriteFile(f, png, 0o600)
@@ -367,7 +385,7 @@ func TestPictures(t *testing.T) {
 	if err != nil || n != 2 {
 		t.Fatalf("sweep removed %d, %v", n, err)
 	}
-	for f, want := range map[string]bool{orphan: false, moved: false, mine: true, s.Path(e): true, s.Path(second): true, filepath.Dir(moved): false} {
+	for f, want := range map[string]bool{orphan: false, moved: false, mine: true, s.Path(e): true, s.Path(second): true, filepath.Dir(moved): false, s.Path(old): true} {
 		if _, err := os.Stat(f); (err == nil) != want {
 			t.Errorf("after the sweep, %s exists: %v, want %v", f, err == nil, want)
 		}
@@ -380,11 +398,17 @@ func TestPictures(t *testing.T) {
 	if _, err := os.Stat(s.Path(e)); !os.IsNotExist(err) {
 		t.Errorf("the file of a deleted entry is still there")
 	}
-	if _, err := os.Stat(day); err != nil {
+	if _, err := os.Stat(month); err != nil {
 		t.Errorf("the folder went although files are left: %v", err)
 	}
 	os.Remove(mine)
 	if err := s.Delete(second.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(s.Path(old)); err != nil || !bytes.Equal(got, png) {
+		t.Errorf("the old picture can't be read: %v", err)
+	}
+	if err := s.Delete(old.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "images", "2026")); !os.IsNotExist(err) {

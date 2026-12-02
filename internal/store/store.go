@@ -323,9 +323,10 @@ func (s *Store) Add(n New) (Entry, error) {
 		return Entry{}, err
 	}
 	if e.Kind == Picture {
-		// The name carries the time and the number, so a flat view sorts by time.
+		// One folder for each month. The name carries the time and the
+		// number, so the folder sorts by time.
 		at := e.At.Local()
-		e.File = path.Join(imagesDir, at.Format("2006/01/02"), at.Format("2006-01-02 15-04-05 ")+Number(e.ID)+".png")
+		e.File = path.Join(imagesDir, at.Format("2006/01"), at.Format("2006-01-02 15-04-05 ")+Number(e.ID)+".png")
 		if _, err := tx.Exec(`UPDATE entries SET file = ? WHERE id = ?`, e.File, e.ID); err != nil {
 			return Entry{}, err
 		}

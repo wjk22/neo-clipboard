@@ -134,7 +134,7 @@ Everything is in `%LOCALAPPDATA%\nclip`:
 | --- | --- |
 | `history.db` | the history, with its search index. The whole file is encrypted. |
 | `key` | the key to it, locked by Windows (DPAPI) to your login |
-| `images\2026\12\02\2026-12-02 18-21-07 0a3f4.png` | pictures, one PNG each, **not encrypted**, so you can open them from Explorer |
+| `images\2026\12\2026-12-02 18-21-07 0a3f4.png` | pictures, one PNG each in a folder for each month, **not encrypted**, so you can open them from Explorer |
 | `config.json` | your personas and the hotkey |
 | `state.json` | the popup's view and persona, as you left them |
 | `nclipd.log` | what went wrong, never what was copied |
