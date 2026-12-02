@@ -337,6 +337,43 @@ func TestWhoCopied(t *testing.T) {
 
 func ptr(s string) *string { return &s }
 
+// Several tags in one quoted argument count each, as in a search.
+func TestPipeWithTagsInOneArgument(t *testing.T) {
+	w := newWorld(t)
+	w.ok(pipe("quoted"), "#one #two", `\#three`)
+	if out := w.ok(call{}, "-l", "#one", "#two", "#three"); !strings.Contains(out, "quoted") || w.clip != "quoted" || w.sets != 1 {
+		t.Errorf("stored as %q, clipboard %q, set %d times", out, w.clip, w.sets)
+	}
+	// A word among them still makes it a search.
+	if code, out, _ := w.run(pipe("not stored"), "#one quoted"); code != 0 || !strings.Contains(out, "00001") || w.sets != 1 {
+		t.Errorf("a word among the tags: exit %d, %q, clipboard set %d times", code, out, w.sets)
+	}
+}
+
+// A secret that comes through the pipe goes onto the clipboard as a private
+// copy, however it became a secret.
+func TestPipedSecretIsAPrivateCopy(t *testing.T) {
+	w := newWorld(t)
+	token := "ghp_" + "16C7e42F292c6912E7710c838347Ae178B4a"
+	w.ok(pipe(token)) // nclip takes it for one
+	if w.clip != token || !w.private {
+		t.Errorf("a token: clipboard private %v", w.private)
+	}
+	w.ok(pipe("not a secret"))
+	if w.private {
+		t.Error("plain text went out as a private copy")
+	}
+	w.ok(pipe("the alarm code is 4711"), "#secret") // tagged by hand
+	if !w.private {
+		t.Error("text piped in with #secret went out as an ordinary copy")
+	}
+	w.ok(pipe("not a secret"))
+	w.ok(pipe("the alarm code is 4711")) // its tags follow the content
+	if !w.private {
+		t.Error("text that was tagged #secret before went out as an ordinary copy")
+	}
+}
+
 func TestSecretsForPeopleAndAIs(t *testing.T) {
 	w := newWorld(t)
 	token := "ghp_" + "16C7e42F292c6912E7710c838347Ae178B4a"
@@ -359,6 +396,21 @@ func TestSecretsForPeopleAndAIs(t *testing.T) {
 	}
 	if out := w.ok(call{}, "#secret"); strings.Count(out, "\n") != 3 {
 		t.Errorf("#secret for a person: %q", out)
+	}
+
+	// A secret picture has no masked form: it is given with --reveal only.
+	shot := filepath.Join(t.TempDir(), "shot.png")
+	for _, args := range [][]string{{"get", "4"}, {"get", "--image", "last"}, {"get", "4", "-o", shot}} {
+		code, out, errOut := w.run(call{}, args...)
+		if _, err := os.Stat(shot); code != 1 || out != "" || !strings.Contains(errOut, "secret picture") || err == nil {
+			t.Errorf("%v on a secret picture: exit %d, %q, %q, file %v", args, code, out, errOut, err)
+		}
+	}
+	if out := w.ok(call{}, "get", "--reveal", "4"); out != "bank" {
+		t.Errorf("get --reveal on a secret picture: %q", out)
+	}
+	if out := w.ok(call{terminal: true}, "get", "--reveal", "4"); !strings.HasSuffix(strings.TrimSpace(out), ".png") {
+		t.Errorf("get --reveal on a secret picture, on a terminal: %q", out)
 	}
 
 	// For an AI they are not there: not in the list, not in a search, not by

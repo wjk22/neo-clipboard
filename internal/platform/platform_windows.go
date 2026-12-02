@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode/utf16"
@@ -77,14 +78,13 @@ var (
 	fmtPNG          = format("PNG")
 )
 
+// format is a clipboard format by its name. Windows is asked for its number
+// once; the watcher's thread and a paste may both be the first to ask.
 func format(name string) func() uintptr {
-	var id uintptr
-	return func() uintptr {
-		if id == 0 {
-			id, _, _ = pRegisterClipboardFormatW.Call(uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(name))))
-		}
+	return sync.OnceValue(func() uintptr {
+		id, _, _ := pRegisterClipboardFormatW.Call(uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(name))))
 		return id
-	}
+	})
 }
 
 // Protect encrypts data for the logged-in Windows user (DPAPI).
@@ -227,15 +227,45 @@ func SetClipboardText(text string, private bool) error {
 // sets the flags that keep it out of Windows' clipboard history and cloud
 // clipboard and out of other clipboard managers.
 func SetClipboard(c Clip) error {
-	type form struct {
-		format uintptr
-		bytes  []byte
+	forms := clipForms(c)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := openClipboard(0); err != nil {
+		return err
 	}
+	defer pCloseClipboard.Call()
+	if ok, _, err := pEmptyClipboard.Call(); ok == 0 {
+		return err
+	}
+	return publish(forms, func(f form) error {
+		h, err := global(f.bytes)
+		if err != nil {
+			return err
+		}
+		if ok, _, err := pSetClipboardData.Call(f.format, h); ok == 0 {
+			pGlobalFree.Call(h)
+			return err
+		}
+		return nil
+	}, func() { pEmptyClipboard.Call() })
+}
+
+// clipForms are the forms a Clip goes onto the clipboard in. nclip's marker
+// and what keeps a private copy out of other histories come first, the
+// content last: nothing readable is there before them.
+func clipForms(c Clip) []form {
 	text := func(s string) form {
 		u := utf16.Encode([]rune(s + "\x00"))
 		return form{cfUnicodeText, unsafe.Slice((*byte)(unsafe.Pointer(&u[0])), len(u)*2)}
 	}
-	var forms []form
+	forms := []form{{fmtOwn(), []byte{1}}}
+	if c.Private {
+		// What Windows' clipboard history and cloud clipboard look for, and
+		// what other clipboard managers do.
+		for _, f := range []uintptr{fmtExclude(), fmtCanInclude(), fmtCanUpload(), fmtViewerIgnore()} {
+			forms = append(forms, form{f, []byte{0, 0, 0, 0}})
+		}
+	}
 	switch {
 	case len(c.Files) > 0:
 		// The files for programs that take files, their paths for the rest.
@@ -249,35 +279,7 @@ func SetClipboard(c Clip) error {
 	default:
 		forms = append(forms, text(c.Text))
 	}
-	forms = append(forms, form{fmtOwn(), []byte{1}})
-	if c.Private {
-		// What Windows' clipboard history and cloud clipboard look for, and
-		// what other clipboard managers do.
-		for _, f := range []uintptr{fmtExclude(), fmtCanInclude(), fmtCanUpload(), fmtViewerIgnore()} {
-			forms = append(forms, form{f, []byte{0, 0, 0, 0}})
-		}
-	}
-
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	if err := openClipboard(0); err != nil {
-		return err
-	}
-	defer pCloseClipboard.Call()
-	if ok, _, err := pEmptyClipboard.Call(); ok == 0 {
-		return err
-	}
-	for _, f := range forms {
-		h, err := global(f.bytes)
-		if err != nil {
-			return err
-		}
-		if ok, _, err := pSetClipboardData.Call(f.format, h); ok == 0 {
-			pGlobalFree.Call(h)
-			return err
-		}
-	}
-	return nil
+	return forms
 }
 
 func available(format uintptr) bool {
@@ -292,8 +294,11 @@ func data(format uintptr) []byte {
 		return nil
 	}
 	size, _, _ := pGlobalSize.Call(h)
+	if size == 0 {
+		return nil
+	}
 	p, _, _ := pGlobalLock.Call(h)
-	if p == 0 || size == 0 {
+	if p == 0 {
 		return nil
 	}
 	defer pGlobalUnlock.Call(h)

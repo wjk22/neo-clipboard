@@ -76,6 +76,26 @@ type Clip struct {
 	Private bool     // keep it out of Windows' clipboard history and other clipboard managers
 }
 
+// form is one of the forms in which something is on the clipboard: a
+// clipboard format and the bytes in it.
+type form struct {
+	format uintptr
+	bytes  []byte
+}
+
+// publish hands the forms of one copy to the clipboard, in their order. When
+// one of them is refused the clipboard is emptied: half a copy, a secret
+// without what keeps it out of other histories, must not stay there.
+func publish(forms []form, set func(form) error, empty func()) error {
+	for _, f := range forms {
+		if err := set(f); err != nil {
+			empty()
+			return err
+		}
+	}
+	return nil
+}
+
 // Item is a line of the tray icon's menu.
 type Item struct {
 	Text    string

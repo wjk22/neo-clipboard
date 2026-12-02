@@ -77,7 +77,7 @@ The clipboard icon in the tray opens the popup with a click; pointing at it show
 
 Each line of the list shows the entry's number, its type, when it was copied and how it starts. A text of three lines or more shows its line count: `text:148`. `-l` adds a second line with who copied it, its tags and the window title; `-n 50` shows more than the usual twenty.
 
-Every copy is its own entry, with its own number; copying the same thing twice gives two entries. (Some programs put a copy on the clipboard twice within a moment, the Snipping Tool for one; that is recorded once.) Numbers are five hex digits, count up and are never used again. When you copy something you tagged before, the new entry gets the same tags.
+Every copy is its own entry, with its own number; copying the same thing twice gives two entries. (Some programs put a copy on the clipboard twice within a moment, the Snipping Tool for one; that is recorded once.) Windows tells nclipd that the clipboard changed, and nclipd reads it a moment later, once the program has finished writing: of copies that follow each other within that moment, about a tenth of a second, only the last is there to be read. Numbers are five hex digits, count up and are never used again. When you copy something you tagged before, the new entry gets the same tags.
 
 ### Searching
 
@@ -120,10 +120,11 @@ AIs say who they are with `NCLIP_AS=kowalski` in their environment, or `--as kow
 
 What looks like a password, a key or a token, and whatever a password manager marks as one when it copies, is kept and tagged `#secret`. You can tag anything `#secret` yourself: `nclip tag a3f2 \#secret`.
 
-- You see a secret as its first four and last two characters, `ghp_…4a`; a short one as `••••••`. `nclip get --reveal a3f1` prints it whole.
+- You see a secret as its first four and last two characters, `ghp_…4a`; a short one as `••••••`. `nclip get --reveal a3f1` prints it whole. A picture you tagged `#secret` has no such short form: `nclip get` gives it with `--reveal` only.
+- A secret you pipe into nclip goes onto the clipboard the way a password manager puts it there: marked to stay out of Windows' clipboard history, its cloud clipboard and other clipboard managers.
 - For an AI (anyone calling with `NCLIP_AS` or `--as`) a `#secret` entry does not exist: it is in no list and no search, and `nclip get` only answers that the entry is secret.
 
-This keeps secrets out of what an AI reads through nclip. It is not a wall: a program that runs as you can call nclip without `NCLIP_AS`.
+This keeps secrets out of what an AI reads through nclip. It is not a wall, and Windows does not enforce it: `NCLIP_AS` is an agreement with the AI. A program that runs as you can call nclip without it, and can read the key and the picture files as you can.
 
 ## Where it is kept
 

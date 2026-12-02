@@ -98,6 +98,7 @@
     {"query": "@!tomorrow+2h", "means": "minutes and hours count from now only", "error": true},
     {"query": "@!nowhere", "means": "not a date word", "error": true},
     {"query": "@!date", "means": "Neo's date picker, not a date", "error": true},
+    {"query": "@!2026-12-02t18:21", "means": "the T before a time is a capital, as in Neo's When values", "error": true},
     {"query": "@!2026-13", "means": "no such month", "error": true},
     {"query": "@!2026-12-02/2026-12-01", "means": "a range that ends before it starts", "error": true},
     {"query": "@!", "means": "a date sign with no date", "error": true},

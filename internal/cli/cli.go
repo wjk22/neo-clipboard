@@ -72,7 +72,7 @@ Options
   -n <count>     how many entries to show (20)
   -l             a second line per entry: who copied it, its tags, its window
   -o <file>      get: write the entry to a file instead of printing it
-  --reveal       get: show a secret in full
+  --reveal       get: show a secret in full; a secret picture needs it
   --as <name>    say who you are for this call; AIs set NCLIP_AS instead
   --             everything after it is a search word: nclip -- get
   --version, --help
@@ -249,12 +249,15 @@ func (r *run) storePiped(s *store.Store) (stored bool, code int) {
 		return false, 0
 	}
 	var tags []string
-	for _, w := range r.o.words {
-		tag, isTag := query.IsTag(w)
-		if !isTag {
-			return false, 0
+	for _, arg := range r.o.words {
+		// Several tags in one quoted argument count each, as in a search.
+		for _, w := range strings.Fields(arg) {
+			tag, isTag := query.IsTag(w)
+			if !isTag {
+				return false, 0
+			}
+			tags = append(tags, tag)
 		}
-		tags = append(tags, tag)
 	}
 	raw, err := r.readPipe()
 	if err != nil {
@@ -282,7 +285,9 @@ func (r *run) storePiped(s *store.Store) (stored bool, code int) {
 		return true, r.fail(err)
 	}
 	r.list([]store.Entry{e})
-	if err := r.SetClipboard(text, false); err != nil {
+	// A secret goes onto the clipboard as a password manager would put it:
+	// kept out of Windows' clipboard history and other clipboard managers.
+	if err := r.SetClipboard(text, e.Secret()); err != nil {
 		return true, r.fail(fmt.Errorf("stored as %s, but it did not get onto the clipboard: %w", store.Number(e.ID), err))
 	}
 	return true, ok
@@ -395,6 +400,11 @@ func (r *run) get(s *store.Store) int {
 		return r.fail(err)
 	}
 	if e.Kind == store.Picture {
+		// A picture can't be shown as four characters and two: a secret one
+		// is given whole or not at all.
+		if e.Secret() && !r.o.reveal {
+			return r.fail(fmt.Errorf("entry %s is a secret picture; get --reveal gives it", store.Number(e.ID)))
+		}
 		file := s.Path(e)
 		switch {
 		case r.o.out != "":

@@ -14,7 +14,7 @@ The grammar is a strict subset of Neo's: every term here means in Neo what it me
 | date | `@!` and a date | copied in that time |
 | number | `0x` and hex digits | with this entry number |
 
-Upper and lower case make no difference anywhere.
+Upper and lower case make no difference, with one exception: the `T` between a date and its time is a capital, as in Neo's When values. `@!TODAY` is `@!today`; `@!2026-12-02t18:21` is not a date.
 
 **Words.** `invoice` finds *invoice* and *invoices*; `müll` finds *Müller*, and so does `mull`. Several words must all be there, in any order. The content of a `#secret` entry is not searched: such an entry is found by its tags, its window title, its copier, its date or its number.
 

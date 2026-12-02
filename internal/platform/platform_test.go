@@ -3,6 +3,7 @@ package platform
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
@@ -219,5 +220,29 @@ func TestTrayIcon(t *testing.T) {
 		if bytes.Equal(on.Pix, paused.Pix) {
 			t.Errorf("size %d: paused looks like recording", size)
 		}
+	}
+}
+
+// A copy goes onto the clipboard whole or not at all.
+func TestPublish(t *testing.T) {
+	forms := []form{{1, []byte("own")}, {2, []byte("private")}, {3, []byte("the words")}}
+	var set []uintptr
+	emptied := 0
+	if err := publish(forms, func(f form) error { set = append(set, f.format); return nil }, func() { emptied++ }); err != nil || len(set) != 3 || emptied != 0 {
+		t.Errorf("all three taken: %v, set %v, emptied %d times", err, set, emptied)
+	}
+	// The clipboard refuses the second form: what is there already goes,
+	// and the content never gets there.
+	set = nil
+	refused := errors.New("refused")
+	err := publish(forms, func(f form) error {
+		if f.format == 2 {
+			return refused
+		}
+		set = append(set, f.format)
+		return nil
+	}, func() { emptied++ })
+	if err != refused || len(set) != 1 || set[0] != 1 || emptied != 1 {
+		t.Errorf("the second refused: %v, set %v, emptied %d times", err, set, emptied)
 	}
 }
