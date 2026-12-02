@@ -78,6 +78,9 @@ Options
   --version, --help
 
 The history is in %LOCALAPPDATA%\nclip: history.db (encrypted) and images\.
+
+nclipd records what you copy. It has an icon in the tray, and Ctrl+` + "`" + ` in any
+program brings up its popup: type to search, Enter pastes.
 `
 
 // Exit codes.
@@ -555,10 +558,7 @@ func (r *run) list(entries []store.Entry) {
 	kinds := make([]string, len(entries))
 	pad := 0
 	for i, e := range entries {
-		kinds[i] = e.Kind
-		if e.Lines >= 3 && e.Kind != store.File {
-			kinds[i] += ":" + strconv.Itoa(e.Lines)
-		}
+		kinds[i] = e.KindLabel()
 		pad = max(pad, len(kinds[i]))
 	}
 	paint := func(code, text string) string {
@@ -591,33 +591,15 @@ func (r *run) list(entries []store.Entry) {
 	}
 }
 
-// summary is the start of an entry on one line.
+// summary is the start of an entry on one line, a secret masked.
 func (r *run) summary(e store.Entry) string {
 	switch {
-	case e.Kind == store.Picture:
-		size := fmt.Sprintf("%d×%d", e.Width, e.Height)
-		if e.Title == "" {
-			return size
-		}
-		return e.Title + " · " + size
-	case e.Secret():
-		if r.ai {
-			return "(hidden from AIs)"
-		}
-		return secret.Mask(e.Content)
-	case e.Kind == store.File:
-		first, _, _ := strings.Cut(e.Content, "\n")
-		if e.Lines > 1 {
-			return fmt.Sprintf("%s (+%d more)", first, e.Lines-1)
-		}
-		return first
+	case e.Kind == store.Picture || !e.Secret():
+		return e.Summary()
+	case r.ai:
+		return "(hidden from AIs)"
 	}
-	// Only the start is needed; a long text is not walked to its end.
-	head := e.Content
-	if len(head) > 2000 {
-		head = strings.ToValidUTF8(head[:2000], "")
-	}
-	return strings.Join(strings.Fields(head), " ")
+	return secret.Mask(e.Content)
 }
 
 // fit cuts a line to a width, counted in characters.

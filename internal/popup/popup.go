@@ -1,0 +1,392 @@
+// Package popup is what the popup knows and does, without a window: the
+// search, the list and its selection, the two views, the personas, the
+// preview, the details, tagging and revealing. The window in internal/ui
+// draws it and hands it the keys.
+package popup
+
+import (
+	"fmt"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/wjk22/neo-clipboard/internal/query"
+	"github.com/wjk22/neo-clipboard/internal/secret"
+	"github.com/wjk22/neo-clipboard/internal/store"
+)
+
+// Store is the part of the history the popup uses.
+type Store interface {
+	Find(store.Filter) ([]store.Entry, error)
+	Tag(id int64, tags []string) (store.Entry, error)
+	Tags() ([]string, error)
+	Path(store.Entry) string
+}
+
+// Mode is what the popup shows.
+type Mode int
+
+const (
+	List    Mode = iota // the search field and the entries
+	Preview             // one entry, whole
+	Details             // one entry's particulars
+	Tagging             // the line that takes tags for one entry
+)
+
+// page is how many entries are read at a time; the list reads on as the
+// selection nears its end.
+const page = 200
+
+// Model is the popup's state.
+type Model struct {
+	Store Store
+	Now   func() time.Time
+
+	Personas []string // the people's personas, from the config; AIs are not among them
+	Persona  string   // whose copies are listed; "" for everyone's
+	Active   string   // the persona new copies are recorded for
+	Columns  bool     // the two-column view instead of the plain lines
+
+	Mode     Mode
+	Query    string
+	Note     string // what is wrong with the query or the last command
+	Entries  []store.Entry
+	Selected int
+	Tag      string // what is typed into the tag line
+
+	back     Mode // where the tag line was opened from
+	more     bool // the history has entries beyond those read
+	revealed map[int64]bool
+	known    []string
+}
+
+// Open starts a new use of the popup: an empty search, the newest entry
+// selected, nothing revealed.
+func (m *Model) Open(personas []string) {
+	m.Personas = personas
+	if m.Persona != "" && !slices.Contains(personas, m.Persona) {
+		m.Persona = ""
+	}
+	m.Mode, m.Query, m.Tag, m.Note, m.revealed = List, "", "", "", nil
+	m.reload()
+}
+
+// lowerT is the T of a date with a time, typed in lower case: capitals are
+// commands in the popup, so the search field never holds one.
+var lowerT = regexp.MustCompile(`(\d{4}-\d{2}-\d{2})t(\d{2}:\d{2})`)
+
+// SetQuery searches for what the search field holds.
+func (m *Model) SetQuery(text string) {
+	if text == m.Query {
+		return
+	}
+	m.Query = text
+	m.reload()
+}
+
+func (m *Model) filter() (store.Filter, error) {
+	terms := strings.Fields(m.Query)
+	for i, t := range terms {
+		if strings.HasPrefix(t, "@!") {
+			terms[i] = lowerT.ReplaceAllString(t, "${1}T${2}")
+		}
+	}
+	q, err := query.Parse(terms, m.Now())
+	return store.Filter{Query: q, Copier: m.Persona, Limit: page}, err
+}
+
+// reload reads the list anew. A query that can't be read yet, as while a
+// date is being typed, leaves the list as it is and says why.
+func (m *Model) reload() {
+	f, err := m.filter()
+	if err == nil {
+		var found []store.Entry
+		if found, err = m.Store.Find(f); err == nil {
+			m.Entries, m.more, m.Selected, m.Note = found, len(found) == page, 0, ""
+			return
+		}
+	}
+	m.Note = err.Error()
+}
+
+// Move moves the selection by a number of entries, as far as the list goes.
+func (m *Model) Move(by int) {
+	m.Selected = max(0, min(len(m.Entries)-1, m.Selected+by))
+	if m.more && m.Selected >= len(m.Entries)-page/4 {
+		f, err := m.filter()
+		if err != nil {
+			return
+		}
+		f.Before = m.Entries[len(m.Entries)-1].ID
+		older, err := m.Store.Find(f)
+		if err != nil {
+			m.Note = err.Error()
+			return
+		}
+		m.Entries, m.more = append(m.Entries, older...), len(older) == page
+	}
+}
+
+// Current is the selected entry.
+func (m *Model) Current() (store.Entry, bool) {
+	if m.Selected < 0 || m.Selected >= len(m.Entries) {
+		return store.Entry{}, false
+	}
+	return m.Entries[m.Selected], true
+}
+
+// More reports whether the history has entries beyond those in the list.
+func (m *Model) More() bool { return m.more }
+
+// ToggleView switches between the plain lines and the two columns.
+func (m *Model) ToggleView() { m.Columns = !m.Columns }
+
+// CyclePersona goes on to the next persona: everyone, then each persona in
+// turn, then everyone again. It lists that persona's copies, and new copies
+// are that persona's from then on; "everyone" leaves them whose they were.
+func (m *Model) CyclePersona() {
+	next := slices.Index(m.Personas, m.Persona) + 1 // "" is not among them: 0
+	if next >= len(m.Personas) {
+		m.Persona = ""
+	} else {
+		m.Persona = m.Personas[next]
+		m.Active = m.Persona
+	}
+	m.reload()
+}
+
+// SetActive makes new copies a persona's, as the tray's menu does. A list
+// of one persona's copies becomes the list of this one's; a list of
+// everyone's stays.
+func (m *Model) SetActive(persona string) {
+	m.Active = persona
+	if m.Persona != "" && m.Persona != persona {
+		m.Persona = persona
+		m.reload()
+	}
+}
+
+// Command runs one of the capital-letter commands: P preview, D details,
+// T tag, R reveal. A second P or D goes back to the list.
+func (m *Model) Command(letter rune) {
+	e, ok := m.Current()
+	if !ok || m.Mode == Tagging {
+		return
+	}
+	m.Note = ""
+	switch letter {
+	case 'P':
+		m.Mode = toggle(m.Mode, Preview)
+	case 'D':
+		m.Mode = toggle(m.Mode, Details)
+	case 'T':
+		known, err := m.Store.Tags()
+		if err != nil {
+			m.Note = err.Error()
+			return
+		}
+		m.known, m.back, m.Mode, m.Tag = known, m.Mode, Tagging, ""
+	case 'R':
+		if !e.Secret() || e.Kind == store.Picture {
+			m.Note = "R reveals a secret; this entry is none"
+			return
+		}
+		if m.revealed == nil {
+			m.revealed = map[int64]bool{}
+		}
+		m.revealed[e.ID] = !m.revealed[e.ID]
+	}
+}
+
+func toggle(now, to Mode) Mode {
+	if now == to {
+		return List
+	}
+	return to
+}
+
+// Escape goes one step back: from the tag line to where it was opened, from
+// the preview or the details to the list. From the list it reports that the
+// popup is to be hidden.
+func (m *Model) Escape() (hide bool) {
+	m.Note = ""
+	switch m.Mode {
+	case Tagging:
+		m.Mode = m.back
+	case Preview, Details:
+		m.Mode = List
+	default:
+		return true
+	}
+	return false
+}
+
+// Behind is what the popup shows under the tag line: the list, the preview
+// or the details.
+func (m *Model) Behind() Mode {
+	if m.Mode == Tagging {
+		return m.back
+	}
+	return m.Mode
+}
+
+// Text is an entry's content as the popup may show it: a secret as its first
+// four and last two characters until it is revealed.
+func (m *Model) Text(e store.Entry) string {
+	if e.Secret() && e.Kind != store.Picture && !m.revealed[e.ID] {
+		return secret.Mask(e.Content)
+	}
+	return e.Content
+}
+
+// Line is an entry on one line.
+func (m *Model) Line(e store.Entry) string {
+	if e.Secret() && e.Kind != store.Picture && !m.revealed[e.ID] {
+		return secret.Mask(e.Content)
+	}
+	return e.Summary()
+}
+
+// When is an entry's date and time as the list shows it.
+func When(e store.Entry) string { return e.At.Local().Format("2006-01-02 15:04") }
+
+// TagLine is an entry's tags for the second row of the right column: the
+// tags people gave first, then the program. The type is on the row above.
+func TagLine(e store.Entry) string {
+	var given, app []string
+	for _, t := range e.Tags {
+		switch {
+		case strings.HasPrefix(t, "type:"):
+		case strings.HasPrefix(t, "app:"):
+			app = append(app, "#"+t)
+		default:
+			given = append(given, "#"+t)
+		}
+	}
+	return strings.Join(append(given, app...), " ")
+}
+
+// Detail is one line of an entry's details.
+type Detail struct{ Name, Value string }
+
+// Details are the selected entry's particulars.
+func (m *Model) Details(e store.Entry) []Detail {
+	app := ""
+	if e.App != "" {
+		app = "#app:" + e.App
+	}
+	d := []Detail{
+		{"Number", store.Number(e.ID)},
+		{"Type", e.Kind},
+		{"Copied", e.At.Local().Format("2006-01-02 15:04:05")},
+		{"App", app},
+		{"Window", e.Title},
+	}
+	switch e.Kind {
+	case store.Picture:
+		size := fmt.Sprintf("%d×%d pixels", e.Width, e.Height)
+		if info, err := os.Stat(m.Store.Path(e)); err == nil {
+			size += ", " + bytes(info.Size())
+		}
+		d = append(d, Detail{"Size", size}, Detail{"Path", m.Store.Path(e)})
+	case store.File:
+		d = append(d, Detail{"Size", plural(e.Lines, "file")})
+		for i, p := range strings.Split(e.Content, "\n") {
+			name := ""
+			if i == 0 {
+				name = "Path"
+			}
+			d = append(d, Detail{name, p})
+		}
+	default:
+		d = append(d, Detail{"Size", plural(len([]rune(e.Content)), "character") + ", " + plural(e.Lines, "line")})
+	}
+	var tags []string
+	for _, t := range e.Tags {
+		tags = append(tags, "#"+t)
+	}
+	return append(d, Detail{"Who", "@" + e.Copier}, Detail{"Tags", strings.Join(tags, " ")})
+}
+
+func plural(n int, what string) string {
+	if n == 1 {
+		return "1 " + what
+	}
+	return fmt.Sprintf("%d %ss", n, what)
+}
+
+func bytes(n int64) string {
+	switch {
+	case n < 1000:
+		return fmt.Sprintf("%d bytes", n)
+	case n < 1000*1000:
+		return fmt.Sprintf("%.0f KB", float64(n)/1000)
+	}
+	return fmt.Sprintf("%.1f MB", float64(n)/1e6)
+}
+
+// SetTag takes what the tag line holds.
+func (m *Model) SetTag(text string) { m.Tag = strings.ToLower(text) }
+
+// Completion offers known tags for the word being typed in the tag line:
+// the rest of the best one, and the best few whole.
+func (m *Model) Completion() (rest string, offers []string) {
+	typed, word := m.typedTags()
+	if word == "" {
+		return "", nil
+	}
+	e, _ := m.Current()
+	for _, t := range m.known {
+		if strings.HasPrefix(t, word) && t != word && !slices.Contains(e.Tags, t) && !slices.Contains(typed, t) {
+			if offers = append(offers, t); len(offers) == 6 {
+				break
+			}
+		}
+	}
+	if len(offers) > 0 {
+		rest = offers[0][len(word):]
+	}
+	return rest, offers
+}
+
+// typedTags splits the tag line into the tags that are complete and the
+// word still being typed, both without their #.
+func (m *Model) typedTags() (done []string, word string) {
+	fields := strings.Fields(m.Tag)
+	if len(fields) == 0 || strings.HasSuffix(m.Tag, " ") {
+		word = ""
+	} else {
+		word, fields = strings.TrimPrefix(fields[len(fields)-1], "#"), fields[:len(fields)-1]
+	}
+	for _, f := range fields {
+		done = append(done, strings.TrimPrefix(f, "#"))
+	}
+	return done, word
+}
+
+// Complete finishes the word being typed with the best known tag.
+func (m *Model) Complete() {
+	rest, _ := m.Completion()
+	m.Tag += rest
+}
+
+// ApplyTag gives the selected entry the tags in the tag line and closes the
+// line. A tag that can't be one leaves the line open and says why.
+func (m *Model) ApplyTag() {
+	e, ok := m.Current()
+	done, word := m.typedTags()
+	if word != "" {
+		done = append(done, word)
+	}
+	if ok && len(done) > 0 {
+		tagged, err := m.Store.Tag(e.ID, done)
+		if err != nil {
+			m.Note = err.Error()
+			return
+		}
+		m.Entries[m.Selected] = tagged
+	}
+	m.Mode, m.Tag, m.Note = m.back, "", ""
+}

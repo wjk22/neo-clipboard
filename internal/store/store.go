@@ -84,6 +84,41 @@ type Store struct {
 	dir string
 }
 
+// KindLabel is the entry's type as it is shown: the kind, and for a text of
+// three lines or more its line count, as in text:148.
+func (e Entry) KindLabel() string {
+	if e.Lines >= 3 && e.Kind != File {
+		return e.Kind + ":" + strconv.Itoa(e.Lines)
+	}
+	return e.Kind
+}
+
+// Summary is the start of the entry on one line: a text with its line breaks
+// taken out, the first of several file paths, and for a picture the window
+// it was taken from and its size. It shows a secret whole; mask it first.
+func (e Entry) Summary() string {
+	switch e.Kind {
+	case Picture:
+		size := fmt.Sprintf("%d×%d", e.Width, e.Height)
+		if e.Title == "" {
+			return size
+		}
+		return e.Title + " · " + size
+	case File:
+		first, _, _ := strings.Cut(e.Content, "\n")
+		if e.Lines > 1 {
+			return fmt.Sprintf("%s (+%d more)", first, e.Lines-1)
+		}
+		return first
+	}
+	// Only the start is needed; a long text is not walked to its end.
+	head := e.Content
+	if len(head) > 2000 {
+		head = strings.ToValidUTF8(head[:2000], "")
+	}
+	return strings.Join(strings.Fields(head), " ")
+}
+
 // Exists reports whether a history database is in dir.
 func Exists(dir string) bool {
 	_, err := os.Stat(filepath.Join(dir, dbName))
@@ -335,6 +370,8 @@ func (s *Store) Path(e Entry) string { return filepath.Join(s.dir, filepath.From
 type Filter struct {
 	query.Query
 	Kind       string // only this kind
+	Copier     string // only what exactly this name copied, personas of it not included
+	Before     int64  // only entries older than this number, to read on from where a list ended
 	HideSecret bool   // leave out everything tagged #secret
 	Limit      int
 }
@@ -373,6 +410,12 @@ func (s *Store) Find(f Filter) ([]Entry, error) {
 	}
 	if f.Kind != "" {
 		add(`e.kind = ?`, f.Kind)
+	}
+	if f.Copier != "" {
+		add(`e.copier = ?`, f.Copier)
+	}
+	if f.Before > 0 {
+		add(`e.id < ?`, f.Before)
 	}
 	if f.HideSecret {
 		add(`NOT EXISTS (SELECT 1 FROM tags t WHERE t.tag = '` + SecretTag + `' AND t.entry = e.id)`)
@@ -438,6 +481,26 @@ func (s *Store) Get(id int64) (Entry, error) {
 }
 
 // Tag adds tags to an entry and returns it as it is afterwards.
+// Tags lists the tags people have given, the most used first. The tags
+// nclip sets itself, #app: and #type:, are not among them.
+func (s *Store) Tags() ([]string, error) {
+	rows, err := s.db.Query(`SELECT tag FROM tags WHERE tag NOT LIKE 'app:%' AND tag NOT LIKE 'type:%'
+		GROUP BY tag ORDER BY count(*) DESC, tag`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var t string
+		if err := rows.Scan(&t); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) Tag(id int64, tags []string) (Entry, error) {
 	clean := make([]string, len(tags))
 	for i, t := range tags {

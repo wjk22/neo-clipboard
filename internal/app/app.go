@@ -50,7 +50,14 @@ type Config struct {
 	Personas []string `json:"personas"`
 	// Active is the persona new copies belong to.
 	Active string `json:"active"`
+	// Hotkey opens the popup from any program: "Ctrl+`", "Ctrl+Alt+V",
+	// "Win+Shift+C", "Ctrl+F12". The ` stands for the key left of the 1,
+	// whatever the keyboard layout prints on it.
+	Hotkey string `json:"hotkey"`
 }
+
+// DefaultHotkey opens the popup when config.json names no other.
+const DefaultHotkey = "Ctrl+`"
 
 // LoadConfig reads the configuration. Whatever is missing or unreadable
 // falls back to one persona, the login name.
@@ -77,7 +84,69 @@ func LoadConfig(dir string) Config {
 	if !found {
 		c.Active = names[0]
 	}
+	if c.Hotkey = strings.TrimSpace(c.Hotkey); c.Hotkey == "" {
+		c.Hotkey = DefaultHotkey
+	}
 	return c
+}
+
+// SetActive makes a persona the one new copies belong to. Everything else
+// in config.json stays as it is.
+func SetActive(dir, persona string) error {
+	file := filepath.Join(dir, configName)
+	all := map[string]json.RawMessage{}
+	if raw, err := os.ReadFile(file); err == nil {
+		json.Unmarshal(raw, &all)
+	}
+	c := LoadConfig(dir)
+	if _, ok := all["personas"]; !ok {
+		all["personas"], _ = json.Marshal(c.Personas)
+	}
+	if _, ok := all["hotkey"]; !ok {
+		all["hotkey"], _ = json.Marshal(c.Hotkey)
+	}
+	all["active"], _ = json.Marshal(CleanName(persona))
+	raw, _ := json.MarshalIndent(all, "", "  ")
+	return replaceFile(file, append(raw, '\n'))
+}
+
+// State is what the popup remembers between two uses: state.json.
+type State struct {
+	// View is "plain" (one line per entry) or "columns".
+	View string `json:"view"`
+	// Persona is whose copies the popup lists; empty for everyone's.
+	Persona string `json:"persona"`
+}
+
+const stateName = "state.json"
+
+// LoadState reads what the popup remembered; nothing remembered is the
+// plain view of everyone's copies.
+func LoadState(dir string) State {
+	var s State
+	if raw, err := os.ReadFile(filepath.Join(dir, stateName)); err == nil {
+		json.Unmarshal(raw, &s)
+	}
+	if s.View != "columns" {
+		s.View = "plain"
+	}
+	s.Persona = CleanName(s.Persona)
+	return s
+}
+
+// SaveState remembers the popup's view and persona.
+func SaveState(dir string, s State) error {
+	raw, _ := json.MarshalIndent(s, "", "  ")
+	return replaceFile(filepath.Join(dir, stateName), append(raw, '\n'))
+}
+
+// replaceFile writes a file whole or not at all.
+func replaceFile(file string, content []byte) error {
+	tmp := file + ".new"
+	if err := os.WriteFile(tmp, content, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, file)
 }
 
 // WriteDefaultConfig puts a config.json with the one default persona into
@@ -196,9 +265,5 @@ func Restore(dir string, key []byte) (hasHistory bool, err error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return hasHistory, err
 	}
-	tmp := filepath.Join(dir, keyName+".new")
-	if err := os.WriteFile(tmp, wrapped, 0o600); err != nil {
-		return hasHistory, err
-	}
-	return hasHistory, os.Rename(tmp, filepath.Join(dir, keyName))
+	return hasHistory, replaceFile(filepath.Join(dir, keyName), wrapped)
 }

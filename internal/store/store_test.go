@@ -205,6 +205,22 @@ func TestSearch(t *testing.T) {
 	if got := find(t, s, Filter{Limit: 2}); !reflect.DeepEqual(got, []int64{6, 5}) {
 		t.Errorf("limit 2: %v", got)
 	}
+	// Reading on from where a list ended, and one copier's entries exactly.
+	if got := find(t, s, Filter{Limit: 2, Before: 5}); !reflect.DeepEqual(got, []int64{4, 3}) {
+		t.Errorf("limit 2 before 5: %v", got)
+	}
+	if got := find(t, s, Filter{Copier: "wojtek-work"}); !reflect.DeepEqual(got, []int64{4}) {
+		t.Errorf("copier wojtek-work: %v", got)
+	}
+	if got := find(t, s, Filter{Copier: "wojtek"}); len(got) != 0 && got[0] == 4 {
+		t.Errorf("the exact copier wojtek found a persona's entry: %v", got)
+	}
+	if _, err := s.Tag(1, []string{"buildlog", "invoice"}); err != nil {
+		t.Fatal(err)
+	}
+	if tags, err := s.Tags(); err != nil || !reflect.DeepEqual(tags, []string{"buildlog", "error", "invoice"}) {
+		t.Errorf("known tags: %v, %v", tags, err)
+	}
 	if got := find(t, s, Filter{Kind: File}); !reflect.DeepEqual(got, []int64{5}) {
 		t.Errorf("kind file: %v", got)
 	}
