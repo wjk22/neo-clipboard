@@ -100,6 +100,37 @@ func dibToPNG(dib []byte) (out []byte, width, height int, err error) {
 	return buf.Bytes(), w, h, nil
 }
 
+// pngToDIB turns a PNG file into a clipboard bitmap (CF_DIB), for the
+// programs that take no PNG from the clipboard. Such a bitmap knows no
+// transparency, so what is see-through in the picture becomes white.
+func pngToDIB(file []byte) ([]byte, error) {
+	img, err := png.Decode(bytes.NewReader(file))
+	if err != nil {
+		return nil, err
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	dib := make([]byte, 40+4*w*h)
+	le := binary.LittleEndian
+	le.PutUint32(dib[0:], 40)
+	le.PutUint32(dib[4:], uint32(w))
+	le.PutUint32(dib[8:], uint32(h)) // rows from the bottom up
+	le.PutUint16(dib[12:], 1)
+	le.PutUint16(dib[14:], 32)
+	le.PutUint32(dib[20:], uint32(4*w*h))
+	for y := 0; y < h; y++ {
+		row := dib[40+4*w*(h-1-y):]
+		for x := 0; x < w; x++ {
+			// Colours come with their transparency worked in: on white,
+			// what is missing to full is white.
+			r, g, bl, a := img.At(b.Min.X+x, b.Min.Y+y).RGBA()
+			rest := 0xFFFF - a
+			row[4*x], row[4*x+1], row[4*x+2], row[4*x+3] = uint8((bl+rest)>>8), uint8((g+rest)>>8), uint8((r+rest)>>8), 0xFF
+		}
+	}
+	return dib, nil
+}
+
 // pngSize reads a PNG file's width and height.
 func pngSize(file []byte) (width, height int, err error) {
 	cfg, err := png.DecodeConfig(bytes.NewReader(file))

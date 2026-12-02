@@ -67,3 +67,92 @@ func appName(path string) string {
 	name = strings.TrimSuffix(name, ".exe")
 	return strings.Join(strings.Fields(name), "-")
 }
+
+// Clip is what nclip puts on the clipboard: a text, or files, or a picture.
+type Clip struct {
+	Text    string
+	Files   []string // files by their paths; programs that take no files get the paths as text
+	PNG     []byte   // a picture, as a PNG file
+	Private bool     // keep it out of Windows' clipboard history and other clipboard managers
+}
+
+// Item is a line of the tray icon's menu.
+type Item struct {
+	Text    string
+	Checked bool   // has a check mark
+	Choice  bool   // one of several of which one is checked: the mark is a dot
+	Line    bool   // not an item but a line between items
+	Do      func() // what choosing it does
+}
+
+// Hotkey is a key with the keys held with it.
+type Hotkey struct {
+	Ctrl, Alt, Shift, Win bool
+	// Key is A to Z, 0 to 9, F1 to F24, SPACE, or ` for the key left of the 1
+	// whatever it types in the keyboard's language.
+	Key string
+}
+
+// ParseHotkey reads a hotkey as config.json writes it: "Ctrl+`",
+// "Ctrl+Alt+V", "Win+Shift+C", "Ctrl+F12".
+func ParseHotkey(s string) (Hotkey, error) {
+	var h Hotkey
+	bad := errors.New("\"" + s + "\" is not a hotkey nclip can use; write it like Ctrl+` or Ctrl+Alt+V or Win+Shift+C or Ctrl+F12")
+	parts := strings.Split(strings.ToUpper(strings.ReplaceAll(s, " ", "")), "+")
+	for i, p := range parts {
+		last := i == len(parts)-1
+		switch {
+		case !last && (p == "CTRL" || p == "CONTROL"):
+			h.Ctrl = true
+		case !last && p == "ALT":
+			h.Alt = true
+		case !last && p == "SHIFT":
+			h.Shift = true
+		case !last && (p == "WIN" || p == "WINDOWS"):
+			h.Win = true
+		case !last:
+			return h, bad
+		case len(p) == 1 && (p[0] >= 'A' && p[0] <= 'Z' || p[0] >= '0' && p[0] <= '9' || p[0] == '`'):
+			h.Key = p
+		case p == "SPACE":
+			h.Key = p
+		case len(p) >= 2 && p[0] == 'F' && functionKey(p[1:]) > 0:
+			h.Key = p
+		default:
+			return h, bad
+		}
+	}
+	// A letter alone, or with Shift, is a key people type.
+	if !h.Ctrl && !h.Alt && !h.Win && !strings.HasPrefix(h.Key, "F") || len(h.Key) == 1 && h.Key[0] == 'F' && !h.Ctrl && !h.Alt && !h.Win {
+		return h, bad
+	}
+	return h, nil
+}
+
+// functionKey is the number of a function key, 1 to 24, or 0.
+func functionKey(digits string) int {
+	n := 0
+	for _, d := range digits {
+		if d < '0' || d > '9' || len(digits) > 2 || digits[0] == '0' {
+			return 0
+		}
+		n = n*10 + int(d-'0')
+	}
+	if n > 24 {
+		return 0
+	}
+	return n
+}
+
+// dropFiles is the clipboard's form of a list of files (CF_HDROP): a short
+// header, then the paths in UTF-16, each ended by a zero and the list by
+// one more.
+func dropFiles(paths []string) []byte {
+	b := []byte{20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0} // DROPFILES: pFiles 20, fWide 1
+	for _, p := range paths {
+		for _, u := range utf16.Encode([]rune(p + "\x00")) {
+			b = append(b, byte(u), byte(u>>8))
+		}
+	}
+	return append(b, 0, 0)
+}

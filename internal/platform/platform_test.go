@@ -3,6 +3,8 @@ package platform
 import (
 	"bytes"
 	"encoding/binary"
+	"image"
+	"image/color"
 	"image/png"
 	"testing"
 )
@@ -133,6 +135,89 @@ func TestAppName(t *testing.T) {
 	} {
 		if got := appName(in); got != want {
 			t.Errorf("appName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestPNGToDIBAndBack(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 3, 2))
+	img.SetNRGBA(0, 0, color.NRGBA{255, 0, 0, 255})
+	img.SetNRGBA(2, 0, color.NRGBA{0, 255, 0, 255})
+	img.SetNRGBA(0, 1, color.NRGBA{0, 0, 255, 255})
+	img.SetNRGBA(1, 1, color.NRGBA{0, 0, 0, 0}) // see-through: white in a bitmap
+	img.SetNRGBA(2, 1, color.NRGBA{10, 20, 30, 255})
+	var file bytes.Buffer
+	if err := png.Encode(&file, img); err != nil {
+		t.Fatal(err)
+	}
+	dib, err := pngToDIB(file.Bytes())
+	if err != nil || len(dib) != 40+4*3*2 {
+		t.Fatalf("%d bytes, %v", len(dib), err)
+	}
+	back, w, h, err := dibToPNG(dib)
+	if err != nil || w != 3 || h != 2 {
+		t.Fatalf("back: %dx%d, %v", w, h, err)
+	}
+	got, err := png.Decode(bytes.NewReader(back))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for at, want := range map[image.Point]color.NRGBA{
+		{0, 0}: {255, 0, 0, 255}, {2, 0}: {0, 255, 0, 255}, {0, 1}: {0, 0, 255, 255},
+		{1, 1}: {255, 255, 255, 255}, {2, 1}: {10, 20, 30, 255},
+	} {
+		if c := color.NRGBAModel.Convert(got.At(at.X, at.Y)); c != want {
+			t.Errorf("pixel %v: %v, want %v", at, c, want)
+		}
+	}
+	if _, err := pngToDIB([]byte("not a picture")); err == nil {
+		t.Error("no error for what is no PNG")
+	}
+}
+
+func TestParseHotkey(t *testing.T) {
+	for in, want := range map[string]Hotkey{
+		"Ctrl+`":         {Ctrl: true, Key: "`"},
+		"ctrl + alt + v": {Ctrl: true, Alt: true, Key: "V"},
+		"Win+Shift+C":    {Win: true, Shift: true, Key: "C"},
+		"Ctrl+F12":       {Ctrl: true, Key: "F12"},
+		"F9":             {Key: "F9"},
+		"Alt+Space":      {Alt: true, Key: "SPACE"},
+		"Control+1":      {Ctrl: true, Key: "1"},
+	} {
+		if got, err := ParseHotkey(in); err != nil || got != want {
+			t.Errorf("%q: %+v, %v", in, got, err)
+		}
+	}
+	for _, in := range []string{"", "V", "Shift+V", "F", "Ctrl+F25", "Ctrl+F0", "Ctrl+", "Ctrl+Enter", "Hyper+V", "Ctrl+V+Alt", "Ctrl+ab"} {
+		if got, err := ParseHotkey(in); err == nil {
+			t.Errorf("%q is taken for a hotkey: %+v", in, got)
+		}
+	}
+}
+
+func TestDropFiles(t *testing.T) {
+	b := dropFiles([]string{`C:\a.txt`, `D:\ü`})
+	if len(b) != 20+2*(8+1)+2*(4+1)+2 || b[0] != 20 || b[16] != 1 {
+		t.Errorf("%d bytes: %v", len(b), b)
+	}
+	if b[len(b)-1]|b[len(b)-2]|b[len(b)-3]|b[len(b)-4] != 0 {
+		t.Error("the list does not end with two zeros")
+	}
+}
+
+func TestTrayIcon(t *testing.T) {
+	for _, size := range []int{16, 20, 24, 32, 48} {
+		on, paused := trayIcon(size, false), trayIcon(size, true)
+		if on.Bounds().Dx() != size || on.Bounds().Dy() != size {
+			t.Fatalf("size %d: %v", size, on.Bounds())
+		}
+		// Clear in the corners, solid in the middle, and the two differ.
+		if on.NRGBAAt(0, 0).A != 0 || on.NRGBAAt(size/2, size/4+1).A != 255 {
+			t.Errorf("size %d: corner %v, middle %v", size, on.NRGBAAt(0, 0), on.NRGBAAt(size/2, size/4+1))
+		}
+		if bytes.Equal(on.Pix, paused.Pix) {
+			t.Errorf("size %d: paused looks like recording", size)
 		}
 	}
 }

@@ -6,7 +6,7 @@ Notes for anyone, human or AI, who changes this repository.
 
 ## What this is
 
-A clipboard history for Windows in two programs. `nclipd.exe` has no window and records every copy. `nclip.exe` is the command line that lists, searches, prints, tags and stores. Both open the same encrypted history in `%LOCALAPPDATA%\nclip`. README.md describes what they do for the user.
+A clipboard history for Windows in two programs. `nclipd.exe` records every copy; it has an icon in the tray and the popup that a hotkey brings up to search and paste. `nclip.exe` is the command line that lists, searches, prints, tags and stores. Both open the same encrypted history in `%LOCALAPPDATA%\nclip`. README.md describes what they do for the user.
 
 ## Ground rules
 
@@ -18,6 +18,10 @@ A clipboard history for Windows in two programs. `nclipd.exe` has no window and 
 - **nclip never brings up the recovery words by itself.** Only `--help` and the message of a locked history mention them.
 - **A history without its key stays locked.** No new key is made over an existing history.
 - **The grammar is a subset of Neo's.** `docs/grammar.md` is the written form and `docs/grammar-examples.json` the contract; a change to the grammar changes both, and nothing is added that Neo reads differently.
+- **In the popup, lower case is the search and capitals are commands.** A new command takes Shift and a letter, never a plain key, and nothing puts a capital into the search field. The popup is used with the keyboard alone; the mouse may work and is never needed.
+- **The popup opens with the keyboard in the search field, and Enter pastes into the window it was called from.** Every change to the popup is checked on these two first. If that window can't be brought back to the front, nothing is typed anywhere.
+- **Real dates and times everywhere**, as `2026-12-02 18:21`. No "2h ago".
+- **No settings window and no notifications.**
 - **Static programs.** `CGO_ENABLED=0`; SQLite is github.com/ncruces/go-sqlite3, which needs no C compiler.
 - **Simple over clever.** No new dependency, package or abstraction without a need the current code cannot meet.
 
@@ -27,13 +31,16 @@ A clipboard history for Windows in two programs. `nclipd.exe` has no window and 
 | --- | --- |
 | `cmd/nclip`, `cmd/nclipd` | the two programs; a few lines each that wire the packages together |
 | `internal/cli` | the nclip command: options, list, search, pipe, get, tag, delete, recovery, restore |
+| `internal/popup` | what the popup knows and does, without a window: search, selection, views, personas, preview, details, tagging, revealing |
+| `internal/ui` | the popup drawn with Gio, and its keys; it knows no window either, so its tests send keys on any system |
 | `internal/store` | the history: schema, encryption, full-text index, picture files, the sweep |
 | `internal/query` | the search grammar |
 | `internal/secret` | what counts as a secret, and how one is masked |
 | `internal/bip39` | the key as 24 words and back |
-| `internal/app` | the history's folder, config.json, the key with DPAPI |
-| `internal/platform` | everything Windows: clipboard, DPAPI, console; stubs for other systems so the tests run anywhere |
+| `internal/app` | the history's folder, config.json, state.json, the key with DPAPI |
+| `internal/platform` | everything Windows: clipboard, hotkey, tray icon, placing the popup, pasting, DPAPI, console; stubs for other systems so the tests run anywhere |
 | `internal/fixture`, `tools/fixture` | a made-up history of any size, for speed checks |
+| `tools/shots` | draws the popup's views into PNG files without a window, to look at a layout change |
 | `docs/` | the grammar and its examples; the skill for AIs |
 | `build`, `install.cmd`, `install.ps1` | cross-build from any system; build and install on Windows |
 
@@ -45,7 +52,7 @@ go vet ./... && GOOS=windows go vet ./...
 go test ./...
 ```
 
-The tests run on Linux and Windows and touch no clipboard and no real history. What only Windows can show (the watcher, DPAPI, the console) has to be tried there. Do that on a history of its own, never on the user's:
+The tests run on Linux and Windows and touch no clipboard and no real history. The popup's tests send it keys without a window. What only Windows can show (the watcher, the hotkey, the tray, the popup on a real desktop, pasting, DPAPI, the console) has to be tried there, on a computer nobody is working at: the popup takes the keyboard and pasting sets the clipboard. Do that on a history of its own, never on the user's:
 
 ```
 set NCLIP_HOME=C:\Temp\nclip-try
@@ -53,9 +60,13 @@ builds\nclipd.exe
 builds\nclip.exe
 ```
 
-`NCLIP_HOME` moves the whole history, key included. A watcher started this way runs beside the installed one; stop it when you are done. `go run ./tools/fixture 10000` fills an empty `NCLIP_HOME` with ten thousand entries.
+`NCLIP_HOME` moves the whole history, key included. A watcher started this way runs beside the installed one, with a tray icon of its own; stop it when you are done (Quit in its tray menu). Only one program can have a hotkey: the watcher that starts second writes into its `nclipd.log` that the hotkey is taken, and opens its popup from its tray icon only. `go run ./tools/fixture 10000` fills an empty `NCLIP_HOME` with ten thousand entries.
 
 The clipboard is the user's. A test that copies puts back what was there.
+
+`go run -tags shots,novulkan ./tools/shots temp/shots` draws the popup's views, dark and light, into PNG files. It is the one thing here that needs cgo and a graphics driver (EGL on Linux), which is why it sits behind a build tag; the programs and the tests need neither. The fonts are not Windows' own, so the pictures show the layout, not the last pixel.
+
+Gio (gioui.org) draws the popup. On Windows it needs no C compiler; only `cmd/nclipd` imports its window package, and only in its Windows file, so `go vet ./...` and the tests run on any system.
 
 ## Version
 

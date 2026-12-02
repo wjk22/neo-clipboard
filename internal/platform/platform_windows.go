@@ -217,11 +217,47 @@ func global(b []byte) (uintptr, error) {
 	return h, nil
 }
 
-// SetClipboardText puts text on the clipboard with nclip's own marker, so
-// the watcher doesn't record it a second time. private also sets the flags
-// that keep it out of Windows' clipboard history and cloud clipboard and out
-// of other clipboard managers.
+// SetClipboardText puts text on the clipboard; see SetClipboard.
 func SetClipboardText(text string, private bool) error {
+	return SetClipboard(Clip{Text: text, Private: private})
+}
+
+// SetClipboard puts a text, files or a picture on the clipboard with nclip's
+// own marker, so the watcher doesn't record it a second time. Private also
+// sets the flags that keep it out of Windows' clipboard history and cloud
+// clipboard and out of other clipboard managers.
+func SetClipboard(c Clip) error {
+	type form struct {
+		format uintptr
+		bytes  []byte
+	}
+	text := func(s string) form {
+		u := utf16.Encode([]rune(s + "\x00"))
+		return form{cfUnicodeText, unsafe.Slice((*byte)(unsafe.Pointer(&u[0])), len(u)*2)}
+	}
+	var forms []form
+	switch {
+	case len(c.Files) > 0:
+		// The files for programs that take files, their paths for the rest.
+		forms = append(forms, form{cfHDrop, dropFiles(c.Files)}, text(strings.Join(c.Files, "\r\n")))
+	case c.PNG != nil:
+		// The picture as it is, and as a bitmap for programs that know no PNG.
+		forms = append(forms, form{fmtPNG(), c.PNG})
+		if dib, err := pngToDIB(c.PNG); err == nil {
+			forms = append(forms, form{cfDIB, dib})
+		}
+	default:
+		forms = append(forms, text(c.Text))
+	}
+	forms = append(forms, form{fmtOwn(), []byte{1}})
+	if c.Private {
+		// What Windows' clipboard history and cloud clipboard look for, and
+		// what other clipboard managers do.
+		for _, f := range []uintptr{fmtExclude(), fmtCanInclude(), fmtCanUpload(), fmtViewerIgnore()} {
+			forms = append(forms, form{f, []byte{0, 0, 0, 0}})
+		}
+	}
+
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	if err := openClipboard(0); err != nil {
@@ -231,32 +267,14 @@ func SetClipboardText(text string, private bool) error {
 	if ok, _, err := pEmptyClipboard.Call(); ok == 0 {
 		return err
 	}
-	u := utf16.Encode([]rune(text + "\x00"))
-	raw := unsafe.Slice((*byte)(unsafe.Pointer(&u[0])), len(u)*2)
-	set := func(format uintptr, b []byte) error {
-		h, err := global(b)
+	for _, f := range forms {
+		h, err := global(f.bytes)
 		if err != nil {
 			return err
 		}
-		if ok, _, err := pSetClipboardData.Call(format, h); ok == 0 {
+		if ok, _, err := pSetClipboardData.Call(f.format, h); ok == 0 {
 			pGlobalFree.Call(h)
 			return err
-		}
-		return nil
-	}
-	if err := set(cfUnicodeText, raw); err != nil {
-		return err
-	}
-	if err := set(fmtOwn(), []byte{1}); err != nil {
-		return err
-	}
-	if private {
-		// What Windows' clipboard history and cloud clipboard look for, and
-		// what other clipboard managers do.
-		for _, f := range []uintptr{fmtExclude(), fmtCanInclude(), fmtCanUpload(), fmtViewerIgnore()} {
-			if err := set(f, []byte{0, 0, 0, 0}); err != nil {
-				return err
-			}
 		}
 	}
 	return nil
@@ -381,93 +399,6 @@ func program(hwnd uintptr) string {
 		return ""
 	}
 	return appName(windows.UTF16ToString(buf[:size]))
-}
-
-type wndClassEx struct {
-	size       uint32
-	style      uint32
-	wndProc    uintptr
-	clsExtra   int32
-	wndExtra   int32
-	instance   windows.Handle
-	icon       windows.Handle
-	cursor     windows.Handle
-	background windows.Handle
-	menuName   *uint16
-	className  *uint16
-	iconSm     windows.Handle
-}
-
-type msg struct {
-	hwnd    uintptr
-	message uint32
-	wParam  uintptr
-	lParam  uintptr
-	time    uint32
-	pt      struct{ x, y int32 }
-}
-
-// Watch calls onCopy for every copy until the program is told to close. It
-// does not return while watching.
-//
-// Programs often set the clipboard in several steps, which Windows reports
-// one by one; Watch waits until they have been quiet for a moment and then
-// reads once.
-func Watch(onCopy func(Copy)) error {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-
-	const settle = 1 // timer id
-	proc := func(hwnd, message, wParam, lParam uintptr) uintptr {
-		switch message {
-		case wmClipboardUpdate:
-			pSetTimer.Call(hwnd, settle, 120, 0)
-			return 0
-		case wmTimer:
-			pKillTimer.Call(hwnd, settle)
-			if c, ok := read(hwnd); ok {
-				onCopy(c)
-			}
-			return 0
-		case wmDestroy:
-			pPostQuitMessage.Call(0)
-			return 0
-		}
-		r, _, _ := pDefWindowProcW.Call(hwnd, message, wParam, lParam)
-		return r
-	}
-	var instance windows.Handle
-	if err := windows.GetModuleHandleEx(0, nil, &instance); err != nil {
-		return err
-	}
-	name, _ := windows.UTF16PtrFromString("nclipd")
-	class := wndClassEx{wndProc: windows.NewCallback(proc), instance: instance, className: name}
-	class.size = uint32(unsafe.Sizeof(class))
-	if atom, _, err := pRegisterClassExW.Call(uintptr(unsafe.Pointer(&class))); atom == 0 {
-		return err
-	}
-	// A message-only window: it is never shown and only receives messages.
-	const messageOnly = ^uintptr(2) // HWND_MESSAGE
-	hwnd, _, err := pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(name)),
-		0, 0, 0, 0, 0, messageOnly, 0, uintptr(instance), 0)
-	if hwnd == 0 {
-		return err
-	}
-	defer pDestroyWindow.Call(hwnd)
-	if ok, _, err := pAddClipboardFormatListener.Call(hwnd); ok == 0 {
-		return err
-	}
-	var m msg
-	for {
-		r, _, err := pGetMessageW.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
-		switch int32(r) {
-		case 0:
-			return nil
-		case -1:
-			return err
-		}
-		pDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
-	}
 }
 
 // ForegroundTitle is the title of the window in front.

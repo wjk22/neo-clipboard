@@ -1,6 +1,6 @@
 # neo-clipboard
 
-nclip is a clipboard history for Windows that you search from the command line. It keeps everything you copy: text, links, pictures and the paths of copied files, each with its time, the program it came from and the title of the window you were in.
+nclip is a clipboard history for Windows. **Ctrl+`** brings it up over whatever you are working in, to search and paste with the keyboard; `nclip` on the command line lists and searches the same history. It keeps everything you copy: text, links, pictures and the paths of copied files, each with its time, the program it came from and the title of the window you were in.
 
 ```
 > nclip
@@ -21,11 +21,47 @@ cd neo-clipboard
 install
 ```
 
-That builds `nclip.exe` and `nclipd.exe`, copies them to `%LOCALAPPDATA%\Programs\nclip`, puts that folder on your PATH, and starts `nclipd`, now and at every login. It asks nothing and needs no administrator rights. If Go is not installed, the installer fetches it from go.dev into the clone for the build.
+That builds `nclip.exe` and `nclipd.exe`, copies them to `%LOCALAPPDATA%\Programs\nclip`, puts that folder on your PATH, and starts `nclipd`, now and at every login. `nclipd` is the part that records what you copy; it has the popup and an icon in the tray. It asks nothing and needs no administrator rights. If Go is not installed, the installer fetches it from go.dev into the clone for the build.
 
 To update: `git pull`, then `install` again. To remove: `install -Uninstall`; your history stays.
 
-## Use
+## The popup
+
+Press **Ctrl+`** in any program. The history comes up with the cursor in the search field and the newest entry selected. Type to search, **↑ ↓** to select, **Enter** to paste the selected entry into the program you came from, at its cursor. **Esc** closes the popup and you are back where you were. Everything works from the keyboard; the mouse works too (a click selects, a double click pastes).
+
+What you type in lower case is the search, with the same words, `#tags`, `@copiers`, `@!dates` and `0xnumbers` as on the command line, and no backslashes. Capitals are commands:
+
+| | |
+| --- | --- |
+| **Shift+P** | preview the selected entry whole: text with its syntax coloured, a picture at full size. ↑ ↓ go to the previous and next entry, Esc goes back. |
+| **Shift+D** | its details: when it was copied to the second, the program, the window, its size, a picture's file, who copied it, its number and tags |
+| **Shift+T** | tag it: type tags in the one line that opens, Tab completes a tag you used before, Enter adds them |
+| **Shift+R** | show a secret in full, until the popup closes |
+| **Tab** | switch between one plain line per entry and two columns: the content on two lines, and beside it the number, the type, date and time, and the tags. nclip remembers which you used last. |
+| **Shift+Tab** | whose copies: all, then each of your personas (see [Who copied](#who-copied)) |
+| **PgUp PgDn, Ctrl+Home, Ctrl+End** | move further |
+
+Because capitals are commands, the search field holds none: a date with a time is typed with a small t, `@!2026-12-02t18:00`.
+
+Pasting gives the original: a text as it was copied, a picture as the picture, copied files as files (or as their paths, in a program that takes text). What you paste stays on the clipboard. A window that runs as administrator takes no paste from nclip; the entry is on the clipboard then, and Ctrl+V pastes it.
+
+The popup follows Windows' dark or light setting.
+
+Another hotkey goes into `%LOCALAPPDATA%\nclip\config.json` and counts from the next start of `nclipd`:
+
+```json
+{
+  "hotkey": "Ctrl+Alt+V"
+}
+```
+
+`Ctrl`, `Alt`, `Shift` and `Win` with a letter, a digit, `F1` to `F24` or `Space`; the `` ` `` is the key left of the 1, whatever your keyboard prints on it. If another program has the hotkey already, `nclipd.log` says so, and the tray icon still opens the popup. (Ctrl+` is also what VS Code and Windows Terminal use for their terminal; while nclipd runs, the key is nclip's.)
+
+### The tray icon
+
+The clipboard icon in the tray opens the popup with a click; pointing at it shows the persona your copies are recorded for. A right click offers your personas, **Pause** and **Quit**. While paused nothing is recorded, and the icon turns grey with a pause sign. Windows puts new icons behind the **^** of the tray; drag it out to keep it in view.
+
+## The command line
 
 | | |
 | --- | --- |
@@ -76,6 +112,8 @@ Out of the box everything you copy belongs to your Windows user name. If you wan
 
 `@wojtek` then finds both, `@wojtek-work` one. The change counts from the next copy.
 
+You switch persona in the popup with **Shift+Tab**, or in the tray icon's menu. In the popup the chosen persona does two things: the list shows only its copies, and what you copy from then on is recorded for it. The corner of the popup names it. "all" lists everyone's copies again, AIs' included, and leaves new copies with the persona they had; the corner then reads `all · copying as wojtek-work`.
+
 AIs say who they are with `NCLIP_AS=kowalski` in their environment, or `--as kowalski` on a call, and what they store is theirs: `@kowalski`. [docs/ai/nclip/SKILL.md](docs/ai/nclip/SKILL.md) is the instruction for them, in Claude's skill format.
 
 ### Secrets
@@ -96,7 +134,8 @@ Everything is in `%LOCALAPPDATA%\nclip`:
 | `history.db` | the history, with its search index. The whole file is encrypted. |
 | `key` | the key to it, locked by Windows (DPAPI) to your login |
 | `images\2026\12\02\2026-12-02 18-21-07 0a3f4.png` | pictures, one PNG each, **not encrypted**, so you can open them from Explorer |
-| `config.json` | your personas |
+| `config.json` | your personas and the hotkey |
+| `state.json` | the popup's view and persona, as you left them |
 | `nclipd.log` | what went wrong, never what was copied |
 
 Copied files are not kept, only their paths.
@@ -116,7 +155,7 @@ Write them down, or keep them in your password manager. nclip will not remind yo
 
 ## Not there yet
 
-A popup to pick an entry with the keyboard, a tray icon, a bridge for WSL, and text recognition in pictures. There is also no command yet to take a tag off an entry.
+A bridge for WSL, and text recognition in pictures. There is also no way yet to take a tag off an entry.
 
 ## Building it yourself
 

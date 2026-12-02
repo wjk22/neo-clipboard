@@ -1,0 +1,564 @@
+package platform
+
+import (
+	"errors"
+	"os"
+	"runtime"
+	"sync"
+	"sync/atomic"
+	"time"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
+)
+
+var (
+	dwmapi = windows.NewLazySystemDLL("dwmapi.dll")
+	shcore = windows.NewLazySystemDLL("shcore.dll")
+
+	pRegisterHotKey               = user32.NewProc("RegisterHotKey")
+	pUnregisterHotKey             = user32.NewProc("UnregisterHotKey")
+	pMapVirtualKeyW               = user32.NewProc("MapVirtualKeyW")
+	pRegisterWindowMessageW       = user32.NewProc("RegisterWindowMessageW")
+	pPostMessageW                 = user32.NewProc("PostMessageW")
+	pSetWinEventHook              = user32.NewProc("SetWinEventHook")
+	pUnhookWinEvent               = user32.NewProc("UnhookWinEvent")
+	pGetClassNameW                = user32.NewProc("GetClassNameW")
+	pIsWindow                     = user32.NewProc("IsWindow")
+	pSetForegroundWindow          = user32.NewProc("SetForegroundWindow")
+	pShowWindow                   = user32.NewProc("ShowWindow")
+	pSetWindowPos                 = user32.NewProc("SetWindowPos")
+	pGetWindowLongPtrW            = user32.NewProc("GetWindowLongPtrW")
+	pSetWindowLongPtrW            = user32.NewProc("SetWindowLongPtrW")
+	pMonitorFromWindow            = user32.NewProc("MonitorFromWindow")
+	pGetMonitorInfoW              = user32.NewProc("GetMonitorInfoW")
+	pSetThreadDpiAwarenessContext = user32.NewProc("SetThreadDpiAwarenessContext")
+	pGetSystemMetricsForDpi       = user32.NewProc("GetSystemMetricsForDpi")
+	pGetDpiForSystem              = user32.NewProc("GetDpiForSystem")
+	pCreateIcon                   = user32.NewProc("CreateIcon")
+	pDestroyIcon                  = user32.NewProc("DestroyIcon")
+	pCreatePopupMenu              = user32.NewProc("CreatePopupMenu")
+	pAppendMenuW                  = user32.NewProc("AppendMenuW")
+	pCheckMenuRadioItem           = user32.NewProc("CheckMenuRadioItem")
+	pTrackPopupMenu               = user32.NewProc("TrackPopupMenu")
+	pDestroyMenu                  = user32.NewProc("DestroyMenu")
+	pGetCursorPos                 = user32.NewProc("GetCursorPos")
+	pSendInput                    = user32.NewProc("SendInput")
+	pGetAsyncKeyState             = user32.NewProc("GetAsyncKeyState")
+	pShellNotifyIconW             = shell32.NewProc("Shell_NotifyIconW")
+	pDwmSetWindowAttribute        = dwmapi.NewProc("DwmSetWindowAttribute")
+	pGetDpiForMonitor             = shcore.NewProc("GetDpiForMonitor")
+)
+
+const (
+	wmNull        = 0x0000
+	wmContextMenu = 0x007B
+	wmHotkey      = 0x0312
+	wmLButtonUp   = 0x0202
+	wmRButtonUp   = 0x0205
+	wmApp         = 0x8000
+
+	wmTray    = wmApp + 1 // the tray icon was clicked
+	wmRefresh = wmApp + 2 // the tray icon is to show something else
+	wmQuit    = wmApp + 3 // Quit was called
+
+	timerSettle = 1 // the clipboard has been quiet for a moment
+	timerTray   = 2 // try again to put the icon into the tray
+)
+
+type wndClassEx struct {
+	size       uint32
+	style      uint32
+	wndProc    uintptr
+	clsExtra   int32
+	wndExtra   int32
+	instance   windows.Handle
+	icon       windows.Handle
+	cursor     windows.Handle
+	background windows.Handle
+	menuName   *uint16
+	className  *uint16
+	iconSm     windows.Handle
+}
+
+type msg struct {
+	hwnd    uintptr
+	message uint32
+	wParam  uintptr
+	lParam  uintptr
+	time    uint32
+	pt      struct{ x, y int32 }
+}
+
+// notifyIconData is NOTIFYICONDATAW.
+type notifyIconData struct {
+	size            uint32
+	hwnd            uintptr
+	id              uint32
+	flags           uint32
+	callbackMessage uint32
+	icon            uintptr
+	tip             [128]uint16
+	state           uint32
+	stateMask       uint32
+	info            [256]uint16
+	version         uint32
+	infoTitle       [64]uint16
+	infoFlags       uint32
+	guid            windows.GUID
+	balloonIcon     uintptr
+}
+
+// Desk is nclipd's place on the desktop: it hears every copy and the
+// hotkey, and it has the icon in the tray. Set the fields, then call Run;
+// everything Desk calls, it calls on the one thread Run runs on.
+type Desk struct {
+	Hotkey  Hotkey        // opens the popup; none if Key is empty
+	Copied  func(Copy)    // something was copied
+	Open    func()        // the hotkey was pressed or the icon clicked
+	Menu    func() []Item // the icon was right-clicked: what its menu offers
+	Trouble func(string)  // something that is worth a line in the log
+
+	hwnd  atomic.Uintptr
+	front atomic.Uintptr // the last window in front that is neither nclip's nor the taskbar's
+
+	mu      sync.Mutex
+	tip     string
+	paused  bool
+	inTray  bool
+	icons   [2]uintptr // recording, paused
+	created uint32     // the message that says the taskbar is new
+}
+
+// SetTray sets what the tray icon says when pointed at, and whether it
+// shows that recording is paused. It may be called from anywhere.
+func (d *Desk) SetTray(tip string, paused bool) {
+	d.mu.Lock()
+	d.tip, d.paused = tip, paused
+	d.mu.Unlock()
+	if hwnd := d.hwnd.Load(); hwnd != 0 {
+		pPostMessageW.Call(hwnd, wmRefresh, 0, 0)
+	}
+}
+
+// Quit ends Run. It may be called from anywhere.
+func (d *Desk) Quit() {
+	if hwnd := d.hwnd.Load(); hwnd != 0 {
+		pPostMessageW.Call(hwnd, wmQuit, 0, 0)
+	}
+}
+
+// Target is the window a paste is meant for: the one in front, or, when
+// that is the taskbar or nclip itself, the one that was in front before.
+func (d *Desk) Target() uintptr {
+	if front, _, _ := pGetForegroundWindow.Call(); pasteTarget(front) {
+		return front
+	}
+	front := d.front.Load()
+	if ok, _, _ := pIsWindow.Call(front); ok == 0 {
+		return 0
+	}
+	return front
+}
+
+// pasteTarget reports whether a window is one to paste into: not one of
+// nclip's own, and not the taskbar and what belongs to it.
+func pasteTarget(hwnd uintptr) bool {
+	if hwnd == 0 {
+		return false
+	}
+	var pid uint32
+	pGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	if pid == uint32(os.Getpid()) {
+		return false
+	}
+	buf := make([]uint16, 128)
+	pGetClassNameW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	switch windows.UTF16ToString(buf) {
+	case "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "NotifyIconOverflowWindow",
+		"TopLevelWindowForOverflowXamlIsland", "XamlExplorerHostIslandWindow":
+		return false
+	}
+	return true
+}
+
+// Run hears copies, the hotkey and the tray icon until Quit is called. It
+// does not return before.
+//
+// Programs often set the clipboard in several steps, which Windows reports
+// one by one; Run waits until they have been quiet for a moment and then
+// reads once.
+func (d *Desk) Run() error {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	// Sizes and places in real pixels on every screen.
+	pSetThreadDpiAwarenessContext.Call(^uintptr(3)) // per monitor, version 2
+
+	name, _ := windows.UTF16PtrFromString("TaskbarCreated")
+	created, _, _ := pRegisterWindowMessageW.Call(uintptr(unsafe.Pointer(name)))
+	d.created = uint32(created)
+
+	proc := func(hwnd, message, wParam, lParam uintptr) uintptr {
+		switch uint32(message) {
+		case wmClipboardUpdate:
+			pSetTimer.Call(hwnd, timerSettle, 120, 0)
+			return 0
+		case wmTimer:
+			pKillTimer.Call(hwnd, wParam)
+			switch wParam {
+			case timerSettle:
+				if c, ok := read(hwnd); ok && d.Copied != nil {
+					d.Copied(c)
+				}
+			case timerTray:
+				d.tray(hwnd)
+			}
+			return 0
+		case wmHotkey:
+			if d.Open != nil {
+				d.Open()
+			}
+			return 0
+		case wmTray:
+			switch uint32(lParam) & 0xFFFF {
+			case wmLButtonUp:
+				if d.Open != nil {
+					d.Open()
+				}
+			case wmRButtonUp, wmContextMenu:
+				d.menu(hwnd)
+			}
+			return 0
+		case wmRefresh:
+			d.tray(hwnd)
+			return 0
+		case wmQuit:
+			pDestroyWindow.Call(hwnd)
+			return 0
+		case wmDestroy:
+			d.mu.Lock()
+			if d.inTray {
+				n := notifyIconData{hwnd: hwnd, id: 1}
+				n.size = uint32(unsafe.Sizeof(n))
+				pShellNotifyIconW.Call(2 /* NIM_DELETE */, uintptr(unsafe.Pointer(&n)))
+				d.inTray = false
+			}
+			d.mu.Unlock()
+			pPostQuitMessage.Call(0)
+			return 0
+		case d.created:
+			// Explorer started anew and has forgotten the icon.
+			d.mu.Lock()
+			d.inTray = false
+			d.mu.Unlock()
+			d.tray(hwnd)
+			return 0
+		}
+		r, _, _ := pDefWindowProcW.Call(hwnd, message, wParam, lParam)
+		return r
+	}
+	var instance windows.Handle
+	if err := windows.GetModuleHandleEx(0, nil, &instance); err != nil {
+		return err
+	}
+	class, _ := windows.UTF16PtrFromString("nclipd")
+	wc := wndClassEx{wndProc: windows.NewCallback(proc), instance: instance, className: class}
+	wc.size = uint32(unsafe.Sizeof(wc))
+	if atom, _, err := pRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc))); atom == 0 {
+		return err
+	}
+	// A window that is never shown. It takes the messages, and the tray
+	// icon's menu needs a window that can be in front for it to close when
+	// one clicks elsewhere.
+	hwnd, _, err := pCreateWindowExW.Call(0x00000080 /* WS_EX_TOOLWINDOW */, uintptr(unsafe.Pointer(class)), uintptr(unsafe.Pointer(class)),
+		0x80000000 /* WS_POPUP */, 0, 0, 0, 0, 0, 0, uintptr(instance), 0)
+	if hwnd == 0 {
+		return err
+	}
+	d.hwnd.Store(hwnd)
+	defer d.hwnd.Store(0)
+	if ok, _, err := pAddClipboardFormatListener.Call(hwnd); ok == 0 {
+		pDestroyWindow.Call(hwnd)
+		return err
+	}
+	if d.Hotkey.Key != "" {
+		if err := d.register(hwnd); err != nil && d.Trouble != nil {
+			d.Trouble(err.Error())
+		}
+		defer pUnregisterHotKey.Call(hwnd, 1)
+	}
+	// Remember which window is in front, to know where to paste when the
+	// popup is opened from the tray: by then the taskbar is in front.
+	if front, _, _ := pGetForegroundWindow.Call(); pasteTarget(front) {
+		d.front.Store(front)
+	}
+	hook, _, _ := pSetWinEventHook.Call(3, 3 /* EVENT_SYSTEM_FOREGROUND */, 0,
+		windows.NewCallback(func(hook, event, hwnd, object, child, thread, at uintptr) uintptr {
+			if pasteTarget(hwnd) {
+				d.front.Store(hwnd)
+			}
+			return 0
+		}), 0, 0, 0 /* WINEVENT_OUTOFCONTEXT */)
+	if hook != 0 {
+		defer pUnhookWinEvent.Call(hook)
+	}
+	d.tray(hwnd)
+
+	var m msg
+	for {
+		r, _, err := pGetMessageW.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
+		switch int32(r) {
+		case 0:
+			return nil
+		case -1:
+			return err
+		}
+		pDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
+	}
+}
+
+// register claims the hotkey.
+func (d *Desk) register(hwnd uintptr) error {
+	h := d.Hotkey
+	var mods uintptr = 0x4000 // MOD_NOREPEAT: holding the keys down opens the popup once
+	for _, m := range []struct {
+		held bool
+		bit  uintptr
+	}{{h.Alt, 1}, {h.Ctrl, 2}, {h.Shift, 4}, {h.Win, 8}} {
+		if m.held {
+			mods |= m.bit
+		}
+	}
+	var vk uintptr
+	switch {
+	case h.Key == "`":
+		// The key left of the 1, by its place on the keyboard.
+		vk, _, _ = pMapVirtualKeyW.Call(0x29, 1 /* MAPVK_VSC_TO_VK */)
+	case h.Key == "SPACE":
+		vk = 0x20
+	case len(h.Key) == 1:
+		vk = uintptr(h.Key[0])
+	default:
+		vk = 0x70 + uintptr(functionKey(h.Key[1:])) - 1
+	}
+	if ok, _, err := pRegisterHotKey.Call(hwnd, 1, mods, vk); ok == 0 {
+		return errors.New("the hotkey is not free, another program has it (" + err.Error() + "); the icon in the tray opens the popup, and \"hotkey\" in config.json sets another")
+	}
+	return nil
+}
+
+// tray puts the icon into the tray, or brings it up to date.
+func (d *Desk) tray(hwnd uintptr) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	which := 0
+	if d.paused {
+		which = 1
+	}
+	if d.icons[which] == 0 {
+		dpi, _, _ := pGetDpiForSystem.Call()
+		size, _, _ := pGetSystemMetricsForDpi.Call(49 /* SM_CXSMICON */, dpi)
+		if size < 16 || size > 256 {
+			size = 16
+		}
+		d.icons[which] = icon(trayIcon(int(size), d.paused).Pix, int(size))
+	}
+	n := notifyIconData{hwnd: hwnd, id: 1, flags: 1 | 2 | 4 /* NIF_MESSAGE, NIF_ICON, NIF_TIP */, callbackMessage: wmTray, icon: d.icons[which]}
+	n.size = uint32(unsafe.Sizeof(n))
+	tip, _ := windows.UTF16FromString(d.tip)
+	if len(tip) > len(n.tip) {
+		tip = append(tip[:len(n.tip)-1], 0)
+	}
+	copy(n.tip[:], tip)
+	action := uintptr(1) // NIM_MODIFY
+	if !d.inTray {
+		action = 0 // NIM_ADD
+	}
+	if ok, _, _ := pShellNotifyIconW.Call(action, uintptr(unsafe.Pointer(&n))); ok != 0 {
+		d.inTray = true
+		return
+	}
+	// Right after login the taskbar may not be there yet.
+	d.inTray = false
+	pSetTimer.Call(hwnd, timerTray, 3000, 0)
+}
+
+// icon makes an icon of pixels in red, green, blue and transparency.
+func icon(rgba []byte, size int) uintptr {
+	bgra := make([]byte, len(rgba))
+	for i := 0; i+3 < len(rgba); i += 4 {
+		bgra[i], bgra[i+1], bgra[i+2], bgra[i+3] = rgba[i+2], rgba[i+1], rgba[i], rgba[i+3]
+	}
+	mask := make([]byte, ((size+15)/16*2)*size) // all zero: the transparency says what shows
+	h, _, _ := pCreateIcon.Call(0, uintptr(size), uintptr(size), 1, 32, uintptr(unsafe.Pointer(&mask[0])), uintptr(unsafe.Pointer(&bgra[0])))
+	return h
+}
+
+// menu shows the tray icon's menu at the mouse and does what is chosen.
+func (d *Desk) menu(hwnd uintptr) {
+	if d.Menu == nil {
+		return
+	}
+	items := d.Menu()
+	menu, _, _ := pCreatePopupMenu.Call()
+	if menu == 0 {
+		return
+	}
+	defer pDestroyMenu.Call(menu)
+	for i, item := range items {
+		if item.Line {
+			pAppendMenuW.Call(menu, 0x800 /* MF_SEPARATOR */, 0, 0)
+			continue
+		}
+		flags := uintptr(0) // MF_STRING
+		if item.Checked {
+			flags |= 0x8 // MF_CHECKED
+		}
+		text, _ := windows.UTF16PtrFromString(item.Text)
+		pAppendMenuW.Call(menu, flags, uintptr(i+1), uintptr(unsafe.Pointer(text)))
+		if item.Choice && item.Checked {
+			pCheckMenuRadioItem.Call(menu, uintptr(i+1), uintptr(i+1), uintptr(i+1), 0 /* MF_BYCOMMAND */)
+		}
+	}
+	var at struct{ x, y int32 }
+	pGetCursorPos.Call(uintptr(unsafe.Pointer(&at)))
+	// Without being in front the menu would stay open when one clicks elsewhere.
+	pSetForegroundWindow.Call(hwnd)
+	chosen, _, _ := pTrackPopupMenu.Call(menu, 0x0100|0x0080|0x0002|0x0020, /* TPM_RETURNCMD, TPM_NONOTIFY, TPM_RIGHTBUTTON, TPM_BOTTOMALIGN */
+		uintptr(at.x), uintptr(at.y), 0, hwnd, 0)
+	pPostMessageW.Call(hwnd, wmNull, 0, 0)
+	if chosen > 0 && int(chosen) <= len(items) && items[chosen-1].Do != nil {
+		items[chosen-1].Do()
+	}
+}
+
+// DarkMode reports whether Windows is set to dark for programs.
+func DarkMode() bool {
+	k, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`, registry.QUERY_VALUE)
+	if err != nil {
+		return false
+	}
+	defer k.Close()
+	light, _, err := k.GetIntegerValue("AppsUseLightTheme")
+	return err == nil && light == 0
+}
+
+// The popup's size in the units of a screen at 100%: wide enough for the two
+// columns, and as high as twenty plain lines or twelve of two.
+const (
+	popupWidth  = 960
+	popupHeight = 678
+)
+
+// PreparePopup makes a new window the popup: no button in the taskbar, and
+// hidden until it is asked for.
+func PreparePopup(hwnd uintptr) {
+	pShowWindow.Call(hwnd, 0 /* SW_HIDE */)
+	const exStyle = ^uintptr(19) // GWL_EXSTYLE, -20
+	ex, _, _ := pGetWindowLongPtrW.Call(hwnd, exStyle)
+	pSetWindowLongPtrW.Call(hwnd, exStyle, ex&^0x00040000|0x00000080 /* not WS_EX_APPWINDOW, WS_EX_TOOLWINDOW */)
+	round := uint32(2) // DWMWCP_ROUND
+	pDwmSetWindowAttribute.Call(hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, uintptr(unsafe.Pointer(&round)), 4)
+}
+
+// PlacePopup puts the popup in the middle of the screen that a window is
+// on, in its ordinary size or, for the preview, nearly as large as the
+// screen. It does not show it. Call it from Desk's thread or the popup's
+// own, which count in real pixels.
+func PlacePopup(hwnd, near uintptr, large, dark bool) {
+	if near == 0 {
+		near, _, _ = pGetForegroundWindow.Call()
+	}
+	monitor, _, _ := pMonitorFromWindow.Call(near, 2 /* MONITOR_DEFAULTTONEAREST */)
+	var info struct {
+		size          uint32
+		monitor, work struct{ left, top, right, bottom int32 }
+		flags         uint32
+	}
+	info.size = uint32(unsafe.Sizeof(info))
+	if ok, _, _ := pGetMonitorInfoW.Call(monitor, uintptr(unsafe.Pointer(&info))); ok == 0 {
+		return
+	}
+	var dpi, dpiY uint32 = 96, 96
+	pGetDpiForMonitor.Call(monitor, 0 /* MDT_EFFECTIVE_DPI */, uintptr(unsafe.Pointer(&dpi)), uintptr(unsafe.Pointer(&dpiY)))
+	if dpi < 96 {
+		dpi = 96
+	}
+	width, height := int32(info.work.right-info.work.left), int32(info.work.bottom-info.work.top)
+	w, h := width*88/100, height*88/100
+	if !large {
+		w, h = min(popupWidth*int32(dpi)/96, width*92/100), min(popupHeight*int32(dpi)/96, height*86/100)
+	}
+	x, y := info.work.left+(width-w)/2, info.work.top+(height-h)/2
+	on := uint32(0)
+	if dark {
+		on = 1
+	}
+	pDwmSetWindowAttribute.Call(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, uintptr(unsafe.Pointer(&on)), 4)
+	pSetWindowPos.Call(hwnd, ^uintptr(0) /* HWND_TOPMOST */, uintptr(x), uintptr(y), uintptr(w), uintptr(h), 0x0010 /* SWP_NOACTIVATE */)
+}
+
+// ShowPopup shows the popup and gives it the keyboard.
+func ShowPopup(hwnd uintptr) {
+	pShowWindow.Call(hwnd, 5 /* SW_SHOW */)
+	pSetForegroundWindow.Call(hwnd)
+}
+
+// HidePopup hides the popup.
+func HidePopup(hwnd uintptr) { pShowWindow.Call(hwnd, 0 /* SW_HIDE */) }
+
+// Activate brings a window to the front and gives it the keyboard, and
+// reports whether it got there.
+func Activate(hwnd uintptr) bool {
+	if ok, _, _ := pIsWindow.Call(hwnd); hwnd == 0 || ok == 0 {
+		return false
+	}
+	pSetForegroundWindow.Call(hwnd)
+	for range 100 {
+		if front, _, _ := pGetForegroundWindow.Call(); front == hwnd {
+			return true
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return false
+}
+
+// keyInput is INPUT for a key.
+type keyInput struct {
+	kind  uint32
+	_     uint32
+	vk    uint16
+	scan  uint16
+	flags uint32
+	time  uint32
+	extra uintptr
+	_     [8]byte
+}
+
+// SendPaste types Ctrl+V into the window in front.
+func SendPaste() error {
+	// Keys still held down would make another shortcut of Ctrl+V.
+	const shift, control, alt, leftWin, rightWin = 0x10, 0x11, 0x12, 0x5B, 0x5C
+	for range 70 {
+		held := false
+		for _, vk := range []uintptr{shift, control, alt, leftWin, rightWin} {
+			state, _, _ := pGetAsyncKeyState.Call(vk)
+			held = held || state&0x8000 != 0
+		}
+		if !held {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(40 * time.Millisecond) // the window takes the keyboard
+	const keyUp = 2
+	keys := []keyInput{
+		{kind: 1, vk: control}, {kind: 1, vk: 'V'},
+		{kind: 1, vk: 'V', flags: keyUp}, {kind: 1, vk: control, flags: keyUp},
+	}
+	if n, _, err := pSendInput.Call(uintptr(len(keys)), uintptr(unsafe.Pointer(&keys[0])), unsafe.Sizeof(keys[0])); int(n) != len(keys) {
+		return errors.New("Windows did not let nclip paste (" + err.Error() + "); the entry is on the clipboard")
+	}
+	return nil
+}

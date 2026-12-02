@@ -1,6 +1,7 @@
-// nclipd watches the clipboard and records every copy in the history. It has
-// no window; what goes wrong is written to nclipd.log in the history's
-// folder, never what was copied.
+// nclipd watches the clipboard and records every copy in the history. It
+// has an icon in the tray, and a hotkey brings up its popup: the history to
+// search and to paste from. What goes wrong is written to nclipd.log in the
+// history's folder, never what was copied.
 package main
 
 import (
@@ -39,7 +40,6 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer s.Close()
 	app.WriteDefaultConfig(home)
 	log.Printf("nclipd %s watches the clipboard", app.Version)
 
@@ -51,32 +51,26 @@ func main() {
 		}
 	}()
 
-	var seen echo
-	err = platform.Watch(func(c platform.Copy) {
-		// What nclip put on the clipboard itself is in the history already,
-		// or, like the recovery words, must never get there.
-		if c.Own {
-			return
-		}
-		n := store.New{At: time.Now(), Copier: app.LoadConfig(home).Active, App: c.App, Title: c.Title, Secret: c.Marked}
-		switch {
-		case len(c.Files) > 0:
-			n.Kind, n.Content = store.File, strings.Join(c.Files, "\n")
-		case c.Text != "":
-			n.Kind, n.Content = store.Classify(c.Text, c.Marked), c.Text
-		default:
-			n.Kind, n.PNG, n.Width, n.Height = store.Picture, c.PNG, c.Width, c.Height
-		}
-		if seen.again(n) {
-			return
-		}
-		if _, err := s.Add(n); err != nil {
-			log.Print("a copy was not recorded: ", err)
-		}
-	})
+	err = run(home, s)
+	s.Close()
 	if err != nil {
-		log.Fatal("watching the clipboard: ", err)
+		log.Fatal("nclipd stops: ", err)
 	}
+	log.Print("nclipd was quit")
+}
+
+// entry makes a history entry of a copy.
+func entry(c platform.Copy, copier string, at time.Time) store.New {
+	n := store.New{At: at, Copier: copier, App: c.App, Title: c.Title, Secret: c.Marked}
+	switch {
+	case len(c.Files) > 0:
+		n.Kind, n.Content = store.File, strings.Join(c.Files, "\n")
+	case c.Text != "":
+		n.Kind, n.Content = store.Classify(c.Text, c.Marked), c.Text
+	default:
+		n.Kind, n.PNG, n.Width, n.Height = store.Picture, c.PNG, c.Width, c.Height
+	}
+	return n
 }
 
 // echo spots a copy that arrives twice. Some programs put the same thing on
