@@ -1,0 +1,40 @@
+#!/bin/sh
+# Builds builds/nclip.exe and builds/nclipd.exe for Windows, version stamped.
+# Runs anywhere Go runs; nothing but Go is needed. On Windows itself,
+# install.cmd builds and installs in one go.
+#
+# The version is MAJOR.MINOR from the VERSION file, then the number of commits
+# since VERSION last changed (that commit is 1), then the short commit hash:
+# 0.1.7 (3bc09b7). A build with uncommitted changes reads 0.1.7+dev (3bc09b7).
+#
+# Without a .git folder, pass the number and hash in:
+#   BUILD_N=7 BUILD_HASH=3bc09b7 ./build
+set -eu
+cd "$(dirname "$0")"
+
+command -v go >/dev/null 2>&1 || {
+    echo "build: Go is not installed (https://go.dev/dl/)" >&2
+    exit 1
+}
+
+n=${BUILD_N:-}
+hash=${BUILD_HASH:-}
+dirty=
+if [ -z "$n" ] && git rev-parse --git-dir >/dev/null 2>&1; then
+    bump=$(git log -1 --format=%H -- VERSION)
+    if [ -n "$bump" ]; then
+        n=$(( $(git rev-list --count HEAD) - $(git rev-list --count "$bump") + 1 ))
+    else
+        n=0 # VERSION is not committed yet
+    fi
+    hash=$(git rev-parse --short=7 HEAD)
+    [ -z "$(git status --porcelain)" ] || dirty=+dev
+fi
+version="$(tr -d ' \r\n' < VERSION).${n:-0}$dirty (${hash:-no git})"
+
+mkdir -p builds
+export CGO_ENABLED=0 GOOS=windows GOARCH=amd64
+flags="-s -w -X 'github.com/wjk22/neo-clipboard/internal/app.Version=$version'"
+go build -trimpath -ldflags "$flags" -o builds/nclip.exe ./cmd/nclip
+go build -trimpath -ldflags "$flags -H windowsgui" -o builds/nclipd.exe ./cmd/nclipd
+echo "built builds/nclip.exe and builds/nclipd.exe: $version"

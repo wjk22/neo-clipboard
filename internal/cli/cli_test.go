@@ -1,0 +1,529 @@
+package cli
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/wjk22/neo-clipboard/internal/app"
+	"github.com/wjk22/neo-clipboard/internal/store"
+)
+
+// world is a computer for one test: a history folder, a clipboard, a clock
+// and a key store that only this "user" can read.
+type world struct {
+	t       *testing.T
+	home    string
+	now     time.Time
+	clip    string
+	private bool
+	sets    int
+	started int
+}
+
+func newWorld(t *testing.T) *world {
+	t.Helper()
+	app.Protect = func(b []byte) ([]byte, error) { return append([]byte("user1:"), b...), nil }
+	app.Unprotect = func(b []byte) ([]byte, error) {
+		rest, ok := bytes.CutPrefix(b, []byte("user1:"))
+		if !ok {
+			return nil, errors.New("not this user's")
+		}
+		return rest, nil
+	}
+	return &world{t: t, home: filepath.Join(t.TempDir(), "nclip"), now: time.Date(2026, 12, 2, 18, 21, 30, 0, time.Local)}
+}
+
+type call struct {
+	stdin    *string // nil: a terminal
+	terminal bool    // output goes to a terminal
+	width    int
+	as       string // NCLIP_AS
+}
+
+func (w *world) run(c call, args ...string) (code int, out, errOut string) {
+	w.t.Helper()
+	var stdout, stderr bytes.Buffer
+	env := Env{
+		Args: args, Stdin: strings.NewReader(""), Stdout: &stdout, Stderr: &stderr,
+		OutTerminal: c.terminal, Width: c.width, Home: w.home,
+		Getenv: func(k string) string {
+			if k == "NCLIP_AS" {
+				return c.as
+			}
+			return ""
+		},
+		Now: func() time.Time { return w.now },
+		SetClipboard: func(text string, private bool) error {
+			w.clip, w.private = text, private
+			w.sets++
+			return nil
+		},
+		Decode:          func(b []byte) string { return string(b) },
+		ForegroundTitle: func() string { return "Windows PowerShell" },
+		StartWatcher:    func() { w.started++ },
+	}
+	if c.stdin != nil {
+		env.Stdin, env.StdinPiped = strings.NewReader(*c.stdin), true
+	}
+	code = Run(env)
+	w.now = w.now.Add(time.Minute)
+	return code, stdout.String(), stderr.String()
+}
+
+// ok runs a call that must succeed and returns what it printed.
+func (w *world) ok(c call, args ...string) string {
+	w.t.Helper()
+	code, out, errOut := w.run(c, args...)
+	if code != 0 {
+		w.t.Fatalf("nclip %q: exit %d, %s", args, code, errOut)
+	}
+	return out
+}
+
+// copy records what the watcher would: a copy from another program.
+func (w *world) copy(n store.New) store.Entry {
+	w.t.Helper()
+	s, err := app.OpenStore(w.home)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	defer s.Close()
+	if n.Kind == "" {
+		n.Kind = store.Classify(n.Content, n.Secret)
+	}
+	if n.Copier == "" {
+		n.Copier = app.LoadConfig(w.home).Active
+	}
+	n.At = w.now
+	w.now = w.now.Add(time.Minute)
+	e, err := s.Add(n)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return e
+}
+
+func pipe(s string) call { return call{stdin: &s} }
+
+func TestPipeStoresWithTagsAndSetsTheClipboard(t *testing.T) {
+	w := newWorld(t)
+	out := w.ok(pipe("error: disk full\r\n"), `\#error`, "#BuildLog")
+	if !strings.HasPrefix(out, "00001  text  2026-12-02 18:21  error: disk full") {
+		t.Errorf("printed %q", out)
+	}
+	if w.clip != "error: disk full" || w.private || w.sets != 1 {
+		t.Errorf("clipboard %q, private %v, set %d times", w.clip, w.private, w.sets)
+	}
+	out = w.ok(call{}, "-l", "#error")
+	if !strings.Contains(out, "#app:nclip #buildlog #error #type:text · Windows PowerShell") {
+		t.Errorf("stored as %q", out)
+	}
+	// Without tags, and with several lines: only the last line ending goes.
+	w.ok(pipe("one\ntwo\nthree\n\n"))
+	if w.clip != "one\ntwo\nthree\n" {
+		t.Errorf("clipboard %q", w.clip)
+	}
+	if out := w.ok(call{}); !strings.HasPrefix(out, "00002  text:3  2026-12-02 18:23  one two three\n00001  text    2026-12-02 18:21  error: disk full\n") {
+		t.Errorf("list %q", out)
+	}
+	// Blank input with tags is refused; an empty pipe is no input at all.
+	if code, _, _ := w.run(pipe(" \r\n"), "#x"); code != 1 || w.sets != 2 {
+		t.Errorf("blank input: exit %d", code)
+	}
+	if out := w.ok(pipe(""), "#error"); !strings.HasPrefix(out, "00001") || w.sets != 2 {
+		t.Errorf("an empty pipe with a tag should search: %q", out)
+	}
+	if out := w.ok(pipe("")); !strings.HasPrefix(out, "00002") {
+		t.Errorf("an empty pipe should list: %q", out)
+	}
+	// Words that are not tags make it a search, whatever is in the pipe.
+	if out := w.ok(pipe("ignored"), "disk"); !strings.HasPrefix(out, "00001") || w.sets != 2 {
+		t.Errorf("a word with a full pipe should search: %q", out)
+	}
+	if code, _, errOut := w.run(pipe("x"), "#app:evil"); code != 1 || !strings.Contains(errOut, "nclip sets #app:") {
+		t.Errorf("a reserved tag: exit %d, %q", code, errOut)
+	}
+}
+
+func TestListAndSearch(t *testing.T) {
+	w := newWorld(t)
+	w.copy(store.New{Content: "git remote set-url origin\r\ngit@github-neo-clipboard:wjk22/neo-clipboard.git", App: "windowsterminal", Title: "wjk@Ryzen: ~"})
+	w.copy(store.New{Content: "package main\n\nimport (\n\t\"fmt\"\n)\n", App: "code", Title: "main.go - Visual Studio Code"})
+	w.copy(store.New{Kind: store.Picture, PNG: []byte("png"), Width: 1280, Height: 400, App: "firefox", Title: "Tasks – Roundtable — Mozilla Firefox"})
+	w.copy(store.New{Content: "https://www.facebook.com/DirkParkour", App: "firefox", Title: "Dirk"})
+	w.copy(store.New{Kind: store.File, Content: "C:\\Users\\wjk\\Downloads\\offer.pdf\nC:\\Users\\wjk\\Downloads\\b.pdf", App: "explorer", Title: "Downloads"})
+	w.copy(store.New{Content: "ghp_" + "16C7e42F292c6912E7710c838347Ae178B4a", App: "firefox", Title: "Tokens"})
+
+	want := `00006  secret   2026-12-02 18:26  ghp_…4a
+00005  file     2026-12-02 18:25  C:\Users\wjk\Downloads\offer.pdf (+1 more)
+00004  link     2026-12-02 18:24  https://www.facebook.com/DirkParkour
+00003  picture  2026-12-02 18:23  Tasks – Roundtable — Mozilla Firefox · 1280×400
+00002  text:5   2026-12-02 18:22  package main import ( "fmt" )
+00001  text     2026-12-02 18:21  git remote set-url origin git@github-neo-clipboard:wjk22/neo-clipboard.git
+`
+	if out := w.ok(call{}); out != want {
+		t.Errorf("list:\n%s\nwant:\n%s", out, want)
+	}
+	if out := w.ok(call{}, "-n", "2"); strings.Count(out, "\n") != 2 || !strings.HasPrefix(out, "00006") {
+		t.Errorf("-n 2: %q", out)
+	}
+	if out := w.ok(call{}, "-l", "0x3"); out != "00003  picture  2026-12-02 18:23  Tasks – Roundtable — Mozilla Firefox · 1280×400\n"+
+		"       @"+app.LoadConfig(w.home).Active+" #app:firefox #type:picture · Tasks – Roundtable — Mozilla Firefox\n" {
+		t.Errorf("-l: %q", out)
+	}
+	// A terminal's width cuts the line (59 of its 60 columns are used); a pipe gets 120 columns.
+	if out := w.ok(call{terminal: true, width: 60}, "0x1"); out != "00001  text  2026-12-02 18:21  git remote set-url origin g…\n" {
+		t.Errorf("at 60 columns: %q", out)
+	}
+	for query, first := range map[string]string{
+		"remote":                            "00001",
+		"visual":                            "00002",
+		`\#type:link`:                       "00004",
+		`#app:explorer`:                     "00005",
+		`\@!today`:                          "00006",
+		`\@\!now-1h`:                        "00006",
+		"0x2":                               "00002",
+		"@" + app.LoadConfig(w.home).Active: "00006",
+		"facebook #app:firefox @!today":     "00004",
+	} {
+		if out := w.ok(call{}, query); !strings.HasPrefix(out, first) {
+			t.Errorf("%s: %q", query, out)
+		}
+	}
+	if code, out, errOut := w.run(call{}, "@!yesterday"); code != 1 || out != "" || !strings.Contains(errOut, "nothing found") {
+		t.Errorf("nothing from yesterday: exit %d, %q, %q", code, out, errOut)
+	}
+	if code, _, errOut := w.run(call{}, "@!now+3x"); code != 2 || !strings.Contains(errOut, "offset") {
+		t.Errorf("a bad date: exit %d, %q", code, errOut)
+	}
+	if code, _, errOut := w.run(call{}, "-x"); code != 2 || !strings.Contains(errOut, "unknown option") {
+		t.Errorf("an unknown option: exit %d, %q", code, errOut)
+	}
+	// A command word is searched for after "--".
+	w.copy(store.New{Content: "how to get there"})
+	if out := w.ok(call{}, "--", "get"); !strings.HasPrefix(out, "00007") {
+		t.Errorf("-- get: %q", out)
+	}
+	// Colour only when the terminal takes it.
+	var buf bytes.Buffer
+	Run(Env{Args: []string{"0x4"}, Stdout: &buf, Stderr: &buf, Stdin: strings.NewReader(""), OutTerminal: true, Color: true, Width: 100, Home: w.home,
+		Getenv: func(string) string { return "" }, Now: func() time.Time { return w.now }})
+	if !strings.Contains(buf.String(), "\x1b[34mlink\x1b[0m") {
+		t.Errorf("no colour on a terminal: %q", buf.String())
+	}
+	if out := w.ok(call{}, "0x4"); strings.Contains(out, "\x1b") {
+		t.Errorf("colour codes in a pipe: %q", out)
+	}
+}
+
+func TestGetTagDelete(t *testing.T) {
+	w := newWorld(t)
+	w.copy(store.New{Content: "first line\nsecond line"})
+	pic := w.copy(store.New{Kind: store.Picture, PNG: []byte("\x89PNG picture bytes"), Width: 4, Height: 2})
+	w.copy(store.New{Content: "newest"})
+
+	if out := w.ok(call{}, "get", "1"); out != "first line\nsecond line" {
+		t.Errorf("get 1: %q", out)
+	}
+	for _, number := range []string{"00001", "0x1", "0X01", `\0x1`} {
+		if out := w.ok(call{terminal: true}, "get", number); out != "first line\nsecond line\n" {
+			t.Errorf("get %s at a terminal: %q", number, out)
+		}
+	}
+	if out := w.ok(call{}, "get", "last"); out != "newest" {
+		t.Errorf("get last: %q", out)
+	}
+	// A picture: its bytes into a pipe or file, its path on a terminal.
+	if out := w.ok(call{}, "get", "2"); out != "\x89PNG picture bytes" {
+		t.Errorf("get picture: %q", out)
+	}
+	if out := w.ok(call{}, "get", "--image", "last"); out != "\x89PNG picture bytes" {
+		t.Errorf("get --image last: %q", out)
+	}
+	if out := w.ok(call{terminal: true}, "get", "2"); strings.TrimSpace(out) != filepath.Join(w.home, filepath.FromSlash(pic.File)) {
+		t.Errorf("get picture at a terminal: %q", out)
+	}
+	file := filepath.Join(t.TempDir(), "err.png")
+	if out := w.ok(call{terminal: true}, "get", "--image", "last", "-o", file); out != "" {
+		t.Errorf("-o printed %q", out)
+	}
+	if raw, _ := os.ReadFile(file); string(raw) != "\x89PNG picture bytes" {
+		t.Errorf("-o wrote %q", raw)
+	}
+	w.ok(call{}, "get", "1", "-o="+file)
+	if raw, _ := os.ReadFile(file); string(raw) != "first line\nsecond line" {
+		t.Errorf("-o for a text wrote %q", raw)
+	}
+	for args, want := range map[string]string{
+		"get":           "one entry number",
+		"get 1 2":       "one entry number",
+		"get zz":        "not an entry number",
+		"get 63":        "no entry 00063",
+		"get --image 1": "not a picture",
+		"tag 1":         "tag takes",
+		"tag 63 #x":     "no entry 00063",
+		"delete":        "delete takes",
+		"delete 63":     "no entry 00063",
+	} {
+		if code, _, errOut := w.run(call{}, strings.Fields(args)...); code == 0 || !strings.Contains(errOut, want) {
+			t.Errorf("nclip %s: exit %d, %q", args, code, errOut)
+		}
+	}
+
+	out := w.ok(call{}, "tag", "1", `\#invoice`, "#Urgent")
+	if !strings.Contains(out, "#invoice #type:text #urgent") {
+		t.Errorf("tag printed %q", out)
+	}
+	if out := w.ok(call{}, "#invoice"); !strings.HasPrefix(out, "00001") {
+		t.Errorf("#invoice finds %q", out)
+	}
+
+	if out := w.ok(call{}, "delete", "2", "0x3"); out != "deleted 00002\ndeleted 00003\n" {
+		t.Errorf("delete printed %q", out)
+	}
+	if _, err := os.Stat(filepath.Join(w.home, filepath.FromSlash(pic.File))); !os.IsNotExist(err) {
+		t.Error("the picture file of a deleted entry is still there")
+	}
+	if out := w.ok(call{}); strings.Count(out, "\n") != 1 {
+		t.Errorf("after deleting: %q", out)
+	}
+	if code, _, errOut := w.run(call{}, "get", "--image", "last"); code != 1 || !strings.Contains(errOut, "no picture") {
+		t.Errorf("no picture left: exit %d, %q", code, errOut)
+	}
+}
+
+func TestWhoCopied(t *testing.T) {
+	w := newWorld(t)
+	os.MkdirAll(w.home, 0o700)
+	os.WriteFile(filepath.Join(w.home, "config.json"), []byte(`{"personas": ["Wojtek-Private", "wojtek-work"], "active": "wojtek-work"}`), 0o600)
+	w.ok(pipe("mine"))
+	w.ok(call{stdin: ptr("from kowalski"), as: "Kowalski"})
+	w.ok(pipe("from private"), "--as", "@private", "#note")
+	w.ok(call{stdin: ptr("--as wins"), as: "kowalski"}, "--as=doc")
+	w.copy(store.New{Content: "private life", Copier: "wojtek-private"})
+
+	for query, want := range map[string]string{
+		"@wojtek":         "00005 00001",
+		"@wojtek-work":    "00001",
+		"@wojtek-private": "00005",
+		"@kowalski":       "00002",
+		"@private":        "00003",
+		"@doc":            "00004",
+	} {
+		out := w.ok(call{}, query)
+		var got []string
+		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+			got = append(got, line[:5])
+		}
+		if strings.Join(got, " ") != want {
+			t.Errorf("%s found %v, want %s", query, got, want)
+		}
+	}
+	if out := w.ok(call{}, "-l", "0x2"); !strings.Contains(out, "@kowalski #app:nclip") {
+		t.Errorf("entry 2: %q", out)
+	}
+	if code, _, errOut := w.run(call{}, "--as", "two words"); code != 2 || !strings.Contains(errOut, "not a name") {
+		t.Errorf("--as with a space: exit %d, %q", code, errOut)
+	}
+	if code, _, errOut := w.run(call{as: "two words"}); code != 2 || !strings.Contains(errOut, "not a name") {
+		t.Errorf("NCLIP_AS with a space: exit %d, %q", code, errOut)
+	}
+}
+
+func ptr(s string) *string { return &s }
+
+func TestSecretsForPeopleAndAIs(t *testing.T) {
+	w := newWorld(t)
+	token := "ghp_" + "16C7e42F292c6912E7710c838347Ae178B4a"
+	w.copy(store.New{Content: token, App: "firefox", Title: "Tokens"})                              // 1
+	w.copy(store.New{Content: "Xy7$kq", Secret: true, App: "bitwarden", Title: "Bitwarden"})        // 2: short, marked by the password manager
+	w.copy(store.New{Content: "the invoice", App: "word"})                                          // 3
+	w.copy(store.New{Kind: store.Picture, PNG: []byte("bank"), Width: 9, Height: 9, Title: "Bank"}) // 4
+	w.ok(call{}, "tag", "4", "#secret")
+
+	// A person sees secrets masked, and whole with --reveal.
+	out := w.ok(call{})
+	if !strings.Contains(out, "00001  secret   2026-12-02 18:21  ghp_…4a\n") || !strings.Contains(out, "00002  secret   2026-12-02 18:22  ••••••\n") || strings.Contains(out, token) {
+		t.Errorf("a person's list: %q", out)
+	}
+	if out := w.ok(call{}, "get", "1"); out != "ghp_…4a" {
+		t.Errorf("get 1: %q", out)
+	}
+	if out := w.ok(call{}, "get", "--reveal", "1"); out != token {
+		t.Errorf("get --reveal 1: %q", out)
+	}
+	if out := w.ok(call{}, "#secret"); strings.Count(out, "\n") != 3 {
+		t.Errorf("#secret for a person: %q", out)
+	}
+
+	// For an AI they are not there: not in the list, not in a search, not by
+	// number, not with --reveal, and not as "last".
+	ai := call{as: "kowalski"}
+	if out := w.ok(ai); out != "00003  text  2026-12-02 18:23  the invoice\n" {
+		t.Errorf("an AI's list: %q", out)
+	}
+	for _, query := range []string{"#secret", "#type:secret", "bitwarden", "tokens", "0x1", "#type:picture", "bank"} {
+		if code, out, _ := w.run(ai, query); code != 1 || out != "" {
+			t.Errorf("an AI searching %s: exit %d, %q", query, code, out)
+		}
+	}
+	for _, args := range [][]string{{"get", "1"}, {"get", "--reveal", "1"}, {"get", "2"}, {"get", "4"}, {"get", "4", "-o", filepath.Join(t.TempDir(), "x.png")},
+		{"tag", "1", "#mine"}, {"delete", "1"}, {"delete", "4"}} {
+		code, out, errOut := w.run(ai, args...)
+		if code != 1 || out != "" || !strings.Contains(errOut, "is secret") || strings.Contains(errOut, "ghp_") {
+			t.Errorf("an AI running %v: exit %d, %q, %q", args, code, out, errOut)
+		}
+	}
+	if code, _, errOut := w.run(ai, "get", "--image", "last"); code != 1 || !strings.Contains(errOut, "no picture") {
+		t.Errorf("an AI's newest picture: exit %d, %q", code, errOut)
+	}
+	if out := w.ok(ai, "get", "last"); out != "the invoice" {
+		t.Errorf("an AI's get last: %q", out)
+	}
+	if out := w.ok(call{}); strings.Count(out, "\n") != 4 {
+		t.Errorf("an AI's delete went through: %q", out)
+	}
+	// An AI may mark an entry secret; then it is gone for it too.
+	w.ok(ai, "tag", "3", "#secret")
+	if out := w.ok(ai); out != "" {
+		t.Errorf("after tagging, an AI still sees %q", out)
+	}
+	// What an AI pipes in and nclip takes for a secret is stored, and hidden.
+	out = w.ok(call{stdin: ptr(token), as: "kowalski"})
+	if out != "00005  secret  2026-12-02 18:"+w.now.Add(-time.Minute).Format("04")+"  (hidden from AIs)\n" {
+		t.Errorf("an AI storing a token: %q", out)
+	}
+	// The recovery words open everything, so they are not for AIs either.
+	for _, command := range []string{"recovery", "restore"} {
+		if code, out, errOut := w.run(ai, command); code != 1 || out != "" || !strings.Contains(errOut, "not for AIs") {
+			t.Errorf("an AI running %s: exit %d, %q, %q", command, code, out, errOut)
+		}
+	}
+}
+
+func TestRecoveryAndRestore(t *testing.T) {
+	w := newWorld(t)
+	w.ok(pipe("remember me"), "#keep")
+	out := w.ok(call{}, "recovery")
+	words := strings.Fields(out)
+	if len(words) != 24 || strings.Count(out, "\n") != 4 {
+		t.Fatalf("recovery printed %q", out)
+	}
+	if w.sets != 1 {
+		t.Error("recovery touched the clipboard")
+	}
+	out = w.ok(call{}, "recovery", "--copy")
+	if w.clip != strings.Join(words, " ") || !w.private || strings.Contains(out, words[0]+" "+words[1]) {
+		t.Errorf("recovery --copy: clipboard %q, private %v, printed %q", w.clip, w.private, out)
+	}
+	if out := w.ok(call{}); strings.Count(out, "\n") != 1 {
+		t.Errorf("the recovery words went into the history: %q", out)
+	}
+
+	// The key is gone, as after a new Windows installation.
+	keyFile := filepath.Join(w.home, "key")
+	if err := os.Remove(keyFile); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{}, {"keep"}, {"get", "1"}, {"recovery"}} {
+		if code, out, errOut := w.run(call{}, args...); code != 1 || out != "" || !strings.Contains(errOut, "is locked: its key is missing") || !strings.Contains(errOut, "nclip restore") {
+			t.Errorf("nclip %v without the key: exit %d, %q, %q", args, code, out, errOut)
+		}
+	}
+	if code, _, _ := w.run(pipe("new copy")); code != 1 {
+		t.Error("a copy was stored without the key")
+	}
+	if _, err := os.Stat(keyFile); err == nil {
+		t.Fatal("a new key was made over a locked history")
+	}
+
+	// Wrong words change nothing.
+	other := strings.Fields(strings.Repeat("abandon ", 23) + "art")
+	for input, want := range map[string]string{
+		strings.Join(other, " "):                                              "another history",
+		strings.Join(words[:23], " "):                                         "23 words",
+		strings.Join(words[:23], " ") + " nclip":                              "not on the list",
+		strings.Join(append(append([]string{}, words[1:]...), words[0]), " "): "", // rotated: checksum or wrong key
+	} {
+		code, _, errOut := w.run(pipe(input), "restore")
+		if code != 1 || !strings.Contains(errOut, want) {
+			t.Errorf("restore with %q…: exit %d, %q", input[:20], code, errOut)
+		}
+		if _, err := os.Stat(keyFile); err == nil {
+			t.Fatal("wrong words left a key")
+		}
+	}
+	if code, _, errOut := w.run(call{}, "restore", "abandon"); code != 2 || !strings.Contains(errOut, "shell's history") {
+		t.Errorf("words as arguments: exit %d, %q", code, errOut)
+	}
+
+	// The right words, typed over several lines at a terminal.
+	typed := strings.ToUpper(strings.Join(words[:10], " ")) + "\n  " + strings.Join(words[10:], "  ") + "\n"
+	var stdout, stderr bytes.Buffer
+	code := Run(Env{Args: []string{"restore"}, Stdin: strings.NewReader(typed), Stdout: &stdout, Stderr: &stderr, Home: w.home,
+		Getenv: func(string) string { return "" }, Now: time.Now, StartWatcher: func() { w.started++ }})
+	if code != 0 || !strings.Contains(stdout.String(), "opens again") || !strings.Contains(stderr.String(), "24 recovery words") || w.started != 1 {
+		t.Fatalf("restore: exit %d, %q, %q, watcher started %d times", code, stdout.String(), stderr.String(), w.started)
+	}
+	if out := w.ok(call{}, "#keep"); !strings.Contains(out, "remember me") {
+		t.Errorf("after restore: %q", out)
+	}
+	if out := w.ok(call{}, "recovery"); strings.Join(strings.Fields(out), " ") != strings.Join(words, " ") {
+		t.Errorf("the words changed: %q", out)
+	}
+
+	// A key made for another Windows login is as good as none.
+	os.WriteFile(keyFile, []byte("user2:0123456789abcdef0123456789abcdef"), 0o600)
+	if code, _, errOut := w.run(call{}); code != 1 || !strings.Contains(errOut, "another Windows login") {
+		t.Errorf("another user's key: exit %d, %q", code, errOut)
+	}
+	w.ok(pipe(strings.Join(words, "\n")), "restore")
+	if out := w.ok(call{}); !strings.Contains(out, "remember me") {
+		t.Errorf("after the second restore: %q", out)
+	}
+
+	// On a computer with no history yet, restore puts the key in place.
+	fresh := newWorld(t)
+	out = fresh.ok(pipe(strings.Join(words, " ")), "restore")
+	if !strings.Contains(out, "no history") {
+		t.Errorf("restore without a history: %q", out)
+	}
+	if out := fresh.ok(call{}, "recovery"); strings.Join(strings.Fields(out), " ") != strings.Join(words, " ") {
+		t.Errorf("the new history has other words: %q", out)
+	}
+}
+
+func TestHelpAndVersion(t *testing.T) {
+	w := newWorld(t)
+	out := w.ok(call{}, "--help")
+	for _, word := range []string{"nclip recovery", "nclip restore", `\#invoice`, "@!now-7d", "--reveal", "NCLIP_AS"} {
+		if !strings.Contains(out, word) {
+			t.Errorf("--help doesn't mention %s", word)
+		}
+	}
+	if out := w.ok(call{}, "--version"); !strings.HasPrefix(out, "nclip ") {
+		t.Errorf("--version: %q", out)
+	}
+	// Neither creates a history.
+	if _, err := os.Stat(w.home); err == nil {
+		t.Error("--help created the history folder")
+	}
+}
+
+// nclip never brings the recovery words up by itself.
+func TestNoNagging(t *testing.T) {
+	w := newWorld(t)
+	code, out, errOut := w.run(pipe("first copy ever"))
+	if code != 0 || strings.Contains(strings.ToLower(out+errOut), "recover") || strings.Count(out, "\n") != 1 {
+		t.Errorf("first run: %q %q", out, errOut)
+	}
+	code, out, errOut = w.run(call{})
+	if code != 0 || errOut != "" || strings.Contains(strings.ToLower(out), "recover") {
+		t.Errorf("list: %q %q", out, errOut)
+	}
+}
