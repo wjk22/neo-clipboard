@@ -10,7 +10,7 @@ A clipboard history for Windows in two programs. `nclipd.exe` has no window and 
 
 ## Ground rules
 
-- **Every copy is its own entry.** Nothing is merged or skipped as a duplicate. nclipd skips only what nclip itself put on the clipboard, which carries the clipboard format `nclip`.
+- **Every copy is its own entry.** Nothing is merged or skipped as a duplicate. nclipd skips only what nclip itself put on the clipboard, which carries the clipboard format `nclip`. The same content put on the clipboard again within a second is a program writing its copy twice, and is recorded once.
 - **Numbers are never reused.** A deleted entry leaves a gap.
 - **Secrets stay from AIs.** A caller with `NCLIP_AS` or `--as` gets no `#secret` entry: not in a list, a search, `get`, `tag` or `delete`, with no option. A new command or output has to keep that; `TestSecretsForPeopleAndAIs` is where it is checked.
 - **Content is written to one place, the encrypted history.** Not to nclipd.log, not to an error message, not to a temp file. Pictures are the one exception, by design: plain PNG files under `images\`.

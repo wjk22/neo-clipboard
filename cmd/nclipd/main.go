@@ -51,6 +51,7 @@ func main() {
 		}
 	}()
 
+	var seen echo
 	err = platform.Watch(func(c platform.Copy) {
 		// What nclip put on the clipboard itself is in the history already,
 		// or, like the recovery words, must never get there.
@@ -66,6 +67,9 @@ func main() {
 		default:
 			n.Kind, n.PNG, n.Width, n.Height = store.Picture, c.PNG, c.Width, c.Height
 		}
+		if seen.again(n) {
+			return
+		}
 		if _, err := s.Add(n); err != nil {
 			log.Print("a copy was not recorded: ", err)
 		}
@@ -73,4 +77,26 @@ func main() {
 	if err != nil {
 		log.Fatal("watching the clipboard: ", err)
 	}
+}
+
+// echo spots a copy that arrives twice. Some programs put the same thing on
+// the clipboard a second time a moment later (the Snipping Tool does, with
+// every snip); that is one copy, not two. Copying the same thing again by
+// hand, however soon, takes longer than this and stays its own entry.
+type echo struct {
+	sum [sha256.Size]byte
+	at  time.Time
+}
+
+const echoWithin = time.Second
+
+func (e *echo) again(n store.New) bool {
+	h := sha256.New()
+	h.Write([]byte(n.Kind + "\x00" + n.Content + "\x00"))
+	h.Write(n.PNG)
+	var sum [sha256.Size]byte
+	h.Sum(sum[:0])
+	again := sum == e.sum && n.At.Sub(e.at) < echoWithin
+	e.sum, e.at = sum, n.At
+	return again
 }

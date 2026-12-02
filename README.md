@@ -41,7 +41,7 @@ To update: `git pull`, then `install` again. To remove: `install -Uninstall`; yo
 
 Each line of the list shows the entry's number, its type, when it was copied and how it starts. A text of three lines or more shows its line count: `text:148`. `-l` adds a second line with who copied it, its tags and the window title; `-n 50` shows more than the usual twenty.
 
-Every copy is its own entry, with its own number; copying the same thing twice gives two entries. Numbers are five hex digits, count up and are never used again. When you copy something you tagged before, the new entry gets the same tags.
+Every copy is its own entry, with its own number; copying the same thing twice gives two entries. (Some programs put a copy on the clipboard twice within a moment, the Snipping Tool for one; that is recorded once.) Numbers are five hex digits, count up and are never used again. When you copy something you tagged before, the new entry gets the same tags.
 
 ### Searching
 
@@ -58,6 +58,8 @@ A query is words, tags, copiers, dates and numbers, in any order, and all of the
 Shells have their own use for `#`, `@` and `!`, so write a backslash in front: `nclip \#invoice \@wojtek \@!now-7d`. nclip takes the backslash off, and it works the same in cmd, PowerShell, bash and zsh (where the `!` wants one too: `\@\!now-7d`). The whole grammar is in [docs/grammar.md](docs/grammar.md); it is a subset of Neo's.
 
 Output into a pipe or a file is plain text without colour codes.
+
+Windows PowerShell 5 turns every character outside ASCII into `?` before it hands text to another program, nclip included: `Müller` arrives as `M?ller`. Put `$OutputEncoding = [Text.UTF8Encoding]::new($false)` into your PowerShell profile and it arrives whole. PowerShell 7 and cmd need nothing.
 
 nclip stores whatever is piped into it, so when a script or another program starts `nclip` alone or with nothing but tags, and leaves it an input that stays open, nclip waits for something to store. Close the input for a list: `nclip < NUL` in cmd, `nclip < /dev/null` in bash and zsh.
 
