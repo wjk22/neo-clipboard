@@ -3,7 +3,9 @@ package store
 import (
 	"bytes"
 	"crypto/rand"
+	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -488,5 +490,124 @@ func TestTwoPrograms(t *testing.T) {
 	}
 	if len(seen) != 200 {
 		t.Errorf("%d distinct numbers for 200 entries", len(seen))
+	}
+}
+
+// nclip and nclipd tag the same history. What one of them does to an entry
+// while the other is about to tag it counts.
+func TestTaggingFromTwoPrograms(t *testing.T) {
+	a, dir, key := open(t)
+	b, err := Open(dir, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	add := func(content string) Entry {
+		t.Helper()
+		e, err := a.Add(New{At: day, Kind: Text, Copier: "w", Content: content})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	// meanwhile lets one program change an entry in a transaction while the
+	// other one's Tag is already under way.
+	meanwhile := func(e Entry, change func(tx *sql.Tx) error) error {
+		t.Helper()
+		tx, err := a.db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		tagged := make(chan error, 1)
+		go func() {
+			_, err := b.Tag(e.ID, []string{"later"})
+			tagged <- err
+		}()
+		time.Sleep(150 * time.Millisecond)
+		if err := change(tx); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		return <-tagged
+	}
+	rows := func(e Entry) (n int) {
+		t.Helper()
+		if err := a.db.QueryRow(`SELECT (SELECT count(*) FROM tags WHERE entry = ?) + (SELECT count(*) FROM search WHERE rowid = ?)`, e.ID, e.ID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	// One marks the entry secret: its content stays out of the search, and
+	// it keeps both tags.
+	e := add("the quarterly figures")
+	err = meanwhile(e, func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO tags(tag, entry) VALUES(?,?)`, SecretTag, e.ID); err != nil {
+			return err
+		}
+		e.Tags = append(e.Tags, SecretTag)
+		return index(tx, e)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found := find(t, a, Filter{Query: query.Query{Words: []string{"quarterly"}}}); len(found) != 0 {
+		t.Error("a secret's content is in the search after the entry was tagged again")
+	}
+	if found := find(t, a, Filter{Query: query.Query{Tags: []string{SecretTag, "later"}, Words: []string{"secret", "later"}}}); len(found) != 1 {
+		t.Error("the entry lost a tag, or the search does not know it")
+	}
+
+	// One deletes the entry: there is nothing to tag, and nothing is left
+	// behind.
+	e = add("a note to throw away")
+	err = meanwhile(e, func(tx *sql.Tx) error {
+		for _, q := range []string{`DELETE FROM search WHERE rowid = ?`, `DELETE FROM tags WHERE entry = ?`, `DELETE FROM entries WHERE id = ?`} {
+			if _, err := tx.Exec(q, e.ID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if !errors.Is(err, ErrNotFound) {
+		t.Errorf("tagging an entry that was deleted meanwhile: %v", err)
+	}
+	if n := rows(e); n != 0 {
+		t.Errorf("%d rows left of a deleted entry", n)
+	}
+
+	// Both tag one entry at the same time: every tag arrives.
+	e = add("a line with many tags")
+	done := make(chan error, 2)
+	for n, s := range []*Store{a, b} {
+		go func() {
+			for i := 0; i < 30; i++ {
+				if _, err := s.Tag(e.ID, []string{fmt.Sprintf("%c%02d", 'a'+n, i)}); err != nil {
+					done <- err
+					return
+				}
+			}
+			done <- nil
+		}()
+	}
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := a.Get(e.ID)
+	if err != nil || len(got.Tags) != 61 { // and #type:text
+		t.Fatalf("%d tags of 61 arrived, %v", len(got.Tags), err)
+	}
+	for _, tag := range got.Tags {
+		if strings.HasPrefix(tag, "type:") {
+			continue // the other entries have it too
+		}
+		if found := find(t, b, Filter{Query: query.Query{Words: []string{tag}}}); len(found) != 1 {
+			t.Errorf("the search does not know the tag %s", tag)
+		}
 	}
 }

@@ -377,7 +377,12 @@ type Filter struct {
 }
 
 // Find returns the entries a filter asks for, newest first.
-func (s *Store) Find(f Filter) ([]Entry, error) {
+func (s *Store) Find(f Filter) ([]Entry, error) { return findIn(s.db, f) }
+
+// findIn is Find on the database or inside a transaction.
+func findIn(db interface {
+	Query(query string, args ...any) (*sql.Rows, error)
+}, f Filter) ([]Entry, error) {
 	where, args := []string{"1"}, []any{}
 	add := func(cond string, a ...any) {
 		where = append(where, cond)
@@ -424,7 +429,7 @@ func (s *Store) Find(f Filter) ([]Entry, error) {
 	if limit <= 0 {
 		limit = 20
 	}
-	rows, err := s.db.Query(`SELECT e.id, e.at, e.kind, e.copier, e.app, e.title, e.content, e.lines,
+	rows, err := db.Query(`SELECT e.id, e.at, e.kind, e.copier, e.app, e.title, e.content, e.lines,
 		coalesce(e.file, ''), e.width, e.height FROM entries e WHERE `+strings.Join(where, " AND ")+
 		` ORDER BY e.id DESC LIMIT ?`, append(args, limit)...)
 	if err != nil {
@@ -452,7 +457,7 @@ func (s *Store) Find(f Filter) ([]Entry, error) {
 	for i, e := range out {
 		ids[i] = strconv.FormatInt(e.ID, 10)
 	}
-	tags, err := s.db.Query(`SELECT entry, tag FROM tags WHERE entry IN (` + strings.Join(ids, ",") + `) ORDER BY tag`)
+	tags, err := db.Query(`SELECT entry, tag FROM tags WHERE entry IN (` + strings.Join(ids, ",") + `) ORDER BY tag`)
 	if err != nil {
 		return nil, err
 	}
@@ -509,15 +514,22 @@ func (s *Store) Tag(id int64, tags []string) (Entry, error) {
 			return Entry{}, err
 		}
 	}
-	e, err := s.Get(id)
-	if err != nil {
-		return Entry{}, err
-	}
+	// The entry is read inside the transaction that writes: nclip and nclipd
+	// tag the same history, and what one of them did in between, another
+	// tag or a delete, must be seen here.
 	tx, err := s.db.Begin()
 	if err != nil {
 		return Entry{}, err
 	}
 	defer tx.Rollback()
+	found, err := findIn(tx, Filter{Query: query.Query{Numbers: []int64{id}}, Limit: 1})
+	if err != nil {
+		return Entry{}, err
+	}
+	if len(found) == 0 {
+		return Entry{}, ErrNotFound
+	}
+	e := found[0]
 	for _, t := range clean {
 		if slices.Contains(e.Tags, t) {
 			continue
