@@ -70,7 +70,7 @@ Gio (gioui.org) draws the popup. On Windows it needs no C compiler; only `cmd/nc
 
 ## Version
 
-`VERSION` holds `MAJOR.MINOR` and is changed by hand. The third number is the count of commits since `VERSION` last changed, that commit being 1. `./build` and `install.ps1` work it out from git, so nothing else stores a version. `nclip --version` shows `0.1.7 (3bc09b7)`, or `0.1.7+dev (3bc09b7)` when built with uncommitted changes.
+`VERSION` holds `MAJOR.MINOR` and is changed by hand. The third number is the count of commits since `VERSION` last changed, that commit being 1. `./build` and `install.ps1` work it out from git, so nothing else stores a version. For a copy of the source without its `.git` folder, both take the number and the commit from the environment: `BUILD_N=7 BUILD_HASH=3bc09b7`. `nclip --version` shows `0.1.7 (3bc09b7)`, or `0.1.7+dev (3bc09b7)` when built with uncommitted changes.
 
 ## Git
 

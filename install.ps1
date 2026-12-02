@@ -97,6 +97,11 @@ function Get-Version {
     # changed, and the commit: 0.1.7 (3bc09b7). The same rule as ./build.
     $base = (Get-Content -LiteralPath (Join-Path $Clone 'VERSION') -Raw).Trim()
     $n = 0; $hash = 'no git'; $dirty = ''
+    if ($env:BUILD_HASH) {
+        # A copy of the source without its .git folder: the number and the
+        # commit are passed in, as for ./build.
+        return ('{0}.{1} ({2})' -f $base, [int]$env:BUILD_N, $env:BUILD_HASH)
+    }
     if ((Get-Command git.exe -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath (Join-Path $Clone '.git'))) {
         $bump = & git.exe -C $Clone log -1 --format=%H -- VERSION
         if ($bump) { $n = [int](& git.exe -C $Clone rev-list --count HEAD) - [int](& git.exe -C $Clone rev-list --count $bump) + 1 }
