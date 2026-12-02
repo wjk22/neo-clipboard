@@ -251,7 +251,9 @@ func SetClipboardText(text string, private bool) error {
 		return err
 	}
 	if private {
-		for _, f := range []uintptr{fmtExclude(), fmtCanInclude(), fmtCanUpload()} {
+		// What Windows' clipboard history and cloud clipboard look for, and
+		// what other clipboard managers do.
+		for _, f := range []uintptr{fmtExclude(), fmtCanInclude(), fmtCanUpload(), fmtViewerIgnore()} {
 			if err := set(f, []byte{0, 0, 0, 0}); err != nil {
 				return err
 			}
