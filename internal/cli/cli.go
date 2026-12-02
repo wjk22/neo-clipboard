@@ -253,7 +253,7 @@ func (r *run) storePiped(s *store.Store) (stored bool, code int) {
 		}
 		tags = append(tags, tag)
 	}
-	raw, err := io.ReadAll(r.Stdin)
+	raw, err := r.readPipe()
 	if err != nil {
 		return true, r.fail(err)
 	}
@@ -283,6 +283,45 @@ func (r *run) storePiped(s *store.Store) (stored bool, code int) {
 		return true, r.fail(fmt.Errorf("stored as %s, but it did not get onto the clipboard: %w", store.Number(e.ID), err))
 	}
 	return true, ok
+}
+
+// patience is how long nclip waits for a pipe in silence.
+var patience = 2 * time.Second
+
+// readPipe reads what comes through the pipe. A pipe that stays open and
+// silent can't be told from a slow command, so nclip keeps waiting, but says
+// what it is waiting for: programs that start nclip for someone, as AI tools
+// do, often leave it an input that never ends.
+func (r *run) readPipe() ([]byte, error) {
+	done, told := make(chan struct{}), make(chan struct{})
+	defer func() { close(done); <-told }()
+	first := make(chan struct{})
+	go func() {
+		defer close(told)
+		select {
+		case <-first:
+		case <-done:
+		case <-time.After(patience):
+			fmt.Fprintln(r.Stderr, "nclip: waiting for input to store. To list or search instead, give it none: add < NUL in cmd, < /dev/null in bash and zsh, or start with $null | in PowerShell.")
+		}
+	}()
+	var raw []byte
+	heard := false
+	buf := make([]byte, 64<<10)
+	for {
+		n, err := r.Stdin.Read(buf)
+		if !heard && (n > 0 || err != nil) {
+			close(first)
+			heard = true
+		}
+		raw = append(raw, buf[:n]...)
+		if err == io.EOF {
+			return raw, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
 }
 
 func (r *run) search(s *store.Store) int {

@@ -59,6 +59,8 @@ Shells have their own use for `#`, `@` and `!`, so write a backslash in front: `
 
 Output into a pipe or a file is plain text without colour codes.
 
+nclip stores whatever is piped into it, so when a script or another program starts `nclip` alone or with nothing but tags, and leaves it an input that stays open, nclip waits for something to store. Close the input for a list: `nclip < NUL` in cmd, `nclip < /dev/null` in bash and zsh.
+
 ### Who copied
 
 Out of the box everything you copy belongs to your Windows user name. If you want to keep work and private apart, list your personas in `%LOCALAPPDATA%\nclip\config.json` and name the active one:

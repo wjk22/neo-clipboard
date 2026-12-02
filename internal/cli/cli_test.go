@@ -527,3 +527,36 @@ func TestNoNagging(t *testing.T) {
 		t.Errorf("list: %q %q", out, errOut)
 	}
 }
+
+// slow is a pipe whose command takes its time before it says anything.
+type slow struct {
+	wait time.Duration
+	rest *strings.Reader
+}
+
+func (s *slow) Read(p []byte) (int, error) {
+	time.Sleep(s.wait)
+	s.wait = 0
+	return s.rest.Read(p)
+}
+
+// A silent pipe is waited for, and nclip says so; what comes late is stored.
+func TestSilentPipe(t *testing.T) {
+	w := newWorld(t)
+	patience = 20 * time.Millisecond
+	defer func() { patience = 2 * time.Second }()
+	var stdout, stderr bytes.Buffer
+	env := Env{Args: []string{"#late"}, Stdin: &slow{200 * time.Millisecond, strings.NewReader("came late\n")}, StdinPiped: true,
+		Stdout: &stdout, Stderr: &stderr, Home: w.home, Getenv: func(string) string { return "" }, Now: func() time.Time { return w.now },
+		SetClipboard: func(text string, _ bool) error { w.clip = text; return nil }, Decode: func(b []byte) string { return string(b) },
+		ForegroundTitle: func() string { return "" }}
+	if code := Run(env); code != 0 || !strings.Contains(stderr.String(), "waiting for input to store") || !strings.Contains(stdout.String(), "came late") || w.clip != "came late" {
+		t.Errorf("exit %d, %q, %q, clipboard %q", code, stdout.String(), stderr.String(), w.clip)
+	}
+	// A pipe that answers in time gets no such line.
+	stderr.Reset()
+	env.Stdin = strings.NewReader("in time")
+	if code := Run(env); code != 0 || stderr.Len() != 0 {
+		t.Errorf("exit %d, %q", code, stderr.String())
+	}
+}

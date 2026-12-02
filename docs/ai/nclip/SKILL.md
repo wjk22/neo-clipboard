@@ -32,6 +32,8 @@ From WSL the command is `nclip.exe`, and Windows programs do not see WSL's envir
 
 `nclip` alone lists the newest entries, one line each: number, type, date and time, the start of the content. `-n 50` shows more, `-l` adds copier, tags and window title.
 
+**Close the input when you list.** nclip stores whatever is piped into it, and the tool that runs your commands may hand it an input that stays open and silent. `nclip` alone, or with nothing but tags, then waits for something to store and never answers. End those two calls with `< /dev/null` (`< NUL` in cmd): `nclip < /dev/null`, `nclip '#invoice' < /dev/null`. A call with a word, a date, a copier, a number or a command such as `get` never waits.
+
 ## Searching
 
 Terms are separated by spaces and all must hold:
