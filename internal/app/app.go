@@ -36,7 +36,8 @@ const (
 
 // Home is the folder that holds the history: %LOCALAPPDATA%\nclip on
 // Windows, ~/.local/share/nclip on Linux (or where XDG_DATA_HOME points),
-// or the folder NCLIP_HOME names.
+// ~/Library/Application Support/nclip on a Mac, or the folder NCLIP_HOME
+// names.
 func Home() (string, error) {
 	if dir := os.Getenv("NCLIP_HOME"); dir != "" {
 		return filepath.Abs(dir)
@@ -51,6 +52,15 @@ func Home() (string, error) {
 			return "", err
 		}
 		return filepath.Join(home, ".local", "share", "nclip"), nil
+	}
+	if runtime.GOOS == "darwin" {
+		// Where a Mac's programs keep what is the user's; ~/Library/Caches
+		// is for what may be thrown away.
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(home, "Library", "Application Support", "nclip"), nil
 	}
 	base, err := os.UserCacheDir() // %LOCALAPPDATA% on Windows
 	if err != nil {
@@ -313,6 +323,10 @@ func Key(dir string) ([]byte, error) {
 		return nil, err
 	}
 	key, err := Unprotect(wrapped)
+	var closed *platform.LockedStore
+	if errors.As(err, &closed) {
+		return nil, &LockedError{dir, closed.Why}
+	}
 	if err != nil || len(key) != 32 {
 		return nil, &LockedError{dir, "its key was made for another login or another computer and can't be read here"}
 	}

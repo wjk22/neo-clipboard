@@ -1,7 +1,8 @@
 // Package platform is what nclip asks of the operating system: the clipboard,
-// the key store of the logged-in user, and the console. Windows is the only
-// system it is written for so far; elsewhere the clipboard and the key store
-// answer ErrUnsupported, so the rest of the code builds and its tests run.
+// the key store of the logged-in user, and the console. It is written for
+// Windows, for Linux with KDE Plasma, and for macOS; elsewhere, and on a Mac
+// in a build without cgo, the clipboard and the key store answer
+// ErrUnsupported, so the rest of the code builds and its tests run.
 package platform
 
 import (
@@ -16,7 +17,13 @@ import (
 )
 
 // ErrUnsupported: this system has no clipboard watcher or key store yet.
-var ErrUnsupported = errors.New("nclip runs on Windows only so far")
+var ErrUnsupported = errors.New("nclip does not run on this system, or was built without what it takes there")
+
+// LockedStore: the user's key store is there, but closed to this run of
+// nclip. Why says so in words that go behind "The history is locked:".
+type LockedStore struct{ Why string }
+
+func (e *LockedStore) Error() string { return e.Why }
 
 // Copy is what was on the clipboard at one copy.
 type Copy struct {
@@ -185,6 +192,70 @@ func (t typing) paste(target uintptr, sequence uint32, mark Mark) error {
 // errChanged: the clipboard no longer holds what the popup put there.
 var errChanged = errors.New("the clipboard was changed meanwhile, so nothing was typed")
 
+var (
+	errNoTarget = errors.New("nclip can't tell which window to paste into, so nothing was typed; the entry is on the clipboard")
+	errFront    = errors.New("another window came to the front, so nothing was typed; the entry is on the clipboard")
+	errHeld     = errors.New("a key was held down, so nothing was typed; the entry is on the clipboard")
+)
+
+// macTyping is what pasting asks of macOS. A Mac answers in nclipd; the
+// tests have a desktop of their own.
+type macTyping struct {
+	trusted  func() bool      // macOS lets nclip type: it is switched on under Accessibility
+	held     func() bool      // Shift, Control, Option or Command is down
+	front    func() int       // the program in front, by its process number
+	sequence func() uint32    // the clipboard's change count
+	mine     func(Mark) error // nil if what is on the clipboard is nclip's write with this mark
+	send     func()           // types Cmd+V, to the program in front
+	wait     func(time.Duration)
+	refused  error // what is said where macOS does not let nclip type
+}
+
+// paste types Cmd+V if the target program is in front again and the
+// clipboard is still the write with the mark, at the change count it had
+// with it. The keys go to whatever program is in front, so nclip never
+// types blind: called from no program, it types nothing, and does not look
+// whether it may. It waits for the target to come back to the front, which
+// it does when the popup has gone, and for the keys of the popup's own
+// shortcut to be let go; all of it is looked at once more behind the
+// reading of the mark, and nothing comes between that and the keys.
+func (t macTyping) paste(target int, sequence uint32, mark Mark) error {
+	if target == 0 {
+		return errNoTarget
+	}
+	if !t.trusted() {
+		return t.refused
+	}
+	for tries := 0; t.front() != target; tries++ {
+		if tries == 150 {
+			return errFront
+		}
+		t.wait(10 * time.Millisecond)
+	}
+	for tries := 0; t.held(); tries++ {
+		if tries == 70 {
+			return errHeld
+		}
+		t.wait(10 * time.Millisecond)
+	}
+	t.wait(40 * time.Millisecond) // the program takes the keyboard
+	if err := t.mine(mark); err != nil {
+		return err
+	}
+	switch {
+	case t.sequence() != sequence:
+		return errChanged
+	case t.held():
+		return errHeld
+	case !t.trusted():
+		return t.refused
+	case t.front() != target:
+		return errFront
+	}
+	t.send()
+	return nil
+}
+
 // inward is where a window of a size goes that is to have its upper left
 // corner at a point: there, or as far inward as it takes for all of it to be
 // in the screen's work area.
@@ -212,7 +283,8 @@ type Hotkey struct {
 }
 
 // ParseHotkey reads a hotkey as config.json writes it: "Ctrl+`",
-// "Ctrl+Alt+V", "Win+Shift+C", "Ctrl+F12".
+// "Ctrl+Alt+V", "Win+Shift+C", "Ctrl+F12". On a Mac, Win is the Command key
+// and Alt the Option key, and both may be written by those names.
 func ParseHotkey(s string) (Hotkey, error) {
 	var h Hotkey
 	bad := errors.New("\"" + s + "\" is not a hotkey nclip can use; write it like Ctrl+` or Ctrl+Alt+V or Win+Shift+C or Ctrl+F12")
@@ -222,11 +294,11 @@ func ParseHotkey(s string) (Hotkey, error) {
 		switch {
 		case !last && (p == "CTRL" || p == "CONTROL"):
 			h.Ctrl = true
-		case !last && p == "ALT":
+		case !last && (p == "ALT" || p == "OPTION" || p == "OPT"):
 			h.Alt = true
 		case !last && p == "SHIFT":
 			h.Shift = true
-		case !last && (p == "WIN" || p == "WINDOWS"):
+		case !last && (p == "WIN" || p == "WINDOWS" || p == "CMD" || p == "COMMAND"):
 			h.Win = true
 		case !last:
 			return Hotkey{}, bad

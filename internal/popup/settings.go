@@ -34,6 +34,15 @@ type Setup struct {
 
 // StartName is what the row is called that has nclipd start when the user
 // signs in.
+// PasteKeys are the keys that paste, and pasteLeave says whose leave typing
+// them takes, for the row of the settings that says what Enter does.
+var PasteKeys, pasteLeave = func() (string, string) {
+	if runtime.GOOS == "darwin" {
+		return "Cmd+V", "the leave of macOS, under Accessibility in its settings, which it asks you for once"
+	}
+	return "Ctrl+V", "the desktop's leave, which it asks you for once"
+}()
+
 var StartName = map[bool]string{true: "Start with Windows", false: "Start at login"}[runtime.GOOS == "windows"]
 
 // Setting is what a row of the settings page is about.
@@ -161,11 +170,11 @@ func (m *Model) rows() {
 		Row{Is: SetAutostart, Name: StartName, Value: on, Hint: "Enter switch on or off"},
 	)
 	if m.Setup.SetTyping != nil {
-		paste := "types Ctrl+V into the window"
+		paste := "types " + PasteKeys + " into the window"
 		if c.Paste == "copy" {
-			paste = "copies only: you press Ctrl+V"
+			paste = "copies only: you press " + PasteKeys
 		}
-		p.Rows = append(p.Rows, Row{Is: SetPaste, Name: "Enter", Value: paste, Hint: "Enter switch: typing takes the desktop's leave, which it asks you for once"})
+		p.Rows = append(p.Rows, Row{Is: SetPaste, Name: "Enter", Value: paste, Hint: "Enter switch: typing takes " + pasteLeave})
 	}
 	p.Rows = append(p.Rows,
 		Row{Is: SetIgnore, Name: "Apps to ignore", Value: ignore, Hint: "Enter change: copies from these programs are not recorded"},

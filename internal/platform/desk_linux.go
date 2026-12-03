@@ -419,11 +419,6 @@ type plasmaTyping struct {
 	wait     func(time.Duration)
 }
 
-var (
-	errNoTarget = errors.New("nclip can't tell which window to paste into, so nothing was typed; the entry is on the clipboard")
-	errFront    = errors.New("another window came to the front, so nothing was typed; the entry is on the clipboard")
-)
-
 // paste types Ctrl+V if the target window is in front and the clipboard is
 // still the write with the mark. That the desktop lets nclip type says
 // nothing about where the keys go: without a target, or without KWin

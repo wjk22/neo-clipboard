@@ -397,3 +397,110 @@ func TestScaling(t *testing.T) {
 		}
 	}
 }
+
+// macDesk is a Mac for the paste rule to ask.
+type macDesk struct {
+	trusted  bool
+	front    int
+	sequence uint32
+	mark     Mark
+	held     int    // how many more times a key is seen held down
+	back     int    // how many more looks the target takes to come back to the front, from somewhere else
+	reading  func() // called while the mark is read
+	asked    int    // how often it was asked whether nclip may type
+	looked   int    // how often it was asked which program is in front
+	typed    []int  // the programs that got Cmd+V
+	waited   time.Duration
+}
+
+func (d *macDesk) typing(target int) macTyping {
+	return macTyping{
+		trusted: func() bool { d.asked++; return d.trusted },
+		held: func() bool {
+			if d.held > 0 {
+				d.held--
+				return true
+			}
+			return false
+		},
+		front: func() int {
+			d.looked++
+			if d.back > 0 {
+				d.back--
+				return target + 1
+			}
+			return d.front
+		},
+		sequence: func() uint32 { return d.sequence },
+		mine: func(mark Mark) error {
+			if d.reading != nil {
+				d.reading()
+			}
+			if mark != d.mark {
+				return errChanged
+			}
+			return nil
+		},
+		send:    func() { d.typed = append(d.typed, d.front) },
+		wait:    func(t time.Duration) { d.waited += t },
+		refused: errors.New("refused"),
+	}
+}
+
+func TestPasteOnAMac(t *testing.T) {
+	const target, other = 100, 200
+	ours, theirs := Mark{1}, Mark{2}
+	desk := func() *macDesk { return &macDesk{trusted: true, front: target, sequence: 7, mark: ours} }
+
+	// All as it should be: the target gets the keys, once.
+	d := desk()
+	if err := d.typing(target).paste(target, 7, ours); err != nil || len(d.typed) != 1 || d.typed[0] != target {
+		t.Errorf("the plain case: %v, typed into %v", err, d.typed)
+	}
+	// The target takes a moment to come back to the front when the popup
+	// has gone, and the keys of the popup's shortcut are still down.
+	d = desk()
+	d.back, d.held = 20, 5
+	if err := d.typing(target).paste(target, 7, ours); err != nil || len(d.typed) != 1 {
+		t.Errorf("the target comes back, the keys are let go: %v, typed into %v", err, d.typed)
+	}
+	// Called from no program: nothing is typed, and macOS is not even asked
+	// whether nclip may type.
+	d = desk()
+	if err := d.typing(target).paste(0, 7, ours); !errors.Is(err, errNoTarget) || len(d.typed) != 0 || d.asked != 0 || d.looked != 0 {
+		t.Errorf("no target: %v, typed into %v, asked %d times", err, d.typed, d.asked)
+	}
+	// macOS does not let nclip type: that is said before anything is waited for.
+	d = desk()
+	d.trusted = false
+	if err := d.typing(target).paste(target, 7, ours); err == nil || err.Error() != "refused" || len(d.typed) != 0 || d.waited != 0 {
+		t.Errorf("not let to type: %v, typed into %v, waited %v", err, d.typed, d.waited)
+	}
+	for name, change := range map[string]func(d *macDesk){
+		"another program stays in front": func(d *macDesk) { d.front = other },
+		"keys held on":                   func(d *macDesk) { d.held = 1000 },
+		"the clipboard changed":          func(d *macDesk) { d.sequence = 8 },
+		"another program's copy":         func(d *macDesk) { d.mark = Mark{} },
+		"another nclip's write":          func(d *macDesk) { d.mark = theirs },
+	} {
+		d := desk()
+		change(d)
+		if err := d.typing(target).paste(target, 7, ours); err == nil || len(d.typed) != 0 {
+			t.Errorf("%s: %v, typed into %v", name, err, d.typed)
+		}
+	}
+	// What changes while the mark is read is seen: the mark was this
+	// write's, and still nothing is typed.
+	for name, change := range map[string]func(d *macDesk){
+		"another program came to the front": func(d *macDesk) { d.front = other },
+		"a key was pressed":                 func(d *macDesk) { d.held = 1 },
+		"something else was copied":         func(d *macDesk) { d.sequence++ },
+		"the leave to type was taken back":  func(d *macDesk) { d.trusted = false },
+	} {
+		d := desk()
+		d.reading = func() { change(d) }
+		if err := d.typing(target).paste(target, 7, ours); err == nil || len(d.typed) != 0 {
+			t.Errorf("while the mark was read, %s: %v, typed into %v", name, err, d.typed)
+		}
+	}
+}

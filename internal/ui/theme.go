@@ -92,6 +92,9 @@ type Theme struct {
 // The typefaces: the system's own first, which on Linux are those KDE comes
 // with, and Go's as what is always there.
 var face, mono = func() (font.Typeface, font.Typeface) {
+	if runtime.GOOS == "darwin" {
+		return ".AppleSystemUIFont, SF Pro Text, Helvetica Neue, Go", "SF Mono, Menlo, Go Mono"
+	}
 	if runtime.GOOS == "linux" {
 		return "Noto Sans, DejaVu Sans, Go", "Hack, Noto Sans Mono, DejaVu Sans Mono, Go Mono"
 	}

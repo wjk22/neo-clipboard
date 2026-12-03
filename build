@@ -11,6 +11,10 @@
 # since VERSION last changed (that commit is 1), then the short commit hash:
 # 0.1.7 (3bc09b7). A build with uncommitted changes reads 0.1.7+dev (3bc09b7).
 #
+# "./build mac" builds them for the Mac it runs on. Both take the C compiler
+# that comes with Apple's command line tools: the clipboard, the keys and
+# the reading of pictures are asked of macOS in its own language.
+#
 # Without a .git folder, pass the number and hash in:
 #   BUILD_N=7 BUILD_HASH=3bc09b7 ./build
 set -eu
@@ -42,6 +46,12 @@ if [ "${1:-}" = linux ]; then
     CGO_ENABLED=0 go build -trimpath -ldflags "$flags" -o builds/nclip ./cmd/nclip
     # Wayland only: no X11, and OpenGL as every driver has it.
     CGO_ENABLED=1 go build -trimpath -tags nox11,novulkan -ldflags "$flags" -o builds/nclipd ./cmd/nclipd
+    echo "built builds/nclip and builds/nclipd: $version"
+    exit 0
+fi
+if [ "${1:-}" = mac ]; then
+    CGO_ENABLED=1 go build -trimpath -ldflags "$flags" -o builds/nclip ./cmd/nclip
+    CGO_ENABLED=1 go build -trimpath -ldflags "$flags" -o builds/nclipd ./cmd/nclipd
     echo "built builds/nclip and builds/nclipd: $version"
     exit 0
 fi
