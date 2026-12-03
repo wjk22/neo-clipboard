@@ -35,10 +35,11 @@ type UI struct {
 	Invalidate func()            // draw again: a picture has been read
 	Paused     func() bool       // recording is paused
 
-	// PreviewMax is the largest the window may be for the preview, in
-	// pixels; the program around the popup says so. PreviewWant is how large
-	// the preview wants the window for what it shows, no larger than that;
-	// nothing while there is no preview, or no PreviewMax.
+	// The preview has a window of its own, which LayoutPreview draws.
+	// PreviewMax is the largest that window may be, in pixels; the program
+	// around the popup says so. PreviewWant is how large the preview wants
+	// it for what it shows, no larger than that; nothing while there is no
+	// preview, or no PreviewMax.
 	PreviewMax, PreviewWant image.Point
 
 	search, tag       widget.Editor
@@ -49,10 +50,10 @@ type UI struct {
 	expect   expected // a command whose letter has not arrived as typed text yet
 	shownID  int64    // the selection at the last frame, to keep it in view when it moves
 	shownAt  int
-	rows     int // how many rows of the list fit
-	bodyRows int // how many lines of the preview fit
-	window   image.Point
-	viewed   struct { // what the preview or the details showed at the last frame
+	rows     int         // how many rows of the list fit
+	bodyRows int         // how many lines of the preview fit
+	window   image.Point // the size of the preview's window
+	viewed   struct {    // what the preview or the details showed at the last frame
 		mode popup.Mode
 		id   int64
 	}
@@ -332,19 +333,19 @@ func (u *UI) Layout(gtx C) D {
 		u.viewed.mode, u.viewed.id = u.M.Behind(), e.ID
 		u.body.Position, u.facts.Position = layout.Position{}, layout.Position{}
 	}
-	u.window, u.PreviewWant = gtx.Constraints.Max, image.Point{}
+	if u.M.Behind() != popup.Preview {
+		u.PreviewWant = image.Point{}
+	}
 	fill(gtx, u.Theme.Pal.Back, image.Rectangle{Max: gtx.Constraints.Max})
 	d := layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(u.top),
 		layout.Rigid(u.Theme.rule),
 		layout.Flexed(1, func(gtx C) D {
 			gtx.Constraints.Min = gtx.Constraints.Max
-			switch u.M.Behind() {
-			case popup.Preview:
-				return u.preview(gtx)
-			case popup.Details:
+			if u.M.Behind() == popup.Details {
 				return u.details(gtx)
 			}
+			// The preview is in its own window; the list stays here.
 			return u.entries(gtx)
 		}),
 		layout.Rigid(u.Theme.rule),
@@ -367,17 +368,11 @@ func (u *UI) Layout(gtx C) D {
 	return d
 }
 
-// top is the first row: the search field, or the tag line, or what entry the
-// preview and the details show; and in its corner the persona.
+// top is the first row: the search field, or the tag line, or what entry
+// the details show; and in its corner the persona. While the preview is up,
+// the search is shown as it was typed, and takes no typing.
 func (u *UI) top(gtx C) D {
 	t, m := u.Theme, u.M
-	if m.Mode == popup.Preview {
-		// The preview's window is moved by this row, with the mouse.
-		defer func() {
-			defer clip.Rect(image.Rectangle{Max: image.Pt(gtx.Constraints.Max.X, gtx.Dp(rowTop))}).Push(gtx.Ops).Pop()
-			system.ActionInputOp(system.ActionMove).Add(gtx.Ops)
-		}()
-	}
 	return band(gtx, gtx.Dp(rowTop), func(gtx C) D {
 		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 			layout.Flexed(1, func(gtx C) D {
@@ -386,28 +381,57 @@ func (u *UI) top(gtx C) D {
 					return u.tagLine(gtx)
 				case m.Mode == popup.List:
 					return u.field(gtx, &u.search, "search: words  #tag  @copier  @!today  0x3f", "")
+				case m.Mode == popup.Preview:
+					return t.label(gtx, u.search.Text(), sizeSearch, t.Pal.Muted, face, 1)
 				}
-				e, ok := m.Current()
-				if !ok {
-					return D{}
-				}
-				return layout.Flex{Alignment: layout.Baseline}.Layout(gtx,
-					layout.Rigid(func(gtx C) D {
-						return t.label(gtx, store.Number(e.ID)+"  ", sizeSearch, t.Pal.Muted, mono, 1)
-					}),
-					layout.Rigid(func(gtx C) D {
-						return t.label(gtx, e.KindLabel()+"   "+popup.When(e)+"   ", sizeSearch, t.Pal.Text, face, 1)
-					}),
-					layout.Flexed(1, func(gtx C) D {
-						tags := popup.TagLine(e)
-						return t.marked(gtx, tags, sizeText, t.Pal.Muted, face, 1, m.TagMarks(tags))
-					}),
-				)
+				return u.heading(gtx)
 			}),
 			layout.Rigid(layout.Spacer{Width: edge}.Layout),
 			layout.Rigid(u.corner),
 		)
 	})
+}
+
+// heading says what entry is shown: its number, type, time and tags.
+func (u *UI) heading(gtx C) D {
+	t, m := u.Theme, u.M
+	e, ok := m.Current()
+	if !ok {
+		return D{}
+	}
+	return layout.Flex{Alignment: layout.Baseline}.Layout(gtx,
+		layout.Rigid(func(gtx C) D {
+			return t.label(gtx, store.Number(e.ID)+"  ", sizeSearch, t.Pal.Muted, mono, 1)
+		}),
+		layout.Rigid(func(gtx C) D {
+			return t.label(gtx, e.KindLabel()+"   "+popup.When(e)+"   ", sizeSearch, t.Pal.Text, face, 1)
+		}),
+		layout.Flexed(1, func(gtx C) D {
+			tags := popup.TagLine(e)
+			return t.marked(gtx, tags, sizeText, t.Pal.Muted, face, 1, m.TagMarks(tags))
+		}),
+	)
+}
+
+// LayoutPreview draws the preview's window: a row that says what entry it
+// is, by which the window is moved with the mouse, and the entry whole. The
+// keys are the popup's: its window has the keyboard.
+func (u *UI) LayoutPreview(gtx C) D {
+	u.window, u.PreviewWant = gtx.Constraints.Max, image.Point{}
+	fill(gtx, u.Theme.Pal.Back, image.Rectangle{Max: gtx.Constraints.Max})
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		layout.Rigid(func(gtx C) D {
+			d := band(gtx, gtx.Dp(rowTop), u.heading)
+			defer clip.Rect(image.Rectangle{Max: d.Size}).Push(gtx.Ops).Pop()
+			system.ActionInputOp(system.ActionMove).Add(gtx.Ops)
+			return d
+		}),
+		layout.Rigid(u.Theme.rule),
+		layout.Flexed(1, func(gtx C) D {
+			gtx.Constraints.Min = gtx.Constraints.Max
+			return u.preview(gtx)
+		}),
+	)
 }
 
 // band is a row of a given height across the popup, its content between the
@@ -653,9 +677,9 @@ func (u *UI) foot(gtx C) D {
 		}
 		words += "Tab complete   Enter tag   Esc cancel"
 	case m.Mode == popup.List:
-		words = "Enter paste   Shift+Enter paste a picture's text   Tab view   Shift+Tab persona   Shift+P preview   Shift+D details   Shift+T tag   Shift+R reveal   Esc close"
+		words = "Enter paste   Shift+Enter paste text   Tab view   Shift+Tab persona   Shift+P preview   Shift+D details   Shift+T tag   Shift+R reveal   Esc close"
 	default:
-		words = "↑ ↓ previous, next   PgUp PgDn scroll   Enter paste   Shift+Enter paste a picture's text   Shift+P preview   Shift+D details   Shift+T tag   Shift+R reveal   Esc back"
+		words = "↑ ↓ previous, next   PgUp PgDn scroll   Enter paste   Shift+Enter paste text   Shift+P preview   Shift+D details   Shift+T tag   Shift+R reveal   Esc back"
 	}
 	where := ""
 	if len(m.Entries) > 0 {

@@ -94,24 +94,7 @@ func main() {
 			frame()
 		}
 	}
-	shot := func(name string) {
-		time.Sleep(150 * time.Millisecond) // a picture may still be read
-		frame()
-		// As nclipd does it: the preview gets the window it asks for, and
-		// everything else the list's.
-		fits := listSize
-		if u.PreviewWant != (image.Point{}) {
-			fits = u.PreviewWant
-		}
-		if fits != size {
-			size = fits
-			w.Release()
-			if w, err = headless.NewWindow(size.X, size.Y); err != nil {
-				log.Fatal(err)
-			}
-			frame()
-			frame()
-		}
+	save := func(name string, w *headless.Window, size image.Point) {
 		if err := w.Frame(&ops); err != nil {
 			log.Fatal(err)
 		}
@@ -126,6 +109,39 @@ func main() {
 			log.Fatal(err)
 		}
 		fmt.Println(file)
+	}
+	var beside input.Router
+	shot := func(name string) {
+		time.Sleep(150 * time.Millisecond) // a picture may still be read
+		frame()
+		if m.Behind() != popup.Preview {
+			save(name, w, size)
+			return
+		}
+		// As nclipd does it: the preview has a window of its own, as large
+		// as it asks for.
+		preview := func(fits image.Point) {
+			ops.Reset()
+			u.LayoutPreview(layout.Context{Ops: &ops, Metric: unit.Metric{PxPerDp: scale, PxPerSp: scale},
+				Constraints: layout.Exact(fits), Source: beside.Source(), Now: now})
+			beside.Frame(&ops)
+		}
+		preview(size)
+		fits := u.PreviewWant
+		preview(fits)
+		time.Sleep(150 * time.Millisecond)
+		preview(fits)
+		// One off-screen window at a time is all some drivers give.
+		w.Release()
+		if w, err = headless.NewWindow(fits.X, fits.Y); err != nil {
+			log.Fatal(err)
+		}
+		save(name, w, fits)
+		w.Release()
+		if w, err = headless.NewWindow(size.X, size.Y); err != nil {
+			log.Fatal(err)
+		}
+		frame()
 	}
 
 	for _, dark := range []bool{true, false} {

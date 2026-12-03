@@ -556,9 +556,22 @@ func WindowRect(hwnd uintptr) (r image.Rectangle) {
 // MoveWindow puts the popup's window somewhere, in real pixels, above the
 // other windows and without giving it the keyboard. It waits for the window
 // to have moved: don't call it from the goroutine that draws the window.
-func MoveWindow(hwnd uintptr, r image.Rectangle) {
+func MoveWindow(hwnd uintptr, r image.Rectangle) { put(hwnd, r, 0) }
+
+// put gives a window its place, above the other windows and without giving
+// it the keyboard. A window that comes onto a screen with another scaling
+// is given another size right then: Windows proposes one, for a window that
+// counts in the units of its screen, and Gio takes it. Then the place is
+// given a second time, and stays.
+func put(hwnd uintptr, r image.Rectangle, flags uintptr) {
 	pixels(func() {
-		pSetWindowPos.Call(hwnd, ^uintptr(0) /* HWND_TOPMOST */, uintptr(r.Min.X), uintptr(r.Min.Y), uintptr(r.Dx()), uintptr(r.Dy()), 0x0010 /* SWP_NOACTIVATE */)
+		for range 2 {
+			pSetWindowPos.Call(hwnd, ^uintptr(0) /* HWND_TOPMOST */, uintptr(r.Min.X), uintptr(r.Min.Y), uintptr(r.Dx()), uintptr(r.Dy()), 0x0010 /* SWP_NOACTIVATE */ |flags)
+			var at rect
+			if ok, _, _ := pGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&at))); ok == 0 || at.image() == r {
+				return
+			}
+		}
 	})
 }
 
@@ -605,6 +618,65 @@ func InFront(hwnd uintptr) bool {
 
 // HidePopup hides the popup.
 func HidePopup(hwnd uintptr) { pShowWindow.Call(hwnd, 0 /* SW_HIDE */) }
+
+// OursInFront reports whether the window in front, which has the keyboard,
+// is one of this program's: the popup's or the preview's.
+//
+// While the keyboard goes from one window to another, Windows has none in
+// front for a moment; that moment is waited out.
+func OursInFront() bool {
+	var front uintptr
+	for range 40 {
+		if front, _, _ = pGetForegroundWindow.Call(); front != 0 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	var process uint32
+	pGetWindowThreadProcessId.Call(front, uintptr(unsafe.Pointer(&process)))
+	return front != 0 && process == windows.GetCurrentProcessId()
+}
+
+// ShowBeside puts the preview's window somewhere, in real pixels, above the
+// other windows, with Windows' dark or light look, and shows it. It does
+// not give it the keyboard, which stays the popup's. It waits for the window
+// to have moved: don't call it from the goroutine that draws the window.
+func ShowBeside(hwnd uintptr, r image.Rectangle, dark bool) {
+	flag := uint32(0)
+	if dark {
+		flag = 1
+	}
+	pDwmSetWindowAttribute.Call(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, uintptr(unsafe.Pointer(&flag)), 4)
+	put(hwnd, r, 0x0040 /* SWP_SHOWWINDOW */)
+}
+
+// Above puts a window above the others again, without giving it the
+// keyboard: the preview's, after the popup it may lie over was given the
+// keyboard and came above it with that.
+func Above(hwnd uintptr) {
+	pSetWindowPos.Call(hwnd, ^uintptr(0) /* HWND_TOPMOST */, 0, 0, 0, 0, 0x0001|0x0002|0x0010 /* SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE */)
+}
+
+// ScreenAt is the monitor a place on the desktop is on, or most of it.
+func ScreenAt(r image.Rectangle) (s Screen) {
+	pixels(func() {
+		at := rect{int32(r.Min.X), int32(r.Min.Y), int32(r.Max.X), int32(r.Max.Y)}
+		monitor, _, _ := pMonitorFromRect.Call(uintptr(unsafe.Pointer(&at)), 2 /* MONITOR_DEFAULTTONEAREST */)
+		s, _ = screen(monitor)
+	})
+	return s
+}
+
+// MouseHeld reports whether a button of the mouse is down: something is
+// being clicked, or a window moved or resized.
+func MouseHeld() bool {
+	for _, button := range []uintptr{0x01 /* VK_LBUTTON */, 0x02 /* VK_RBUTTON */} {
+		if state, _, _ := pGetAsyncKeyState.Call(button); state&0x8000 != 0 {
+			return true
+		}
+	}
+	return false
+}
 
 // Activate brings a window to the front and gives it the keyboard, and
 // reports whether it got there.

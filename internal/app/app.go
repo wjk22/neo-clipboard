@@ -116,20 +116,19 @@ type State struct {
 	View string `json:"view"`
 	// Persona is whose copies the popup lists; empty for everyone's.
 	Persona string `json:"persona"`
-	// Preview is where the preview's window was left, for each screen the
-	// popup can come up on, by Windows' name for that screen.
-	Preview map[string]Place `json:"preview,omitempty"`
+	// Preview is what is remembered of the preview's window.
+	Preview Place `json:"preview"`
 }
 
-// Place is where a window was left: the screen it was on, by Windows' name
-// for it, and its place and size there in pixels, counted from the corner
-// of what that screen leaves to programs.
+// Place is where the preview's window was left by hand: its corner, counted
+// from the popup's, if it was moved; and its size, if it was made another
+// size. Both in the units of a screen without scaling, 96 to the inch.
 type Place struct {
-	Screen string `json:"screen"`
-	X      int    `json:"x"`
-	Y      int    `json:"y"`
-	Width  int    `json:"width"`
-	Height int    `json:"height"`
+	Moved  bool `json:"moved,omitempty"`
+	DX     int  `json:"dx,omitempty"`
+	DY     int  `json:"dy,omitempty"`
+	Width  int  `json:"width,omitempty"`
+	Height int  `json:"height,omitempty"`
 }
 
 const stateName = "state.json"

@@ -32,6 +32,13 @@ type desk struct {
 	now    time.Time
 	size   image.Point
 
+	// The preview's window, with a mouse of its own.
+	beside struct {
+		router input.Router
+		ops    op.Ops
+		size   image.Point
+	}
+
 	pasted     []int64
 	written    []int64 // what Shift+Enter asked for
 	hidden     int
@@ -87,6 +94,16 @@ func (d *desk) frame() {
 	}
 	d.u.Layout(gtx)
 	d.router.Frame(&d.ops)
+	// As nclipd does it: while the preview is up, its window is drawn too.
+	if d.m.Behind() == popup.Preview {
+		if d.beside.size == (image.Point{}) {
+			d.beside.size = image.Pt(600, 300)
+		}
+		d.beside.ops.Reset()
+		gtx.Ops, gtx.Constraints, gtx.Source = &d.beside.ops, layout.Exact(d.beside.size), d.beside.router.Source()
+		d.u.LayoutPreview(gtx)
+		d.beside.router.Frame(&d.beside.ops)
+	}
 }
 
 // press is a key without text; shift is a letter with Shift held, which a
@@ -623,11 +640,11 @@ func TestPreviewWantsTheSizeOfItsContent(t *testing.T) {
 	d.u.PreviewMax = max
 	d.shift("P")
 	short := d.u.PreviewWant
-	if short.X != 600 || short.Y < 100 || short.Y > 130 {
+	if short.X != 600 || short.Y < 70 || short.Y > 100 {
 		t.Errorf("a short line wants %v", short)
 	}
 	// The window given, the line is drawn in it and wants the same.
-	d.size = short
+	d.beside.size = short
 	d.frame()
 	d.frame()
 	if d.u.PreviewWant != short {
@@ -640,7 +657,7 @@ func TestPreviewWantsTheSizeOfItsContent(t *testing.T) {
 		t.Errorf("five lines of code want %v", code)
 	}
 	// Given that window, no line of the code wraps.
-	d.size = code
+	d.beside.size = code
 	d.frame()
 	d.frame()
 	if len(d.u.text.lines) != 5 || d.u.PreviewWant != code {
@@ -655,12 +672,12 @@ func TestPreviewWantsTheSizeOfItsContent(t *testing.T) {
 	}
 	d.press(key.NameDownArrow, 0)
 	d.frame()
-	if got := d.u.PreviewWant; got.X != 1600 || got.Y < 400+70 || got.Y > 400+100 {
+	if got := d.u.PreviewWant; got.X != 1600 || got.Y < 400+40 || got.Y > 400+70 {
 		t.Errorf("a picture of 4000×1000 wants %v", got)
 	}
 	d.press(key.NameDownArrow, 0)
 	d.frame()
-	if got := d.u.PreviewWant; got.X != 700+16 || got.Y < 300+16+70 || got.Y > 300+16+90 {
+	if got := d.u.PreviewWant; got.X != 700+16 || got.Y < 300+16+40 || got.Y > 300+16+60 {
 		t.Errorf("a picture of 700×300 wants %v", got)
 	}
 	d.press(key.NameEscape, 0)

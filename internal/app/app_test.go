@@ -39,14 +39,18 @@ func TestConfigAndState(t *testing.T) {
 	if s := LoadState(dir); !reflect.DeepEqual(s, State{View: "plain"}) {
 		t.Errorf("nothing remembered: %+v", s)
 	}
-	state := State{View: "columns", Persona: "wojtek-work", Preview: map[string]Place{
-		`\\.\DISPLAY1`: {Screen: `\\.\DISPLAY2`, X: -40, Y: 120, Width: 1200, Height: 800},
-	}}
+	state := State{View: "columns", Persona: "wojtek-work", Preview: Place{Moved: true, DX: -40, DY: 120, Width: 1200, Height: 800}}
 	if err := SaveState(dir, state); err != nil {
 		t.Fatal(err)
 	}
 	if s := LoadState(dir); !reflect.DeepEqual(s, state) {
 		t.Errorf("remembered: %+v", s)
+	}
+	// What an earlier nclip remembered of the preview, a place for each
+	// screen, is not read as a place of this one.
+	os.WriteFile(filepath.Join(dir, "state.json"), []byte(`{"view": "columns", "preview": {"\\\\.\\DISPLAY1": {"screen": "\\\\.\\DISPLAY1", "x": 5, "y": 6, "width": 700, "height": 500}}}`), 0o600)
+	if s := LoadState(dir); !reflect.DeepEqual(s, State{View: "columns"}) {
+		t.Errorf("an earlier nclip's state: %+v", s)
 	}
 	os.WriteFile(filepath.Join(dir, "state.json"), []byte(`{"view": "sideways"`), 0o600)
 	if s := LoadState(dir); s.View != "plain" {

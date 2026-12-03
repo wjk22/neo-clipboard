@@ -440,63 +440,93 @@ func TestMarks(t *testing.T) {
 	}
 }
 
+// The preview's window: beside the popup, and where it was moved to.
 func TestPreviewPlace(t *testing.T) {
-	left, right := image.Rect(0, 0, 2560, 1400), image.Rect(2560, 0, 4480, 1040)
-	screens := map[string]image.Rectangle{"left": left, "right": right}
-
-	// Nothing remembered: most of the popup's screen, in its middle.
-	frame, work := Frame(Place{}, left, screens)
-	if want := image.Rect(154, 84, 2406, 1316); frame != want || work != left {
-		t.Fatalf("the default frame is %v on %v", frame, work)
+	work := image.Rect(0, 0, 2560, 1400) // one screen, its taskbar below
+	const dpi = 96
+	var p Place
+	if got := p.Most(work, dpi); got != image.Pt(2252, 1232) {
+		t.Errorf("the largest preview on a screen nothing is remembered for: %v", got)
 	}
-	// A short line gives a small window, in the middle.
-	small := Fit(frame, work, image.Pt(520, 110)) // any small size
-	if want := image.Rect(1020, 645, 1540, 755); small != want {
-		t.Errorf("a short line: %v", small)
+	// On the right of the popup, their upper edges in line.
+	list := image.Rect(300, 200, 1260, 878)
+	if got := p.Beside(list, work, image.Pt(900, 400), dpi); got != image.Rect(1268, 200, 2168, 600) {
+		t.Errorf("with room on the right: %v", got)
 	}
-	// A long text gets the frame and no more.
-	if got := Fit(frame, work, image.Pt(9000, 9000)); got != frame {
-		t.Errorf("a long text: %v", got)
+	// No room on the right: on the left.
+	list = image.Rect(1500, 200, 2460, 878)
+	if got := p.Beside(list, work, image.Pt(900, 400), dpi); got != image.Rect(592, 200, 1492, 600) {
+		t.Errorf("with room on the left only: %v", got)
 	}
-
-	// Dragged to the upper right corner: the next one opens around the same
-	// point, and a larger one stays on the screen.
-	found := small.Add(image.Pt(900, -600))
-	frame = Moved(frame, small, found)
-	if got := Fit(frame, work, image.Pt(520, 110)); got != found {
-		t.Errorf("after a move the same content is at %v, not %v", got, found)
+	// Room on neither side: over the popup, inside the screen, and no
+	// larger than the largest it gets.
+	list = image.Rect(800, 200, 1760, 878)
+	if got := p.Beside(list, work, image.Pt(900, 400), dpi); got != image.Rect(1660, 200, 2560, 600) {
+		t.Errorf("with room on neither side: %v", got)
 	}
-	if got := Fit(frame, work, image.Pt(1600, 900)); !got.In(work) || got.Size() != image.Pt(1600, 900) || got.Max.X != work.Max.X || got.Min.Y != 0 {
-		t.Errorf("a larger content after the move: %v", got)
+	if got := p.Beside(list, work, image.Pt(9000, 9000), dpi); got != image.Rect(308, 168, 2560, 1400) {
+		t.Errorf("a preview that wants everything: %v", got)
 	}
-	// Resized: that is the frame from then on.
-	resized := image.Rect(300, 200, 1500, 900)
-	frame = Moved(frame, found, resized)
-	if got := Fit(frame, work, image.Pt(9000, 9000)); got != resized {
-		t.Errorf("after resizing a long text is at %v", got)
-	}
-	if got := Fit(frame, work, image.Pt(600, 100)); got != image.Rect(600, 500, 1200, 600) {
-		t.Errorf("after resizing a short line is at %v", got)
+	// A high preview beside a popup that is far down is moved up into the screen.
+	list = image.Rect(300, 700, 1260, 1378)
+	if got := p.Beside(list, work, image.Pt(900, 1000), dpi); got != image.Rect(1268, 400, 2168, 1400) {
+		t.Errorf("a high preview: %v", got)
 	}
 
-	// Remembered on the right screen, counted from its corner: it is used
-	// from wherever the popup is, as long as that screen is there.
-	place := Place{Screen: "right", Frame: image.Rect(100, 50, 1100, 850)}
-	frame, work = Frame(place, left, screens)
-	if frame != image.Rect(2660, 50, 3660, 850) || work != right {
-		t.Errorf("remembered on the right screen: %v on %v", frame, work)
+	// Moved by hand, it keeps that place counted from the popup's corner,
+	// wherever the popup comes up; its size is still that of its content.
+	list = image.Rect(300, 200, 1260, 878)
+	placed := p.Beside(list, work, image.Pt(900, 400), dpi)
+	p = p.Left(list, placed, placed.Add(image.Pt(-500, 300)), dpi)
+	if !p.Moved || p.Offset != image.Pt(468, 300) || p.Size != (image.Point{}) {
+		t.Fatalf("after a move: %+v", p)
 	}
-	// That screen is gone: the middle of the popup's own.
-	frame, work = Frame(place, left, map[string]image.Rectangle{"left": left})
-	if frame != DefaultFrame(left) || work != left {
-		t.Errorf("the remembered screen is gone: %v on %v", frame, work)
+	list = image.Rect(1000, 100, 1960, 778)
+	if got := p.Beside(list, work, image.Pt(600, 100), dpi); got != image.Rect(1468, 400, 2068, 500) {
+		t.Errorf("at its place beside a popup elsewhere: %v", got)
 	}
-	// The screen is smaller than it was: the frame is no larger than it,
-	// and the window stays on it.
-	tiny := image.Rect(2560, 0, 3360, 600)
-	frame, work = Frame(place, left, map[string]image.Rectangle{"left": left, "right": tiny})
-	if got := Fit(frame, work, image.Pt(9000, 9000)); !got.In(tiny) || got.Size() != image.Pt(800, 600) {
-		t.Errorf("on a screen that became smaller: %v", got)
+	// Where that would leave the screen, it is brought inward.
+	list = image.Rect(1600, 900, 2560, 1400)
+	out := p.Beside(list, work, image.Pt(900, 400), dpi)
+	if got := Inward(out, work); out != image.Rect(2068, 1200, 2968, 1600) || got != image.Rect(1660, 1000, 2560, 1400) {
+		t.Errorf("at the screen's corner: %v, brought inward %v", out, got)
+	}
+	// On a screen that is smaller than the window, it is made to fit.
+	if got := Inward(image.Rect(100, 100, 1700, 1300), image.Rect(0, 0, 800, 600)); got != image.Rect(0, 0, 800, 600) {
+		t.Errorf("on a small screen: %v", got)
+	}
+
+	// Made another size by hand, it gets no larger than that from then on.
+	list = image.Rect(300, 200, 1260, 878)
+	placed = p.Beside(list, work, image.Pt(900, 400), dpi)
+	p = p.Left(list, placed, image.Rectangle{Min: placed.Min, Max: placed.Min.Add(image.Pt(700, 500))}, dpi)
+	if p.Size != image.Pt(700, 500) || p.Offset != image.Pt(468, 300) || p.Most(work, dpi) != image.Pt(700, 500) {
+		t.Fatalf("after a resize: %+v", p)
+	}
+	if got := p.Beside(list, work, image.Pt(9000, 9000), dpi); got.Size() != image.Pt(700, 500) {
+		t.Errorf("a large content after the resize: %v", got)
+	}
+	if got := p.Beside(list, work, image.Pt(600, 100), dpi); got.Size() != image.Pt(600, 100) {
+		t.Errorf("a small content after the resize: %v", got)
+	}
+	// What is remembered holds on a screen with another scaling: there the
+	// popup is twice as large in pixels, and so are the way from its corner
+	// and the largest size.
+	work2 := image.Rect(0, 0, 5120, 2800)
+	list = image.Rect(600, 400, 2520, 1756)
+	if got := p.Beside(list, work2, image.Pt(9000, 9000), 192); got != image.Rect(1536, 1000, 2936, 2000) {
+		t.Errorf("on a screen with twice the scaling: %v", got)
+	}
+	moved := (Place{}).Left(list, image.Rect(2536, 400, 3536, 900), image.Rect(2636, 500, 3736, 1100), 192)
+	if !moved.Moved || moved.Offset != image.Pt(1018, 50) || moved.Size != image.Pt(550, 300) {
+		t.Errorf("moved and made another size on that screen: %+v", moved)
+	}
+	if got := (Place{}).Beside(list, work2, image.Pt(900, 400), 192); got != image.Rect(2536, 400, 3436, 800) {
+		t.Errorf("the gap on that screen: %v", got)
+	}
+	// Found where it was put, nothing changes.
+	if got := (Place{}).Left(list, placed, placed, dpi); got != (Place{}) {
+		t.Errorf("left where it was put: %+v", got)
 	}
 }
 

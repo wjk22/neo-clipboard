@@ -27,12 +27,13 @@ import (
 // daemon is nclipd at work: the desk that hears copies, the hotkey and the
 // tray icon, and the popup.
 //
-// Three threads meet here. The desk's calls copied, toggle and menu. The
-// popup's window has its own, which belongs to Gio. And loop, between the
-// two, takes the window's events and draws. Whatever asks something of the
-// window from loop does so in a goroutine of its own: the window answers
-// only once loop is back waiting for its next event. Moving the window for
-// the preview is such a thing; those moves go one after the other, in moves.
+// Several threads meet here. The desk's calls copied, toggle and menu. The
+// popup's window has its own, which belongs to Gio, and so has the
+// preview's. And loop and besideLoop, between them, take the two windows'
+// events and draw. Whatever asks something of a window from its loop does
+// so in a goroutine of its own: the window answers only once its loop is
+// back waiting for its next event. Placing the preview's window is such a
+// thing; what is done to that window goes one after the other, in moves.
 type daemon struct {
 	home   string
 	store  *store.Store
@@ -57,15 +58,18 @@ type daemon struct {
 	lost    time.Time   // when the popup went away because another window was clicked
 	asked   time.Time   // when the popup was first asked for, to say how long its window took
 
-	// The preview's window: as large as what it shows, inside its frame.
-	at          image.Point          // where the mouse pointer was when the popup was called
-	on          platform.Screen      // the screen the pointer was on: the popup's
-	places      map[string]app.Place // where the preview was left, by the screen the popup was on
-	frame, work image.Rectangle      // the preview's frame for this use, and what its screen leaves to programs
-	list        image.Rectangle      // where the popup's window was before it became the preview; empty while it is none
-	placed      image.Rectangle      // where the preview's window was put last
-	want        image.Point          // the size the preview asked for then
-	moves       line
+	// The preview's window, beside the popup's: as large as what it shows.
+	at       image.Point     // where the mouse pointer was when the popup was called
+	on       platform.Screen // the screen the pointer was on: the popup's
+	beside   *gio.Window     // the preview's window; nil until the preview is first asked for
+	bhwnd    uintptr         // its handle; 0 while it is being made
+	bfocused bool            // it has the keyboard: it was just made, or is clicked or moved
+	place    popup.Place     // what is remembered of it: where it was moved and how large it was made
+	list     image.Rectangle // where the popup was when the preview was put beside it
+	placed   image.Rectangle // where the preview's window was put last; empty while it is not shown
+	want     image.Point     // the size the preview asked for then
+	carried  bool            // its window was brought to the screen it is to show on, to measure there
+	moves    line
 }
 
 // line runs what it is given, one after the other, in a goroutine of its own.
@@ -104,12 +108,8 @@ func (l *line) run() {
 // gone notes that the popup is no longer up, and gives back the memory its
 // pictures and texts took; d.mu is held.
 func (d *daemon) gone() {
-	d.shown, d.want = false, image.Point{}
-	if !d.list.Empty() {
-		// It goes as the preview: note where that was left.
-		hwnd, uses := d.hwnd, d.uses
-		d.moves.do(func() { d.left(hwnd, uses) })
-	}
+	d.shown = false
+	d.away()
 	d.ui.Release()
 	go func() {
 		time.Sleep(2 * time.Second)
@@ -120,14 +120,13 @@ func (d *daemon) gone() {
 func run(home string, s *store.Store) error {
 	cfg := app.LoadConfig(home)
 	state := app.LoadState(home)
-	d := &daemon{home: home, store: s, fonts: make(chan struct{}), drawn: make(chan struct{}, 1), places: state.Preview}
+	d := &daemon{home: home, store: s, fonts: make(chan struct{}), drawn: make(chan struct{}, 1)}
+	d.place = popup.Place{Moved: state.Preview.Moved, Offset: image.Pt(state.Preview.DX, state.Preview.DY),
+		Size: image.Pt(state.Preview.Width, state.Preview.Height)}
 	// The pictures that are in the history already are read first.
 	d.unread = make(chan struct{}, 1)
 	d.unread <- struct{}{}
 	go d.reader()
-	if d.places == nil {
-		d.places = map[string]app.Place{}
-	}
 	d.moves.wake = make(chan struct{}, 1)
 	go d.moves.run()
 	d.model = &popup.Model{Store: s, Now: time.Now, Columns: state.View == "columns", Persona: state.Persona, Active: cfg.Active}
@@ -138,10 +137,13 @@ func run(home string, s *store.Store) error {
 	d.ui.PasteText = d.pasteText
 	d.ui.Invalidate = func() {
 		d.mu.Lock()
-		w := d.window
+		w, beside := d.window, d.beside
 		d.mu.Unlock()
 		if w != nil {
 			w.Invalidate()
+		}
+		if beside != nil {
+			beside.Invalidate()
 		}
 	}
 	// Reading the computer's fonts takes a moment; it is done by the time
@@ -268,7 +270,8 @@ func (d *daemon) save() {
 	if d.model.Columns {
 		view = "columns"
 	}
-	if err := app.SaveState(d.home, app.State{View: view, Persona: d.model.Persona, Preview: d.places}); err != nil {
+	preview := app.Place{Moved: d.place.Moved, DX: d.place.Offset.X, DY: d.place.Offset.Y, Width: d.place.Size.X, Height: d.place.Size.Y}
+	if err := app.SaveState(d.home, app.State{View: view, Persona: d.model.Persona, Preview: preview}); err != nil {
 		log.Print("the popup's view was not remembered: ", err)
 	}
 }
@@ -316,18 +319,11 @@ func (d *daemon) toggle() {
 	d.ui.Opened()
 	d.target, d.shown = d.desk.Target(), true
 	d.uses++
-	// The popup comes up at the mouse pointer, on the pointer's screen; the
-	// frame is the one its preview has on that screen.
+	// The popup comes up at the mouse pointer, on the pointer's screen.
 	d.at, d.on = platform.Pointer()
 	at, on := d.at, d.on
-	screens := map[string]image.Rectangle{}
-	for _, s := range platform.Screens() {
-		screens[s.Name] = s.Work
-	}
-	p := d.places[on.Name]
-	d.frame, d.work = popup.Frame(popup.Place{Screen: p.Screen, Frame: image.Rect(p.X, p.Y, p.X+p.Width, p.Y+p.Height)}, on.Work, screens)
-	d.list, d.placed, d.want = image.Rectangle{}, image.Rectangle{}, image.Point{}
-	d.ui.PreviewMax = d.frame.Size()
+	d.want = image.Point{}
+	d.ui.PreviewMax = d.place.Most(on.Work, on.DPI)
 	if d.window == nil {
 		// The first time: the window is made, and shows itself when it is there.
 		w := new(gio.Window)
@@ -411,7 +407,8 @@ func (d *daemon) pasteText(e store.Entry) {
 	case e.Read && e.Text == "":
 		d.model.Note = "There is no text in this picture."
 	case e.Read:
-		d.send(platform.Clip{Text: e.Text, Private: e.Secret()})
+		// With the line ends of Windows, which every program there takes.
+		d.send(platform.Clip{Text: strings.ReplaceAll(e.Text, "\n", "\r\n"), Private: e.Secret()})
 	default:
 		d.model.Note = "Reading the picture's text …"
 		uses := d.uses
@@ -469,87 +466,184 @@ func (d *daemon) send(clip platform.Clip) {
 	}()
 }
 
-// fit asks for the window the preview wants: as large as what it shows. When
-// the preview is over, the window goes back to where the list was. d.mu is
-// held, in loop, after a frame was laid out.
-func (d *daemon) fit() {
-	hwnd, uses, want := d.hwnd, d.uses, d.ui.PreviewWant
-	switch preview := d.model.Behind() == popup.Preview; {
-	case preview && want != d.want && want != (image.Point{}):
-		d.want = want
-		d.moves.do(func() { d.place(hwnd, uses, want) })
-	case !preview && d.want != (image.Point{}):
-		d.want = image.Point{}
-		d.moves.do(func() { d.unplace(hwnd, uses) })
+// preview keeps the preview's window in step with the popup: there while
+// the popup shows the preview, with the entry that is selected, and gone
+// otherwise. d.mu is held, in loop, after a frame was laid out.
+func (d *daemon) preview() {
+	switch previewing := d.model.Behind() == popup.Preview; {
+	case previewing && d.beside == nil:
+		// The first time: the window is made. It is placed and shown once
+		// it has drawn what it is to show and so knows how large to be.
+		w := new(gio.Window)
+		w.Option(gio.Title("nclip preview"), gio.Decorated(false), gio.Size(unit.Dp(600), unit.Dp(300)))
+		d.beside = w
+		go d.besideLoop(w)
+	case previewing:
+		d.beside.Invalidate()
+	case d.want != (image.Point{}):
+		d.away()
 	}
 }
 
-// place gives the preview its window; one of moves.
-func (d *daemon) place(hwnd uintptr, uses int, want image.Point) {
-	found := platform.WindowRect(hwnd)
+// away takes the preview's window away, noting where it was left; d.mu is
+// held.
+func (d *daemon) away() {
+	d.want = image.Point{}
+	if hwnd := d.bhwnd; hwnd != 0 {
+		d.moves.do(func() { d.unplace(hwnd) })
+	}
+}
+
+// placeBeside puts the preview's window beside the popup, as large as its
+// content wants it, and shows it; one of moves.
+func (d *daemon) placeBeside(hwnd uintptr, uses int, want image.Point) {
 	d.mu.Lock()
-	if uses != d.uses || !d.shown {
+	of := d.hwnd
+	d.mu.Unlock()
+	list, found := platform.WindowRect(of), platform.WindowRect(hwnd)
+	d.mu.Lock()
+	if uses != d.uses || !d.shown || d.model.Behind() != popup.Preview || list.Empty() {
 		d.mu.Unlock()
 		return
 	}
-	if d.list.Empty() {
-		d.list = found
-	} else {
-		d.moved(hwnd, found)
-	}
-	to := popup.Fit(d.frame, d.work, want)
-	d.placed = to
-	w := d.window
+	d.left(found)
+	to := d.place.Beside(list, d.on.Work, want, d.on.DPI)
+	dark, w := d.theme.Dark, d.beside
 	d.mu.Unlock()
-	platform.MoveWindow(hwnd, to)
+	// A preview that was moved far from the popup can be on another screen.
+	on := platform.ScreenAt(to)
+	if !on.Work.Empty() {
+		to = popup.Inward(to, on.Work)
+	}
+	// What the preview wants was measured where its window was. On a screen
+	// with another scaling everything has another size: the window is
+	// brought there unseen, and asked again.
+	d.mu.Lock()
+	carry := !d.carried && platform.ScreenOf(hwnd).DPI != on.DPI
+	if carry {
+		d.carried, d.want = true, image.Point{}
+	} else {
+		d.carried, d.list, d.placed = false, list, to
+	}
+	d.mu.Unlock()
+	if carry {
+		platform.MoveWindow(hwnd, to)
+	} else {
+		platform.ShowBeside(hwnd, to, dark)
+	}
 	if w != nil {
 		w.Invalidate()
 	}
 }
 
-// unplace puts the window back where the list was; one of moves.
-func (d *daemon) unplace(hwnd uintptr, uses int) {
+// unplace hides the preview's window, noting where it was left; one of
+// moves.
+func (d *daemon) unplace(hwnd uintptr) {
 	found := platform.WindowRect(hwnd)
 	d.mu.Lock()
-	if uses != d.uses || !d.shown || d.list.Empty() {
-		d.mu.Unlock()
-		return
-	}
-	d.moved(hwnd, found)
-	to := d.list
-	d.list, d.placed = image.Rectangle{}, image.Rectangle{}
+	d.left(found)
+	d.placed = image.Rectangle{}
 	d.mu.Unlock()
-	platform.MoveWindow(hwnd, to)
+	platform.HidePopup(hwnd)
 }
 
-// left notes where the preview's window was when the popup went away; one
-// of moves.
-func (d *daemon) left(hwnd uintptr, uses int) {
-	found := platform.WindowRect(hwnd)
-	d.mu.Lock()
-	if uses == d.uses && !d.list.Empty() {
-		d.moved(hwnd, found)
-		d.list, d.placed = image.Rectangle{}, image.Rectangle{}
-	}
-	d.mu.Unlock()
-}
-
-// moved looks whether the preview's window is still where it was put. If
-// not, someone moved or resized it: that is its frame from now on, and it is
-// remembered for the screen the popup came up on. d.mu is held.
-func (d *daemon) moved(hwnd uintptr, found image.Rectangle) {
+// left looks whether the preview's window is still where it was put. If
+// not, someone moved it or made it another size: that is remembered, as its
+// place counted from the popup's corner and as the largest it gets. d.mu is
+// held, in one of moves.
+func (d *daemon) left(found image.Rectangle) {
 	if d.placed.Empty() || found.Empty() || found == d.placed {
 		return
 	}
-	on := platform.ScreenOf(hwnd)
-	if on.Work.Empty() {
+	d.place = d.place.Left(d.list, d.placed, found, d.on.DPI)
+	d.placed = found
+	d.ui.PreviewMax = d.place.Most(d.on.Work, d.on.DPI)
+	d.save()
+}
+
+// keyboardBack gives the keyboard back to the popup when the preview's
+// window has it: Windows gives it to a window that is made or clicked, and
+// to one that is moved or made another size with the mouse, which is waited
+// out here. The keys are the popup's all the time. One of moves.
+func (d *daemon) keyboardBack() {
+	for platform.MouseHeld() {
+		time.Sleep(20 * time.Millisecond)
+	}
+	d.mu.Lock()
+	of, hwnd, target, shown := d.hwnd, d.bhwnd, d.target, d.shown
+	d.mu.Unlock()
+	if hwnd == 0 || !platform.InFront(hwnd) {
 		return
 	}
-	d.frame, d.work = popup.Moved(d.frame, d.placed, found), on.Work
-	d.ui.PreviewMax = d.frame.Size()
-	at := d.frame.Sub(on.Work.Min)
-	d.places[d.on.Name] = app.Place{Screen: on.Name, X: at.Min.X, Y: at.Min.Y, Width: at.Dx(), Height: at.Dy()}
-	d.save()
+	if !shown {
+		// The popup went away while the preview's window was being made.
+		platform.Activate(target)
+		return
+	}
+	found := platform.WindowRect(hwnd)
+	d.mu.Lock()
+	d.left(found)
+	d.mu.Unlock()
+	platform.Activate(of)
+	platform.Above(hwnd)
+	d.redraw()
+}
+
+// besideLoop takes the events of the preview's window and draws it, until
+// the window is closed.
+func (d *daemon) besideLoop(w *gio.Window) {
+	var ops op.Ops
+	for {
+		switch e := w.Event().(type) {
+		case gio.Win32ViewEvent:
+			if e.HWND == 0 {
+				continue
+			}
+			// The window is there, shown by Gio as an ordinary window with
+			// the keyboard. It is hidden until it is placed, and the
+			// keyboard goes back to the popup.
+			w.Run(func() { platform.PreparePopup(e.HWND) })
+			d.mu.Lock()
+			d.bhwnd = e.HWND
+			d.mu.Unlock()
+			d.moves.do(d.keyboardBack)
+		case gio.ConfigEvent:
+			d.mu.Lock()
+			got := e.Config.Focused && !d.bfocused
+			lost := !e.Config.Focused && d.bfocused && !platform.OursInFront()
+			d.bfocused = e.Config.Focused
+			if lost && d.shown {
+				// Another program's window was clicked.
+				d.gone()
+				d.lost = time.Now()
+				go platform.HidePopup(d.hwnd)
+			}
+			d.mu.Unlock()
+			if got {
+				d.moves.do(d.keyboardBack)
+			}
+		case gio.FrameEvent:
+			gtx := gio.NewContext(&ops, e)
+			d.mu.Lock()
+			if d.shown && d.model.Behind() == popup.Preview {
+				d.ui.LayoutPreview(gtx)
+				if want, hwnd, uses := d.ui.PreviewWant, d.bhwnd, d.uses; want != d.want && want != (image.Point{}) && hwnd != 0 {
+					d.want = want
+					d.moves.do(func() { d.placeBeside(hwnd, uses, want) })
+				}
+			} else {
+				d.ui.Blank(gtx)
+			}
+			d.mu.Unlock()
+			e.Frame(gtx.Ops)
+		case gio.DestroyEvent:
+			// Closed, as with Alt+F4; the next time it is made anew.
+			d.mu.Lock()
+			d.beside, d.bhwnd, d.bfocused, d.placed, d.want = nil, 0, false, image.Rectangle{}, image.Point{}
+			d.mu.Unlock()
+			return
+		}
+	}
 }
 
 // loop takes the popup window's events and draws it, until the window is
@@ -577,10 +671,16 @@ func (d *daemon) loop(w *gio.Window) {
 		case gio.ConfigEvent:
 			// Another window was clicked: the popup goes away. Making the
 			// window the popup takes the keyboard from it for a moment too,
-			// and that is heard here only after it has it back: the popup
-			// goes away only if it is not in front.
+			// and that is heard here only after it has it back; and the
+			// preview's window takes it when it is made, clicked or moved.
+			// So the popup goes away only if neither of the two is in front.
 			d.mu.Lock()
-			lost := d.focused && !e.Config.Focused && !platform.InFront(d.hwnd)
+			lost := d.focused && !e.Config.Focused && !platform.OursInFront()
+			if beside := d.bhwnd; e.Config.Focused && !d.focused && beside != 0 && !d.placed.Empty() {
+				// Clicked, the popup came above the preview that may lie
+				// over it.
+				d.moves.do(func() { platform.Above(beside) })
+			}
 			d.focused = e.Config.Focused
 			if lost && d.shown {
 				d.gone()
@@ -595,7 +695,7 @@ func (d *daemon) loop(w *gio.Window) {
 				d.ui.Layout(gtx)
 			}
 			if d.shown { // still, after its keys
-				d.fit()
+				d.preview()
 			} else {
 				d.ui.Blank(gtx)
 			}
