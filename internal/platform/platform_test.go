@@ -205,8 +205,8 @@ func TestParseHotkey(t *testing.T) {
 type pasteDesk struct {
 	front    uintptr
 	sequence uint32
-	own      bool
-	held     int // for so many looks a key is still down
+	mark     Mark // of the write that is on the clipboard; the zero one for another program's copy
+	held     int  // for so many looks a key is still down
 	typed    []uintptr
 	waits    int
 	during   func(waits int) // what happens while paste waits
@@ -217,7 +217,7 @@ func (d *pasteDesk) typing() typing {
 		held:     func() bool { d.held--; return d.held >= 0 },
 		front:    func() uintptr { return d.front },
 		sequence: func() uint32 { return d.sequence },
-		own:      func() bool { return d.own },
+		mine:     func(m Mark) bool { return d.mark != (Mark{}) && d.mark == m },
 		send:     func() error { d.typed = append(d.typed, d.front); return nil },
 		wait: func(time.Duration) {
 			d.waits++
@@ -230,36 +230,40 @@ func (d *pasteDesk) typing() typing {
 
 func TestPasteTypesIntoTheTargetOnly(t *testing.T) {
 	const target, other = 100, 200
+	ours, theirs := Mark{1}, Mark{2}
 	// All as it should be: the target gets the keys.
-	d := &pasteDesk{front: target, sequence: 7, own: true}
-	if err := d.typing().paste(target, 7); err != nil || len(d.typed) != 1 || d.typed[0] != target {
+	d := &pasteDesk{front: target, sequence: 7, mark: ours}
+	if err := d.typing().paste(target, 7, ours); err != nil || len(d.typed) != 1 || d.typed[0] != target {
 		t.Errorf("the plain case: %v, typed into %v", err, d.typed)
 	}
 	// The keys of the hotkey are still down for a moment: it waits.
-	d = &pasteDesk{front: target, sequence: 7, own: true, held: 5}
-	if err := d.typing().paste(target, 7); err != nil || len(d.typed) != 1 || d.waits != 6 {
+	d = &pasteDesk{front: target, sequence: 7, mark: ours, held: 5}
+	if err := d.typing().paste(target, 7, ours); err != nil || len(d.typed) != 1 || d.waits != 6 {
 		t.Errorf("keys held for a moment: %v, typed into %v after %d waits", err, d.typed, d.waits)
 	}
 	for name, d := range map[string]*pasteDesk{
 		// Another window comes to the front after the target was brought
 		// there, while paste waits for the target to take the keyboard.
-		"another window in front": {front: target, sequence: 7, own: true, during: nil},
-		"the popup again":         {front: other, sequence: 7, own: true},
-		"the clipboard changed":   {front: target, sequence: 8, own: true},
-		"another program's copy":  {front: target, sequence: 7, own: false},
-		"keys held on":            {front: target, sequence: 7, own: true, held: 1000},
+		"another window in front": {front: target, sequence: 7, mark: ours, during: nil},
+		"the popup again":         {front: other, sequence: 7, mark: ours},
+		"the clipboard changed":   {front: target, sequence: 8, mark: ours},
+		"another program's copy":  {front: target, sequence: 7},
+		// Another nclip wrote after this one, before the sequence number was
+		// read: the number is that write's, and so is the mark.
+		"another nclip's write": {front: target, sequence: 7, mark: theirs},
+		"keys held on":          {front: target, sequence: 7, mark: ours, held: 1000},
 	} {
 		if name == "another window in front" {
 			d.during = func(int) { d.front = other }
 		}
-		if err := d.typing().paste(target, 7); err == nil || len(d.typed) != 0 {
+		if err := d.typing().paste(target, 7, ours); err == nil || len(d.typed) != 0 {
 			t.Errorf("%s: %v, typed into %v", name, err, d.typed)
 		}
 	}
 	// A key pressed during the last wait stops it too.
-	d = &pasteDesk{front: target, sequence: 7, own: true}
+	d = &pasteDesk{front: target, sequence: 7, mark: ours}
 	d.during = func(int) { d.held = 1 }
-	if err := d.typing().paste(target, 7); err == nil || len(d.typed) != 0 {
+	if err := d.typing().paste(target, 7, ours); err == nil || len(d.typed) != 0 {
 		t.Errorf("a key pressed meanwhile: %v, typed into %v", err, d.typed)
 	}
 }

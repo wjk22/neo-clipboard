@@ -355,7 +355,8 @@ func (d *daemon) paste(e store.Entry) {
 			d.pasting = false
 			d.mu.Unlock()
 		}()
-		if err := platform.SetClipboard(clip); err != nil {
+		mark, err := platform.SetClipboard(clip)
+		if err != nil {
 			log.Print("pasting: ", err)
 			leave(hwnd, target)
 			return
@@ -365,7 +366,7 @@ func (d *daemon) paste(e store.Entry) {
 			log.Print("pasting: the window the popup was called from did not come back to the front; the entry is on the clipboard")
 			return
 		}
-		if err := platform.PasteInto(target, sequence); err != nil {
+		if err := platform.PasteInto(target, sequence, mark); err != nil {
 			log.Print("pasting: ", err)
 		}
 	}()

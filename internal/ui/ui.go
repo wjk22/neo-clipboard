@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"image"
+	"image/color"
 	"strings"
 	"time"
 	"unicode"
@@ -145,9 +146,12 @@ func (u *UI) edits(gtx C, pressed []key.Event) {
 	case popup.List:
 		e = &u.search
 	case popup.Tagging:
-		e = &u.tag
+		e, u.expect = &u.tag, expected{}
 	default:
-		return // the preview and the details have no field; what is typed there goes nowhere
+		// The preview and the details have no field; what is typed there
+		// goes nowhere. A letter the list still waited for is forgotten.
+		u.expect = expected{}
+		return
 	}
 	was := field{e: e, text: e.Text()}
 	was.caret, was.anchor = e.Selection()
@@ -532,22 +536,25 @@ func (u *UI) row(gtx C, e store.Entry, selected bool, height int) D {
 			return t.marked(gtx, line, sizeText, t.Pal.Text, face, 1, m.MarksIn(e, line))
 		}
 		// The two columns: the content on two lines, and beside it, always
-		// as wide, the number, the type and the time over the tags.
+		// as wide, the number, the type and the time over the tags. The
+		// number is bold, and the type word has the colour of its type.
 		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 			layout.Flexed(1, func(gtx C) D { return t.marked(gtx, line, sizeText, t.Pal.Text, face, 2, m.MarksIn(e, line)) }),
 			layout.Rigid(layout.Spacer{Width: edge}.Layout),
 			layout.Rigid(func(gtx C) D {
 				gtx.Constraints.Min.X, gtx.Constraints.Max.X = gtx.Dp(rightWidth), gtx.Dp(rightWidth)
-				cell := func(width unit.Dp, s string, tf font.Typeface) layout.FlexChild {
+				cell := func(width unit.Dp, s string, c color.NRGBA, f font.Font) layout.FlexChild {
 					return layout.Rigid(func(gtx C) D {
 						gtx.Constraints.Min.X, gtx.Constraints.Max.X = gtx.Dp(width), gtx.Dp(width)
-						return t.label(gtx, s, sizeSmall, t.Pal.Muted, tf, 1)
+						return t.written(gtx, s, sizeSmall, c, f, 1)
 					})
 				}
 				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 					layout.Rigid(func(gtx C) D {
 						return layout.Flex{Alignment: layout.Baseline}.Layout(gtx,
-							cell(54, store.Number(e.ID), mono), cell(96, e.KindLabel(), face), cell(142, popup.When(e), face))
+							cell(54, store.Number(e.ID), t.Pal.Text, font.Font{Typeface: mono, Weight: font.Bold}),
+							cell(96, e.KindLabel(), t.Pal.kind(e), font.Font{Typeface: face}),
+							cell(142, popup.When(e), t.Pal.Muted, font.Font{Typeface: face}))
 					}),
 					layout.Rigid(layout.Spacer{Height: 3}.Layout),
 					layout.Rigid(func(gtx C) D {

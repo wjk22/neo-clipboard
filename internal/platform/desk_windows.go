@@ -641,9 +641,10 @@ func ClipboardSequence() uint32 {
 }
 
 // PasteInto types Ctrl+V into a window, if that window is in front and the
-// clipboard is as it was at the given sequence number; see typing.paste.
-func PasteInto(target uintptr, sequence uint32) error {
-	return desktop.paste(target, sequence)
+// clipboard still holds the write with the given mark, unchanged since the
+// given sequence number was read; see typing.paste.
+func PasteInto(target uintptr, sequence uint32, mark Mark) error {
+	return desktop.paste(target, sequence, mark)
 }
 
 // desktop is Windows as pasting sees it.
@@ -661,9 +662,9 @@ var desktop = typing{
 		return front
 	},
 	sequence: ClipboardSequence,
-	own: func() bool {
-		ok, _, _ := pIsClipboardFormatAvailable.Call(fmtOwn())
-		return ok != 0
+	mine: func(mark Mark) bool {
+		on, ok := clipboardMark()
+		return ok && on == mark
 	},
 	send: func() error {
 		const control, keyUp = 0x11, 2

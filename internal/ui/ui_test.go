@@ -3,7 +3,9 @@ package ui
 import (
 	"fmt"
 	"image"
+	"image/color"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -663,5 +665,87 @@ func TestPreviewWantsTheSizeOfItsContent(t *testing.T) {
 	d.frame()
 	if d.u.PreviewWant != (image.Point{}) {
 		t.Errorf("back on the list it wants %v", d.u.PreviewWant)
+	}
+}
+
+// A secret picture next to the one in the preview is not read ahead: its
+// file is opened only once Shift+R has shown it.
+func TestSecretNeighbourIsNotReadAhead(t *testing.T) {
+	d := newDesk(t)
+	// Each its own picture: a copy of a tagged one would take its tags.
+	d.add(store.New{Kind: store.Picture, PNG: []byte("not a picture, 1"), Width: 40, Height: 30, Title: "Older"})                          // 1
+	d.add(store.New{Kind: store.Picture, PNG: []byte("not a picture, 2"), Width: 40, Height: 30, Title: "Bank", Tags: []string{"secret"}}) // 2
+	d.add(store.New{Kind: store.Picture, PNG: []byte("not a picture, 3"), Width: 40, Height: 30, Title: "Newer"})                          // 3
+	d.open()
+	held := func() (ids []int64) {
+		d.u.pics.mu.Lock()
+		defer d.u.pics.mu.Unlock()
+		for id := range d.u.pics.held {
+			ids = append(ids, id)
+		}
+		slices.Sort(ids)
+		return ids
+	}
+	d.shift("P")
+	d.frame()
+	if got := held(); !slices.Equal(got, []int64{3}) {
+		t.Errorf("with the newer picture in the preview, read: %v", got)
+	}
+	d.press(key.NameDownArrow, 0)
+	d.frame()
+	if got := held(); slices.Contains(got, 2) {
+		t.Errorf("with the secret picture in the preview, not revealed, read: %v", got)
+	}
+	d.press(key.NameDownArrow, 0)
+	d.frame()
+	if got := held(); !slices.Equal(got, []int64{1}) {
+		t.Errorf("with the older picture in the preview, read: %v", got)
+	}
+	// Revealed, it is read like any other: itself, and as a neighbour.
+	d.press(key.NameUpArrow, 0)
+	d.shift("R")
+	d.frame()
+	d.press(key.NameUpArrow, 0)
+	d.frame()
+	if got := held(); !slices.Equal(got, []int64{2, 3}) {
+		t.Errorf("after Shift+R, with the newer picture in the preview, read: %v", got)
+	}
+}
+
+// A command's letter that never came as typed text is forgotten when the
+// list is left: back on the list, the same letter typed is a letter.
+func TestALetterExpectedIsForgottenOffTheList(t *testing.T) {
+	d := newDesk(t)
+	d.add(store.New{Content: "pdf of the offer"})
+	d.open()
+	d.press("P", key.ModShift) // the key alone; its letter does not follow
+	if d.m.Mode != popup.Preview {
+		t.Fatalf("mode %d", d.m.Mode)
+	}
+	d.press(key.NameEscape, 0)
+	if d.m.Mode != popup.List {
+		t.Fatalf("mode %d", d.m.Mode)
+	}
+	d.typ("p")
+	if got := d.u.search.Text(); got != "p" {
+		t.Errorf("the search field has %q, want the p that was typed", got)
+	}
+}
+
+// In the two-column view the type word has the colour of its type, on the
+// dark popup and on the light one; "text" keeps the colour it had.
+func TestTypeWordColours(t *testing.T) {
+	hex := func(c color.NRGBA) string { return fmt.Sprintf("#%02X%02X%02X", c.R, c.G, c.B) }
+	for kind, want := range map[string][2]string{
+		store.Picture: {"#C58BD9", "#8E44AD"},
+		store.Link:    {"#71D5D5", "#177E7E"},
+		store.File:    {"#88BFE0", "#2F6EA5"},
+		store.Secret:  {"#CD7C70", "#B04A3C"},
+		store.Text:    {hex(Dark.Muted), hex(Light.Muted)},
+	} {
+		e := store.Entry{Kind: kind, Lines: 12}
+		if dark, light := hex(Dark.kind(e)), hex(Light.kind(e)); dark != want[0] || light != want[1] {
+			t.Errorf("%s: %s on dark and %s on light, want %s and %s", kind, dark, light, want[0], want[1])
+		}
 	}
 }

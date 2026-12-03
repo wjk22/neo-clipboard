@@ -91,7 +91,7 @@ func TestLivePaste(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	if before, ok := readText(); ok {
-		defer SetClipboard(Clip{Text: before})
+		defer SetClipboardText(before, false)
 	}
 	a, b := field(t, 120), field(t, 600)
 	blank := func() {
@@ -99,11 +99,12 @@ func TestLivePaste(t *testing.T) {
 		pSetWindowTextW.Call(a, uintptr(unsafe.Pointer(empty)))
 		pSetWindowTextW.Call(b, uintptr(unsafe.Pointer(empty)))
 	}
-	copied := func(words string) uint32 {
-		if err := SetClipboard(Clip{Text: words}); err != nil {
+	copied := func(words string) (uint32, Mark) {
+		mark, err := SetClipboard(Clip{Text: words})
+		if err != nil {
 			t.Fatal(err)
 		}
-		return ClipboardSequence()
+		return ClipboardSequence(), mark
 	}
 	// The windows are this thread's: while paste waits, they take what is
 	// sent to them.
@@ -111,9 +112,9 @@ func TestLivePaste(t *testing.T) {
 	live.wait = pump
 
 	// The target is in front: the text arrives there and nowhere else.
-	sequence := copied("made up for the test, one")
+	sequence, mark := copied("made up for the test, one")
 	front(t, a)
-	if err := live.paste(a, sequence); err != nil {
+	if err := live.paste(a, sequence, mark); err != nil {
 		t.Fatal("the plain paste: ", err)
 	}
 	pump(400 * time.Millisecond)
@@ -124,7 +125,7 @@ func TestLivePaste(t *testing.T) {
 	// Another window comes to the front between bringing the target there
 	// and typing: nothing is typed, into neither.
 	blank()
-	sequence = copied("made up for the test, two")
+	sequence, mark = copied("made up for the test, two")
 	front(t, a)
 	stolen := live
 	stolen.wait = func(d time.Duration) {
@@ -133,7 +134,7 @@ func TestLivePaste(t *testing.T) {
 			front(t, b)
 		}
 	}
-	err := stolen.paste(a, sequence)
+	err := stolen.paste(a, sequence, mark)
 	pump(400 * time.Millisecond)
 	if err == nil || text(a) != "" || text(b) != "" {
 		t.Errorf("another window came to the front: %v, A has %q, B has %q", err, text(a), text(b))
@@ -142,7 +143,7 @@ func TestLivePaste(t *testing.T) {
 
 	// Something else is copied before the keys are typed: nothing is typed.
 	blank()
-	sequence = copied("made up for the test, three")
+	sequence, mark = copied("made up for the test, three")
 	front(t, a)
 	changed := live
 	changed.wait = func(d time.Duration) {
@@ -151,12 +152,36 @@ func TestLivePaste(t *testing.T) {
 			copied("copied by something else")
 		}
 	}
-	err = changed.paste(a, sequence)
+	err = changed.paste(a, sequence, mark)
 	pump(400 * time.Millisecond)
 	if err == nil || text(a) != "" || text(b) != "" {
 		t.Errorf("the clipboard changed: %v, A has %q, B has %q", err, text(a), text(b))
 	}
 	t.Log("the clipboard changed: ", err)
+
+	// Another nclip writes right after this one, before the sequence number
+	// is read: the number is that write's, the mark is not. Nothing is typed.
+	blank()
+	_, mark = copied("made up for the test, four")
+	sequence, other := copied("written by another nclip")
+	if mark == other {
+		t.Fatal("two writes have the same mark")
+	}
+	front(t, a)
+	err = live.paste(a, sequence, mark)
+	pump(400 * time.Millisecond)
+	if err == nil || text(a) != "" || text(b) != "" {
+		t.Errorf("another nclip wrote: %v, A has %q, B has %q", err, text(a), text(b))
+	}
+	t.Log("another nclip wrote: ", err)
+	// And that other write, checked as its own, is typed.
+	if err := live.paste(a, sequence, other); err != nil {
+		t.Fatal("the other write's own paste: ", err)
+	}
+	pump(400 * time.Millisecond)
+	if text(a) != "written by another nclip" {
+		t.Errorf("the other write's own paste: A has %q", text(a))
+	}
 }
 
 // readText is the clipboard's text, if it holds one.

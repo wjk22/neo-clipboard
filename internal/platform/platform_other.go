@@ -21,7 +21,7 @@ func UserName() string {
 func Single(string) bool                  { return true }
 func Start(string) error                  { return ErrUnsupported }
 func SetClipboardText(string, bool) error { return ErrUnsupported }
-func SetClipboard(Clip) error             { return ErrUnsupported }
+func SetClipboard(Clip) (Mark, error)     { return Mark{}, ErrUnsupported }
 func ForegroundTitle() string             { return "" }
 
 func IsTerminal(f *os.File) bool {

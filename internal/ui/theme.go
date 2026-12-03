@@ -19,6 +19,7 @@ import (
 	"golang.org/x/image/math/fixed"
 
 	"github.com/wjk22/neo-clipboard/internal/popup"
+	"github.com/wjk22/neo-clipboard/internal/store"
 )
 
 type (
@@ -38,6 +39,10 @@ type Palette struct {
 	Attention color.NRGBA // a query that can't be read, paused
 	Mark      color.NRGBA // the marker on what the search found
 	MarkText  color.NRGBA // the text on the marker
+
+	// The type word in the two-column view; "text" has the colour of what
+	// stands beside it.
+	Picture, Link, File, Secret color.NRGBA
 }
 
 func rgb(v uint32) color.NRGBA {
@@ -50,13 +55,31 @@ var (
 		Back: rgb(0x1f2023), Text: rgb(0xe8e8e8), Muted: rgb(0x9da3ab), Faint: rgb(0x6c7178),
 		Selected: rgb(0x2d4a73), Line: rgb(0x34373c), Accent: rgb(0x6cb0ff), Attention: rgb(0xe5a84b),
 		Mark: rgb(0xf7d038), MarkText: rgb(0x1c1c1c),
+		Picture: rgb(0xc58bd9), Link: rgb(0x71d5d5), File: rgb(0x88bfe0), Secret: rgb(0xcd7c70),
 	}
 	Light = Palette{
 		Back: rgb(0xffffff), Text: rgb(0x1c1c1c), Muted: rgb(0x5d636b), Faint: rgb(0x9aa0a8),
 		Selected: rgb(0xd4e5fc), Line: rgb(0xe2e4e8), Accent: rgb(0x1764c8), Attention: rgb(0xa35a00),
 		Mark: rgb(0xffe14a), MarkText: rgb(0x1c1c1c),
+		Picture: rgb(0x8e44ad), Link: rgb(0x177e7e), File: rgb(0x2f6ea5), Secret: rgb(0xb04a3c),
 	}
 )
+
+// kind is the colour of an entry's type word in the two-column view:
+// magenta for a picture, cyan for a link, blue for a file, red for a secret.
+func (p Palette) kind(e store.Entry) color.NRGBA {
+	switch e.Kind {
+	case store.Picture:
+		return p.Picture
+	case store.Link:
+		return p.Link
+	case store.File:
+		return p.File
+	case store.Secret:
+		return p.Secret
+	}
+	return p.Muted
+}
 
 // Theme is how the popup looks.
 type Theme struct {
@@ -116,8 +139,13 @@ func ink(gtx C, c color.NRGBA) op.CallOp {
 
 // label draws text on at most so many lines, cut with an ellipsis.
 func (t *Theme) label(gtx C, s string, size unit.Sp, c color.NRGBA, tf font.Typeface, lines int) D {
+	return t.written(gtx, s, size, c, font.Font{Typeface: tf}, lines)
+}
+
+// written is label for any font: a bold one, for one.
+func (t *Theme) written(gtx C, s string, size unit.Sp, c color.NRGBA, f font.Font, lines int) D {
 	l := widget.Label{MaxLines: lines, Truncator: "…"}
-	return l.Layout(gtx, t.Shaper, font.Font{Typeface: tf}, size, s, ink(gtx, c))
+	return l.Layout(gtx, t.Shaper, f, size, s, ink(gtx, c))
 }
 
 // marked draws text as label does, with the marker's yellow behind the

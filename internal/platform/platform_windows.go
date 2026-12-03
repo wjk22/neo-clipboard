@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"crypto/rand"
 	"errors"
 	"os"
 	"os/exec"
@@ -219,25 +220,31 @@ func global(b []byte) (uintptr, error) {
 
 // SetClipboardText puts text on the clipboard; see SetClipboard.
 func SetClipboardText(text string, private bool) error {
-	return SetClipboard(Clip{Text: text, Private: private})
+	_, err := SetClipboard(Clip{Text: text, Private: private})
+	return err
 }
 
 // SetClipboard puts a text, files or a picture on the clipboard with nclip's
 // own marker, so the watcher doesn't record it a second time. Private also
 // sets the flags that keep it out of Windows' clipboard history and cloud
-// clipboard and out of other clipboard managers.
-func SetClipboard(c Clip) error {
-	forms := clipForms(c)
+// clipboard and out of other clipboard managers. It returns the mark this
+// write has on the clipboard.
+func SetClipboard(c Clip) (Mark, error) {
+	var mark Mark
+	if _, err := rand.Read(mark[:]); err != nil {
+		return mark, err
+	}
+	forms := clipForms(c, mark)
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	if err := openClipboard(0); err != nil {
-		return err
+		return mark, err
 	}
 	defer pCloseClipboard.Call()
 	if ok, _, err := pEmptyClipboard.Call(); ok == 0 {
-		return err
+		return mark, err
 	}
-	return publish(forms, func(f form) error {
+	return mark, publish(forms, func(f form) error {
 		h, err := global(f.bytes)
 		if err != nil {
 			return err
@@ -250,15 +257,35 @@ func SetClipboard(c Clip) error {
 	}, func() { pEmptyClipboard.Call() })
 }
 
-// clipForms are the forms a Clip goes onto the clipboard in. nclip's marker
-// and what keeps a private copy out of other histories come first, the
-// content last: nothing readable is there before them.
-func clipForms(c Clip) []form {
+// clipboardMark is the mark of nclip's write that is on the clipboard, if
+// what is there is one.
+func clipboardMark() (mark Mark, ok bool) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := openClipboard(0); err != nil {
+		return mark, false
+	}
+	defer pCloseClipboard.Call()
+	if !available(fmtOwn()) {
+		return mark, false
+	}
+	b := data(fmtOwn())
+	if len(b) < len(mark) { // Windows may hand out more bytes than were put in, never fewer
+		return mark, false
+	}
+	return Mark(b[:len(mark)]), true
+}
+
+// clipForms are the forms a Clip goes onto the clipboard in. nclip's marker,
+// which holds the write's mark, and what keeps a private copy out of other
+// histories come first, the content last: nothing readable is there before
+// them.
+func clipForms(c Clip, mark Mark) []form {
 	text := func(s string) form {
 		u := utf16.Encode([]rune(s + "\x00"))
 		return form{cfUnicodeText, unsafe.Slice((*byte)(unsafe.Pointer(&u[0])), len(u)*2)}
 	}
-	forms := []form{{fmtOwn(), []byte{1}}}
+	forms := []form{{fmtOwn(), mark[:]}}
 	if c.Private {
 		// What Windows' clipboard history and cloud clipboard look for, and
 		// what other clipboard managers do.

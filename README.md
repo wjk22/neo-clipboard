@@ -51,7 +51,7 @@ What you type in lower case is the search, with the same words, `#tags`, `@copie
 
 | | |
 | --- | --- |
-| **Tab** | switch between one plain line per entry and two columns: the content on two lines, beside it the number, type, date and time, and the tags. nclip remembers your choice. |
+| **Tab** | switch between one plain line per entry and two columns: the content on two lines, beside it the number in bold, the type, date and time, and the tags. The type word has its colour: picture magenta, link cyan, file blue, secret red. nclip remembers your choice. |
 | **Shift+P** | preview the whole entry: text with syntax colouring, a picture at full size. ↑ ↓ go to the previous and next entry, PgUp PgDn scroll, Esc goes back. |
 | **Shift+D** | details: the exact time, the program, the window, the size, a picture's file, who copied it, its number and tags |
 | **Shift+T** | tag it: type tags in the line that opens, Tab completes tags you used before, Enter adds them |

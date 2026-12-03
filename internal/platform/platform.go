@@ -78,6 +78,10 @@ type Clip struct {
 	Private bool     // keep it out of Windows' clipboard history and other clipboard managers
 }
 
+// Mark tells one write of nclip to the clipboard from every other: random
+// bytes that are on the clipboard as the content of nclip's marker.
+type Mark [16]byte
+
 // form is one of the forms in which something is on the clipboard: a
 // clipboard format and the bytes in it.
 type form struct {
@@ -101,22 +105,25 @@ func publish(forms []form, set func(form) error, empty func()) error {
 // typing is what pasting asks of the desktop. Windows answers in nclipd; the
 // tests have a desktop of their own.
 type typing struct {
-	held     func() bool    // Ctrl, Shift, Alt or the Windows key is down
-	front    func() uintptr // the window in front
-	sequence func() uint32  // counts the changes of the clipboard
-	own      func() bool    // what is on the clipboard carries nclip's marker
-	send     func() error   // types Ctrl+V into the window in front
+	held     func() bool     // Ctrl, Shift, Alt or the Windows key is down
+	front    func() uintptr  // the window in front
+	sequence func() uint32   // counts the changes of the clipboard
+	mine     func(Mark) bool // what is on the clipboard is nclip's write with this mark
+	send     func() error    // types Ctrl+V into the window in front
 	wait     func(time.Duration)
 }
 
 // paste types Ctrl+V into the target window, if everything is still as it
-// was when the entry went onto the clipboard under the given sequence number:
-// the target in front, the clipboard untouched, no key held that would make
-// another shortcut of Ctrl+V. Otherwise it types nothing and says why; the
+// was when the entry went onto the clipboard: the target in front, the
+// clipboard untouched, no key held that would make another shortcut of
+// Ctrl+V. The clipboard is untouched if it still holds the write with the
+// given mark and has not changed since the given sequence number was read.
+// The number alone would not do: another nclip can write between this one's
+// write and the reading of the number, and the number would be that one's. Otherwise it types nothing and says why; the
 // entry is on the clipboard then. It looks at the last moment before it
 // types. Windows gives no way to type into one window only, so a window that
 // comes to the front in that very instant can still get the keys.
-func (t typing) paste(target uintptr, sequence uint32) error {
+func (t typing) paste(target uintptr, sequence uint32, mark Mark) error {
 	for tries := 0; t.held(); tries++ {
 		if tries == 70 {
 			return errors.New("a key was still held down, so nothing was typed; the entry is on the clipboard")
@@ -129,7 +136,7 @@ func (t typing) paste(target uintptr, sequence uint32) error {
 		return errors.New("a key was pressed meanwhile, so nothing was typed; the entry is on the clipboard")
 	case t.front() != target:
 		return errors.New("another window came to the front, so nothing was typed; the entry is on the clipboard")
-	case t.sequence() != sequence || !t.own():
+	case t.sequence() != sequence || !t.mine(mark):
 		return errors.New("the clipboard was changed meanwhile, so nothing was typed")
 	}
 	return t.send()

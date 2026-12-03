@@ -10,7 +10,7 @@ func TestClipFormsContentLast(t *testing.T) {
 		"files":   {Files: []string{`C:\\a.txt`}, Private: true},
 		"picture": {PNG: []byte("not a picture"), Private: true},
 	} {
-		forms := clipForms(c)
+		forms := clipForms(c, Mark{7})
 		want := []uintptr{fmtOwn(), fmtExclude(), fmtCanInclude(), fmtCanUpload(), fmtViewerIgnore()}
 		if len(forms) <= len(want) {
 			t.Fatalf("%s: %d forms", name, len(forms))
@@ -27,7 +27,7 @@ func TestClipFormsContentLast(t *testing.T) {
 		}
 	}
 	// What is not private carries the marker alone, first.
-	if forms := clipForms(Clip{Text: "plain"}); len(forms) != 2 || forms[0].format != fmtOwn() || forms[1].format != cfUnicodeText {
+	if forms := clipForms(Clip{Text: "plain"}, Mark{7}); len(forms) != 2 || forms[0].format != fmtOwn() || forms[1].format != cfUnicodeText {
 		t.Errorf("plain text: %v", forms)
 	}
 }

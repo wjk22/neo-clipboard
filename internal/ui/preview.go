@@ -282,11 +282,12 @@ func read(file string) (image.Image, error) {
 
 func (u *UI) picture(gtx C, e store.Entry) D {
 	t, m := u.Theme, u.M
-	// This one, and the ones the arrows lead to.
+	// This one, and the ones the arrows lead to. Not a secret one among
+	// them: its file is read when Shift+R has shown it.
 	ids := []int64{e.ID}
 	pic := u.pics.get(e, m.Store.Path(e), u.Invalidate)
 	for _, i := range []int{m.Selected - 1, m.Selected + 1} {
-		if i >= 0 && i < len(m.Entries) && m.Entries[i].Kind == store.Picture {
+		if i >= 0 && i < len(m.Entries) && m.Entries[i].Kind == store.Picture && !m.Hidden(m.Entries[i]) {
 			u.pics.get(m.Entries[i], m.Store.Path(m.Entries[i]), u.Invalidate)
 			ids = append(ids, m.Entries[i].ID)
 		}
