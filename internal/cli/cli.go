@@ -553,7 +553,7 @@ func (r *run) original(s *store.Store, e store.Entry) int {
 	case r.o.text || r.o.image:
 		return r.misuse(errors.New("-b gives the entry as it is; leave out --text and --image"))
 	case r.OutTerminal && r.o.out == "":
-		return r.fail(fmt.Errorf("-b gives the bytes of entry %s as they are, and they are not for a terminal; send them into a file: add > file, or -o file", store.Number(e.ID)))
+		return r.fail(fmt.Errorf("-b gives entry %s as bytes, for a file: add > file, or -o file", store.Number(e.ID)))
 	case e.Secret() && !r.o.reveal:
 		return r.fail(fmt.Errorf("entry %s is secret; --reveal gives it", store.Number(e.ID)))
 	case e.Kind != store.Picture:

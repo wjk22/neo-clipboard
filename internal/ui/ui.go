@@ -29,7 +29,7 @@ type UI struct {
 
 	// What the program around the popup does for it.
 	Paste      func(store.Entry) // Enter: paste this entry where the popup was called from
-	PasteText  func(store.Entry) // Shift+Enter: paste what is written in this picture; any other entry as Enter does
+	PasteText  func(store.Entry) // Shift+Enter: paste the text alone: of a picture what is written in it, of a rich copy its plain text
 	Hide       func()            // Esc on the list
 	Remember   func()            // the view or the persona changed
 	Invalidate func()            // draw again: a picture has been read
@@ -295,8 +295,8 @@ func (u *UI) key(gtx C, k key.Event) {
 	}
 }
 
-// paste pastes the selected entry, or with Shift what is written in it if
-// it is a picture; unless the list is not what the search field asks for:
+// paste pastes the selected entry, or with Shift its text alone: what is
+// written in a picture, the plain text of a rich copy; unless the list is not what the search field asks for:
 // then there is nothing this search has found.
 func (u *UI) paste(written bool) {
 	e, ok := u.M.Current()
@@ -677,7 +677,7 @@ func (u *UI) foot(gtx C) D {
 		if _, offers := m.Completion(); len(offers) > 0 {
 			words = "#" + strings.Join(offers, "  #") + "      "
 		}
-		words += "Tab complete   Enter tag   Esc cancel"
+		words += "Tab complete   Enter save   Esc cancel"
 	case m.Mode == popup.List:
 		words = "Enter paste   Shift+Enter paste text   Tab view   Shift+Tab persona   Shift+P preview   Shift+D details   Shift+T tag   Shift+R reveal   Esc close"
 	default:

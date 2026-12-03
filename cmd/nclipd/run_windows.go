@@ -418,8 +418,8 @@ type asked struct {
 }
 
 // pasteText is called by the popup for Shift+Enter: of a picture, what is
-// written in it is pasted, as a text and as safely as Enter pastes. Any other
-// entry is pasted as Enter does. A picture that was not looked at yet is
+// written in it is pasted, as a text and as safely as Enter pastes; of a text,
+// the plain text without its HTML and RTF. A picture that was not looked at yet is
 // read right now, and its text is pasted when that is done, if the popup is
 // still where it was then: the same search, the same picture selected, the
 // same view. Shift+Enter again meanwhile does not read it a second time; it
