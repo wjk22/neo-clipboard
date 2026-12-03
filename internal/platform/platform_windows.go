@@ -258,14 +258,21 @@ func SetClipboard(c Clip) (Mark, error) {
 }
 
 // mine reports whether what is on the clipboard is nclip's write with a
-// mark: nil if it is. It does not wait for the clipboard. If another program
-// holds it in this moment, the answer is no: a paste is not to stand still
-// between its last look at the desktop and its keys.
+// mark: nil if it is. Right after a write, those who watch the clipboard
+// open it for a moment each: Windows' own history, other clipboard managers,
+// nclipd's watcher. That moment is waited out, and not much more: after a
+// sixth of a second the answer is no.
 func mine(mark Mark) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	if ok, _, _ := pOpenClipboard.Call(0); ok == 0 {
-		return errors.New("another program held the clipboard in that moment, so nothing was typed; the entry is on the clipboard")
+	for tries := 0; ; tries++ {
+		if ok, _, _ := pOpenClipboard.Call(0); ok != 0 {
+			break
+		}
+		if tries == 15 {
+			return errors.New("another program held the clipboard, so nothing was typed; the entry is on the clipboard")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	defer pCloseClipboard.Call()
 	if !available(fmtOwn()) {

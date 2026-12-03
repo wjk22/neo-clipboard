@@ -265,7 +265,7 @@ func TestPasteTypesIntoTheTargetOnly(t *testing.T) {
 		// read: the number is that write's, and so is the mark.
 		"another nclip's write": {front: target, sequence: 7, mark: theirs},
 		"keys held on":          {front: target, sequence: 7, mark: ours, held: 1000},
-		// The mark can't be read right now: it is not waited for.
+		// The mark can't be read: another program keeps the clipboard open.
 		"the clipboard is held by another program": {front: target, sequence: 7, mark: ours, busy: true},
 	} {
 		if name == "another window in front" {
@@ -281,8 +281,9 @@ func TestPasteTypesIntoTheTargetOnly(t *testing.T) {
 	if err := d.typing().paste(target, 7, ours); err == nil || len(d.typed) != 0 {
 		t.Errorf("a key pressed meanwhile: %v, typed into %v", err, d.typed)
 	}
-	// Reading the mark takes a moment. What changes in that moment is seen:
-	// the mark was this write's, and still nothing is typed.
+	// Reading the mark can take a moment, while another program has the
+	// clipboard open. What changes in that moment is seen: the mark was this
+	// write's, and still nothing is typed.
 	for name, change := range map[string]func(d *pasteDesk){
 		"another window came to the front": func(d *pasteDesk) { d.front = other },
 		"a key was pressed":                func(d *pasteDesk) { d.held = 1 },

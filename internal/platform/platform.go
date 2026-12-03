@@ -122,9 +122,10 @@ type typing struct {
 // write and the reading of the number, and the number would be that one's.
 // Otherwise it types nothing and says why.
 //
-// The mark is read first, because reading it opens the clipboard, which
-// takes a moment. The keys, the window in front and the sequence number are
-// looked at after it, and nothing comes between them and the typing.
+// The mark is read first, because reading it opens the clipboard, and that
+// can take a moment while another program has it open. The keys, the window
+// in front and the sequence number are looked at after it, and nothing
+// comes between them and the typing.
 // Windows gives no way to type into one window only, so a window that comes
 // to the front in that very instant can still get the keys.
 func (t typing) paste(target uintptr, sequence uint32, mark Mark) error {
