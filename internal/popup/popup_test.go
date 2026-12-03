@@ -717,3 +717,26 @@ func TestSpot(t *testing.T) {
 		}
 	}
 }
+
+// The preview and the details show one entry. When the list has none left,
+// as after Shift+Tab to a persona that copied nothing, the popup is back on
+// the list, which says that nothing was found.
+func TestNoEntryLeftToShow(t *testing.T) {
+	for _, letter := range "PD" {
+		m, s := open(t)
+		add(t, s, store.New{Content: "a note"})
+		m.Open([]string{"wojtek-work", "wojtek-private"})
+		m.Command(letter)
+		if m.Mode == List {
+			t.Fatalf("%c did not leave the list", letter)
+		}
+		m.CyclePersona() // wojtek-work, who copied the note
+		if m.Mode == List || len(m.Entries) != 1 {
+			t.Fatalf("%c with an entry to show: mode %v, %d entries", letter, m.Mode, len(m.Entries))
+		}
+		m.CyclePersona() // wojtek-private, who copied nothing
+		if m.Mode != List || len(m.Entries) != 0 {
+			t.Errorf("%c with nothing to show: mode %v, %d entries", letter, m.Mode, len(m.Entries))
+		}
+	}
+}

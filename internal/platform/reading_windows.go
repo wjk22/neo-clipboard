@@ -145,6 +145,7 @@ func newReader() (*reader, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer engines.release()
 	r := &reader{}
 	if r.bitmaps, err = factory("Windows.Graphics.Imaging.SoftwareBitmap", &iidSoftwareBitmapStatics); err != nil {
 		return nil, err

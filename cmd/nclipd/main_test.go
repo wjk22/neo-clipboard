@@ -90,24 +90,25 @@ func TestReadingPictures(t *testing.T) {
 	if strings.Join(order, " | ") != "says: old | says: Größe | says:  | unreadable" {
 		t.Errorf("read in this order: %v", order)
 	}
-	// A picture in which nothing is written was looked at, and has no text.
-	// One that could not be read, or whose file is gone, was not looked at:
-	// that is not the same, and an AI's list has only the first kind.
+	// A picture in which nothing is written was looked at, and has no text;
+	// so was one whose file is gone, which nobody can read any more. One
+	// that Windows failed on was not looked at: that is not the same, and
+	// an AI's list does not have it.
 	for id, want := range map[int64]struct {
 		read bool
 		text string
-	}{newest.ID: {true, "Größe"}, blank.ID: {true, ""}, old.ID: {true, "old"}, bad.ID: {false, ""}, gone.ID: {false, ""}} {
+	}{newest.ID: {true, "Größe"}, blank.ID: {true, ""}, old.ID: {true, "old"}, bad.ID: {false, ""}, gone.ID: {true, ""}} {
 		if e, _ := s.Get(id); e.Read != want.read || e.Text != want.text {
 			t.Errorf("picture %d: read %v, text %q, want %v", id, e.Read, e.Text, want)
 		}
 	}
 	forAIs, _ := s.Find(store.Filter{HideSecret: true, HideUnread: true})
-	if len(forAIs) != 3 {
-		t.Errorf("an AI's list has %d of the five pictures, want the three that were read", len(forAIs))
+	if len(forAIs) != 4 {
+		t.Errorf("an AI's list has %d of the five pictures, want all but the one Windows failed on", len(forAIs))
 	}
 	// What went wrong is logged by number, and nothing of what was read.
-	if out := logged.String(); !strings.Contains(out, "picture "+store.Number(bad.ID)+" was not read") ||
-		!strings.Contains(out, "picture "+store.Number(gone.ID)+" was not read") || strings.Contains(out, "Größe") || strings.Contains(out, "old") {
+	if out := logged.String(); strings.Count(out, "picture "+store.Number(bad.ID)+" was not read") != 1 ||
+		strings.Contains(out, "Größe") || strings.Contains(out, "old") {
 		t.Errorf("the log: %q", out)
 	}
 
@@ -118,9 +119,6 @@ func TestReadingPictures(t *testing.T) {
 	}
 	if e, _ := s.Get(bad.ID); !e.Read || strings.Join(order, " | ") != "unreadable" {
 		t.Errorf("tried again: read %v, asked for %v", e.Read, order)
-	}
-	if e, _ := s.Get(gone.ID); e.Read {
-		t.Error("a picture whose file is gone counts as looked at")
 	}
 
 	// A computer where Windows has no text recognition for any language can

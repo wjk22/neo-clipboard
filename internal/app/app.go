@@ -292,15 +292,20 @@ var ErrNoReader = platform.ErrNoReader
 //
 // A picture that can't be read stays one that was not looked at: it is
 // tried again another time, and until then it is kept from AIs, as a
-// picture is that nobody has read yet. Only on a computer where Windows has
-// no text recognition at all is that different. There no picture can ever
-// be read, so the picture is noted as looked at, without text, and
-// ErrNoReader comes back with it to say why it has none.
+// picture is that nobody has read yet. Two cases are different, because
+// trying again can never help. A picture whose file is gone has nothing
+// left to read, or to give to anyone: it is noted as looked at, without
+// text. And on a computer where Windows has no text recognition at all, no
+// picture can ever be read: there too it is noted as looked at, without
+// text, and ErrNoReader comes back with it to say why it has none.
 func ReadPicture(s *store.Store, e store.Entry, recognize func(png []byte) (string, error)) (store.Entry, error) {
 	if e.Kind != store.Picture || e.Read {
 		return e, nil
 	}
 	png, err := os.ReadFile(s.Path(e))
+	if errors.Is(err, os.ErrNotExist) {
+		return s.SetText(e.ID, "")
+	}
 	if err != nil {
 		return e, err
 	}

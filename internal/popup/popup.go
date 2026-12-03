@@ -111,6 +111,9 @@ func (m *Model) reload() {
 		if found, err = m.Store.Find(f); err == nil {
 			m.Entries, m.more, m.Selected, m.Note, m.stale = found, len(found) == page, 0, "", false
 			m.words, m.asked = needles(f.Words), f.Tags
+			if len(found) == 0 && (m.Mode == Preview || m.Mode == Details) {
+				m.Mode = List // nothing is left to show of an entry: back to the list, which says so
+			}
 			return
 		}
 	}

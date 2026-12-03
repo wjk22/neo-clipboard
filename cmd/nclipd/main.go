@@ -143,9 +143,9 @@ func reading(home string, args []string) int {
 // read reads the text in the pictures that were not looked at yet, the
 // newest first, one at a time, each once, and stores it; or in the one
 // picture named. A picture that can't be read stays as it is, not looked
-// at: the next run tries it again, and until one reads it, it is kept from
-// AIs. What is written to the log names the picture by its number and never
-// says what is in it.
+// at, and this run goes on to the older ones: the next run tries it again,
+// and until one reads it, it is kept from AIs. What is written to the log
+// names the picture by its number and never says what is in it.
 //
 // On a computer where Windows has no text recognition for any language, the
 // pictures are noted as looked at, without text, and ErrNoReader is returned

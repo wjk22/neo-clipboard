@@ -47,15 +47,16 @@ type daemon struct {
 	model   *popup.Model
 	ui      *ui.UI
 	theme   *ui.Theme
-	window  *gio.Window // nil until the popup is first asked for
-	hwnd    uintptr     // the window's handle; 0 while it is being made
-	shown   bool        // the popup is up, or coming up
-	uses    int         // counts the popup's uses; what was asked of the window for an earlier one is dropped
-	focused bool        // the popup has the keyboard
-	pasting bool        // an entry is on its way into the window the popup was called from
-	target  uintptr     // the window the popup was called from: where Enter pastes
-	lost    time.Time   // when the popup went away because another window was clicked
-	asked   time.Time   // when the popup was first asked for, to say how long its window took
+	window  *gio.Window    // nil until the popup is first asked for
+	hwnd    uintptr        // the window's handle; 0 while it is being made
+	shown   bool           // the popup is up, or coming up
+	uses    int            // counts the popup's uses; what was asked of the window for an earlier one is dropped
+	focused bool           // the popup has the keyboard
+	pasting bool           // an entry is on its way into the window the popup was called from
+	reads   map[int64]bool // the pictures that are being read for Shift+Enter
+	target  uintptr        // the window the popup was called from: where Enter pastes
+	lost    time.Time      // when the popup went away because another window was clicked
+	asked   time.Time      // when the popup was first asked for, to say how long its window took
 
 	// The preview's window, beside the popup's: as large as what it shows.
 	at       image.Point     // where the mouse pointer was when the popup was called
@@ -417,6 +418,13 @@ func (d *daemon) pasteText(e store.Entry) {
 		d.model.Note = "There is no text in this picture."
 	case errors.Is(err, errNoText):
 		d.model.Note = readingNote
+		if d.reads[e.ID] {
+			return // asked for a moment ago, and on its way
+		}
+		if d.reads == nil {
+			d.reads = map[int64]bool{}
+		}
+		d.reads[e.ID] = true
 		uses, spot := d.uses, d.model.Spot()
 		go func() {
 			err := readRun(0, store.Number(e.ID))
@@ -424,6 +432,7 @@ func (d *daemon) pasteText(e store.Entry) {
 			d.mu.Lock()
 			defer d.redraw() // after the lock is let go
 			defer d.mu.Unlock()
+			delete(d.reads, e.ID)
 			if got == nil {
 				d.model.Replace(read)
 			}
@@ -503,7 +512,7 @@ func (d *daemon) preview() {
 // away takes the preview's window away, noting where it was left; d.mu is
 // held.
 func (d *daemon) away() {
-	d.want = image.Point{}
+	d.want, d.carried = image.Point{}, false
 	if hwnd := d.bhwnd; hwnd != 0 {
 		d.moves.do(func() { d.unplace(hwnd) })
 	}
