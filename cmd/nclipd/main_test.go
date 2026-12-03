@@ -17,25 +17,34 @@ func TestEcho(t *testing.T) {
 	at := time.Date(2026, 12, 2, 19, 35, 40, 0, time.Local)
 	snip := store.New{Kind: store.Picture, PNG: []byte("a snip")}
 	text := store.New{Kind: store.Text, Content: "a snip"}
+	large := store.New{Kind: store.Picture, PNG: []byte("a large picture")}
 	var seen echo
 	for i, c := range []struct {
-		after time.Duration
+		after time.Duration // since nclip was done with the copy before
 		n     store.New
+		took  time.Duration // how long nclip is busy with this one
 		again bool
 	}{
-		{0, snip, false},
-		{180 * time.Millisecond, snip, true},  // the Snipping Tool's second write
-		{300 * time.Millisecond, snip, true},  // and a third counts from the second
-		{2 * time.Second, snip, false},        // the same picture copied again later
-		{100 * time.Millisecond, text, false}, // something else, right away
-		{100 * time.Millisecond, snip, false},
-		{100 * time.Millisecond, text, false}, // only the copy just before counts
+		{0, snip, 0, false},
+		{180 * time.Millisecond, snip, 0, true},  // the Snipping Tool's second write
+		{300 * time.Millisecond, snip, 0, true},  // and a third counts from the second
+		{2 * time.Second, snip, 0, false},        // the same picture copied again later
+		{100 * time.Millisecond, text, 0, false}, // something else, right away
+		{100 * time.Millisecond, snip, 0, false},
+		{100 * time.Millisecond, text, 0, false}, // only the copy just before counts
+		// A large picture on a busy computer: its second write waited in
+		// line while the first was stored, and is still the same copy.
+		{5 * time.Second, large, 2500 * time.Millisecond, false},
+		{120 * time.Millisecond, large, 2500 * time.Millisecond, true},
+		{3 * time.Second, large, 0, false}, // copied again by hand
 	} {
 		at = at.Add(c.after)
 		c.n.At = at
 		if got := seen.again(c.n); got != c.again {
 			t.Errorf("copy %d: again = %v", i, got)
 		}
+		at = at.Add(c.took)
+		seen.done(at)
 	}
 }
 
@@ -177,6 +186,18 @@ func TestWhatGoesOntoTheClipboard(t *testing.T) {
 	}
 	if _, clip, err := onto(s, note.ID, true); err != nil || clip.Text != "a note" || clip.Private {
 		t.Errorf("a text with Shift: %+v %v", clip, err)
+	}
+	if _, clip, err := onto(s, note.ID, false); clip.HTML != nil || clip.RTF != nil {
+		t.Errorf("a plain text has other forms: %+v %v", clip, err)
+	}
+	// A piece of a table goes back with its HTML and RTF on Enter, and as
+	// its plain text alone on Shift+Enter.
+	table := add(store.New{Content: "a\tb", HTML: []byte("<table>"), RTF: []byte(`{\rtf1}`)})
+	if _, clip, err := onto(s, table.ID, false); err != nil || clip.Text != "a\tb" || string(clip.HTML) != "<table>" || string(clip.RTF) != `{\rtf1}` || clip.Private {
+		t.Errorf("a table: %+v %v", clip, err)
+	}
+	if _, clip, err := onto(s, table.ID, true); err != nil || clip.Text != "a\tb" || clip.HTML != nil || clip.RTF != nil {
+		t.Errorf("a table with Shift: %+v %v", clip, err)
 	}
 	if _, clip, err := onto(s, token.ID, false); err != nil || !clip.Private || !strings.HasPrefix(clip.Text, "ghp_") {
 		t.Errorf("a secret: private %v, %v", clip.Private, err)

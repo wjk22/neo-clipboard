@@ -79,7 +79,7 @@ func entry(c platform.Copy, copier string, at time.Time) store.New {
 	case len(c.Files) > 0:
 		n.Kind, n.Content = store.File, strings.Join(c.Files, "\n")
 	case c.Text != "":
-		n.Kind, n.Content = store.Classify(c.Text, c.Marked), c.Text
+		n.Kind, n.Content, n.HTML, n.RTF = store.Classify(c.Text, c.Marked), c.Text, c.HTML, c.RTF
 	default:
 		n.Kind, n.PNG, n.Width, n.Height = store.Picture, c.PNG, c.Width, c.Height
 	}
@@ -90,23 +90,31 @@ func entry(c platform.Copy, copier string, at time.Time) store.New {
 // the clipboard a second time a moment later (the Snipping Tool does, with
 // every snip); that is one copy, not two. Copying the same thing again by
 // hand, however soon, takes longer than this and stays its own entry.
+//
+// The moment is counted from when nclip was done with the first: a large
+// picture can take it a second or two on a busy computer, and the second
+// write waits in line all that time.
 type echo struct {
-	sum [sha256.Size]byte
-	at  time.Time
+	sum   [sha256.Size]byte
+	until time.Time // the same again before this is the same copy
 }
 
 const echoWithin = time.Second
 
+// again reports whether a copy is the one before it, arriving twice.
 func (e *echo) again(n store.New) bool {
 	h := sha256.New()
 	h.Write([]byte(n.Kind + "\x00" + n.Content + "\x00"))
 	h.Write(n.PNG)
 	var sum [sha256.Size]byte
 	h.Sum(sum[:0])
-	again := sum == e.sum && n.At.Sub(e.at) < echoWithin
-	e.sum, e.at = sum, n.At
+	again := sum == e.sum && n.At.Before(e.until)
+	e.sum = sum
 	return again
 }
+
+// done notes when nclip was done with the copy last asked about.
+func (e *echo) done(at time.Time) { e.until = at.Add(echoWithin) }
 
 // How nclipd --read ends.
 const (
@@ -191,7 +199,8 @@ func read(s *store.Store, only int64, recognize func(png []byte) (string, error)
 var errNoText = errors.New("there is no text in this picture")
 
 // onto says what Enter puts on the clipboard for an entry, and with written
-// what Shift+Enter puts there: of a picture, the text that is written in it.
+// what Shift+Enter puts there, the text of it: of a picture what is written
+// in it, of a piece of a table or a document its plain text alone.
 //
 // It goes by the entry as the history has it now, which it returns, and not
 // as the popup read it when it came up: a picture may have been read since
@@ -217,8 +226,15 @@ func onto(s *store.Store, id int64, written bool) (store.Entry, platform.Clip, e
 		}
 	case e.Kind == store.File:
 		clip.Files = strings.Split(e.Content, "\n")
-	default:
+	case written:
 		clip.Text = e.Content
+	default:
+		// A piece of a table or a document goes back as it came: with its
+		// HTML and RTF, for the programs that make a table of them again.
+		clip.Text = e.Content
+		if clip.HTML, clip.RTF, err = s.Rich(e.ID); err != nil {
+			return e, clip, err
+		}
 	}
 	return e, clip, nil
 }

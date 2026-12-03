@@ -48,14 +48,20 @@ const SecretTag = "secret"
 const (
 	dbName    = "history.db"
 	imagesDir = "images"
-	schema    = 2
+	schema    = 3
 )
+
+// MaxText is the longest text the history keeps, in bytes of UTF-8: 1 MB. A
+// longer one is not recorded, whether it was copied or came through a pipe.
+const MaxText = 1 << 20
 
 var (
 	// ErrWrongKey: the database is there but this key doesn't open it.
 	ErrWrongKey = errors.New("the key doesn't open this history")
 	// ErrNotFound: there is no entry with that number.
 	ErrNotFound = errors.New("no such entry")
+	// ErrTooLong: a text is over MaxText.
+	ErrTooLong = errors.New("the text is over 1 MB, and nclip keeps texts up to 1 MB")
 )
 
 // Entry is one copy.
@@ -178,14 +184,21 @@ func (s *Store) init() error {
 		return nil
 	case version > schema:
 		return fmt.Errorf("this history was written by a newer nclip (format %d, this one knows %d)", version, schema)
-	case version == 1:
-		// Format 2 has the text of pictures.
-		_, err := s.db.Exec(`
-			BEGIN IMMEDIATE;
-			ALTER TABLE entries ADD COLUMN text TEXT;
-			PRAGMA user_version=2;
-			COMMIT`)
-		return err
+	case version > 0:
+		// An older history is brought up one format at a time. Format 2 has
+		// the text of pictures; format 3 has the HTML and RTF a copy came
+		// with beside its text.
+		steps := map[int]string{
+			1: `ALTER TABLE entries ADD COLUMN text TEXT`,
+			2: `ALTER TABLE entries ADD COLUMN html BLOB; ALTER TABLE entries ADD COLUMN rtf BLOB`,
+		}
+		for ; version < schema; version++ {
+			if _, err := s.db.Exec(`BEGIN IMMEDIATE; ` + steps[version] + `; PRAGMA user_version=` + strconv.Itoa(version+1) + `; COMMIT`); err != nil {
+				s.db.Exec(`ROLLBACK`)
+				return err
+			}
+		}
+		return nil
 	}
 	_, err := s.db.Exec(`
 		BEGIN IMMEDIATE;
@@ -202,7 +215,9 @@ func (s *Store) init() error {
 			width   INTEGER NOT NULL DEFAULT 0,
 			height  INTEGER NOT NULL DEFAULT 0,
 			hash    BLOB NOT NULL,                     -- SHA-256 of the content: finds earlier copies, for their tags
-			text    TEXT                               -- what is written in a picture; NULL until it was looked at
+			text    TEXT,                              -- what is written in a picture; NULL until it was looked at
+			html    BLOB,                              -- the copy as "HTML Format", if it came with one
+			rtf     BLOB                               -- the copy as "Rich Text Format", if it came with one
 		);
 		CREATE INDEX IF NOT EXISTS entries_at ON entries(at);
 		CREATE INDEX IF NOT EXISTS entries_hash ON entries(hash);
@@ -234,6 +249,8 @@ type New struct {
 	PNG     []byte // a picture's file content
 	Width   int
 	Height  int
+	HTML    []byte   // a text as the clipboard's "HTML Format", if the copy came with one
+	RTF     []byte   // and as "Rich Text Format"
 	Tags    []string // tags given with the copy, without the #
 	Secret  bool     // something marked it as confidential
 }
@@ -266,8 +283,11 @@ func CleanTag(tag string) (string, error) {
 }
 
 // Add stores a copy as a new entry. Tags that earlier copies of the same
-// content carry go onto the new one.
+// content carry go onto the new one. A text over MaxText is not stored.
 func (s *Store) Add(n New) (Entry, error) {
+	if len(n.Content) > MaxText {
+		return Entry{}, ErrTooLong
+	}
 	e := Entry{
 		At: n.At.Truncate(time.Millisecond), Kind: n.Kind, Copier: strings.ToLower(n.Copier),
 		App: n.App, Title: n.Title, Content: n.Content, Width: n.Width, Height: n.Height,
@@ -322,8 +342,15 @@ func (s *Store) Add(n New) (Entry, error) {
 	if err := rows.Close(); err != nil {
 		return Entry{}, err
 	}
-	res, err := tx.Exec(`INSERT INTO entries(at, kind, copier, app, title, content, lines, width, height, hash)
-		VALUES(?,?,?,?,?,?,?,?,?,?)`, e.At.UnixMilli(), e.Kind, e.Copier, e.App, e.Title, e.Content, e.Lines, e.Width, e.Height, hash[:])
+	// A form that is not there is NULL, not an empty value.
+	form := func(b []byte) any {
+		if len(b) == 0 || e.Kind == Picture || e.Kind == File {
+			return nil
+		}
+		return b
+	}
+	res, err := tx.Exec(`INSERT INTO entries(at, kind, copier, app, title, content, lines, width, height, hash, html, rtf)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, e.At.UnixMilli(), e.Kind, e.Copier, e.App, e.Title, e.Content, e.Lines, e.Width, e.Height, hash[:], form(n.HTML), form(n.RTF))
 	if err != nil {
 		return Entry{}, err
 	}
@@ -511,6 +538,17 @@ func (s *Store) Get(id int64) (Entry, error) {
 	return found[0], nil
 }
 
+// Rich returns the HTML and the RTF a copied text came with: what a program
+// like Excel or Word put on the clipboard beside the plain text, kept as it
+// was, to be given back with it. Either is nil if the copy had none.
+func (s *Store) Rich(id int64) (html, rtf []byte, err error) {
+	err = s.db.QueryRow(`SELECT html, rtf FROM entries WHERE id = ?`, id).Scan(&html, &rtf)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrNotFound
+	}
+	return html, rtf, err
+}
+
 // Unread is the newest picture that was not looked at for its text yet;
 // with a number, the newest of those older than that entry.
 func (s *Store) Unread(before int64) (e Entry, found bool, err error) {
@@ -587,6 +625,13 @@ func (s *Store) Tags() ([]string, error) {
 	return out, rows.Err()
 }
 
+// Fixed reports whether a tag, in its stored form, is one that stays on its
+// entry whatever is asked: #app: and #type: say where the entry came from
+// and what it is.
+func Fixed(tag string) bool {
+	return strings.HasPrefix(tag, "app:") || strings.HasPrefix(tag, "type:")
+}
+
 // Tag adds tags to an entry and returns it as it is afterwards.
 func (s *Store) Tag(id int64, tags []string) (Entry, error) {
 	clean := make([]string, len(tags))
@@ -596,9 +641,60 @@ func (s *Store) Tag(id int64, tags []string) (Entry, error) {
 			return Entry{}, err
 		}
 	}
-	// The entry is read inside the transaction that writes: nclip and nclipd
-	// tag the same history, and what one of them did in between, another
-	// tag or a delete, must be seen here.
+	return s.retag(id, func(has []string) ([]string, error) { return append(has, clean...), nil })
+}
+
+// Untag takes tags off an entry and returns it as it is afterwards. #secret
+// comes off like any other tag, and so does a #format: tag that is wrong.
+// #app: and #type: stay. A tag the entry does not have is no error.
+func (s *Store) Untag(id int64, tags []string) (Entry, error) {
+	off := make([]string, len(tags))
+	for i, t := range tags {
+		off[i] = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(t), "#"))
+		if Fixed(off[i]) {
+			return Entry{}, fmt.Errorf("#%s stays: #app: and #type: can't be taken off", off[i])
+		}
+	}
+	return s.retag(id, func(has []string) ([]string, error) {
+		return slices.DeleteFunc(has, func(t string) bool { return slices.Contains(off, t) }), nil
+	})
+}
+
+// SetTags makes the given tags the tags of an entry and returns it as it is
+// afterwards: one it had and that is not among them comes off, #secret
+// too. Its #app: and #type: stay, named or not. A #format: tag it has may
+// stay or go. None of these three kinds can be added, as with Tag.
+func (s *Store) SetTags(id int64, tags []string) (Entry, error) {
+	return s.retag(id, func(has []string) ([]string, error) {
+		var want []string
+		for _, t := range has {
+			if Fixed(t) {
+				want = append(want, t)
+			}
+		}
+		for _, t := range tags {
+			stored := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(t), "#"))
+			if !slices.Contains(has, stored) {
+				var err error
+				if stored, err = CleanTag(t); err != nil {
+					return nil, err
+				}
+			}
+			want = append(want, stored)
+		}
+		return want, nil
+	})
+}
+
+// retag changes the tags of an entry to what change makes of the ones it
+// has, and returns it as it is afterwards. A tag named twice counts once.
+//
+// The entry is read inside the transaction that writes: nclip and nclipd
+// tag the same history, and what one of them did in between, another tag or
+// a delete, must be seen here. The search index follows: a secret's content
+// is not in it, so the content of an entry that is no secret any more is
+// found again, and that of a new secret no longer.
+func (s *Store) retag(id int64, change func(has []string) ([]string, error)) (Entry, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return Entry{}, err
@@ -612,16 +708,27 @@ func (s *Store) Tag(id int64, tags []string) (Entry, error) {
 		return Entry{}, ErrNotFound
 	}
 	e := found[0]
-	for _, t := range clean {
-		if slices.Contains(e.Tags, t) {
-			continue
-		}
-		if _, err := tx.Exec(`INSERT INTO tags(tag, entry) VALUES(?,?)`, t, id); err != nil {
-			return Entry{}, err
-		}
-		e.Tags = append(e.Tags, t)
+	want, err := change(slices.Clone(e.Tags))
+	if err != nil {
+		return Entry{}, err
 	}
-	slices.Sort(e.Tags)
+	slices.Sort(want)
+	want = slices.Compact(want)
+	for _, t := range e.Tags {
+		if !slices.Contains(want, t) {
+			if _, err := tx.Exec(`DELETE FROM tags WHERE tag = ? AND entry = ?`, t, id); err != nil {
+				return Entry{}, err
+			}
+		}
+	}
+	for _, t := range want {
+		if !slices.Contains(e.Tags, t) {
+			if _, err := tx.Exec(`INSERT INTO tags(tag, entry) VALUES(?,?)`, t, id); err != nil {
+				return Entry{}, err
+			}
+		}
+	}
+	e.Tags = want
 	if err := index(tx, e); err != nil {
 		return Entry{}, err
 	}

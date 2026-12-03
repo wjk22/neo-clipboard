@@ -153,7 +153,7 @@ func run(home string, s *store.Store) error {
 		close(d.fonts)
 	}()
 
-	d.desk = &platform.Desk{Copied: d.copied, Open: d.toggle, Menu: d.menu, Trouble: func(what string) { log.Print(what) }}
+	d.desk = &platform.Desk{MaxText: store.MaxText, Copied: d.copied, Open: d.toggle, Menu: d.menu, Trouble: func(what string) { log.Print(what) }}
 	if hotkey, err := platform.ParseHotkey(cfg.Hotkey); err != nil {
 		log.Print("no hotkey: ", err)
 	} else {
@@ -179,8 +179,21 @@ func (d *daemon) copied(c platform.Copy) {
 	if c.Own || d.paused.Load() {
 		return
 	}
-	n := entry(c, app.LoadConfig(d.home).Active, time.Now())
-	if d.seen.again(n) {
+	from := ""
+	if c.App != "" {
+		from = " from " + c.App
+	}
+	if c.TooLong {
+		log.Printf("a text%s is over 1 MB and was not recorded", from)
+		return
+	}
+	for _, form := range c.LeftOut {
+		log.Printf("a text%s was recorded without its %s, which is over %d MB", from, form, platform.RichLimit(store.MaxText)>>20)
+	}
+	n := entry(c, app.LoadConfig(d.home).Active, c.At)
+	again := d.seen.again(n)
+	defer func() { d.seen.done(time.Now()) }()
+	if again {
 		return
 	}
 	if _, err := d.store.Add(n); err != nil {

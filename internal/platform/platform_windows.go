@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"bytes"
 	"crypto/rand"
 	"errors"
 	"os"
@@ -77,6 +78,10 @@ var (
 	fmtCanUpload    = format("CanUploadToCloudClipboard")
 	fmtViewerIgnore = format("Clipboard Viewer Ignore")
 	fmtPNG          = format("PNG")
+	// What Excel, Word and browsers offer beside the plain text: the same
+	// piece with its table, its fonts and its links.
+	fmtHTML = format("HTML Format")
+	fmtRTF  = format("Rich Text Format")
 )
 
 // format is a clipboard format by its name. Windows is asked for its number
@@ -313,6 +318,14 @@ func clipForms(c Clip, mark Mark) []form {
 			forms = append(forms, form{cfDIB, dib})
 		}
 	default:
+		// The forms that say most first, as programs put them there; each
+		// ends with a zero, as a text on the clipboard does.
+		if len(c.HTML) > 0 {
+			forms = append(forms, form{fmtHTML(), append(bytes.Clone(c.HTML), 0)})
+		}
+		if len(c.RTF) > 0 {
+			forms = append(forms, form{fmtRTF(), append(bytes.Clone(c.RTF), 0)})
+		}
 		forms = append(forms, text(c.Text))
 	}
 	return forms
@@ -325,27 +338,65 @@ func available(format uintptr) bool {
 
 // data returns the bytes of one clipboard format; the clipboard must be open.
 func data(format uintptr) []byte {
-	h, _, _ := pGetClipboardData.Call(format)
-	if h == 0 {
-		return nil
-	}
-	size, _, _ := pGlobalSize.Call(h)
-	if size == 0 {
-		return nil
-	}
-	p, _, _ := pGlobalLock.Call(h)
-	if p == 0 {
-		return nil
-	}
-	defer pGlobalUnlock.Call(h)
-	b := make([]byte, size)
-	pRtlMoveMemory.Call(uintptr(unsafe.Pointer(&b[0])), p, size)
+	b, _ := dataUpTo(format, 0)
 	return b
 }
 
+// dataUpTo returns the bytes of one clipboard format, and with a limit above
+// zero no more than that many: more is true if the format holds more. Asking
+// makes the program that copied produce the format, if it has not yet.
+func dataUpTo(format uintptr, limit int) (b []byte, more bool) {
+	h, _, _ := pGetClipboardData.Call(format)
+	if h == 0 {
+		return nil, false
+	}
+	size, _, _ := pGlobalSize.Call(h)
+	if size == 0 {
+		return nil, false
+	}
+	if limit > 0 && size > uintptr(limit) {
+		size, more = uintptr(limit), true
+	}
+	p, _, _ := pGlobalLock.Call(h)
+	if p == 0 {
+		return nil, false
+	}
+	defer pGlobalUnlock.Call(h)
+	b = make([]byte, size)
+	pRtlMoveMemory.Call(uintptr(unsafe.Pointer(&b[0])), p, size)
+	return b, more
+}
+
+// rich returns a text's HTML or RTF form without the zero at its end, or
+// nil if the copy has none; tooLong if it is over the limit, and then it is
+// left out: half a table is no table.
+func rich(format uintptr, limit int) (b []byte, tooLong bool) {
+	if !available(format) {
+		return nil, false
+	}
+	// One byte more than may be kept tells a form at the limit from one over it.
+	most := 0
+	if limit > 0 {
+		most = limit + 1
+	}
+	b, _ = dataUpTo(format, most)
+	if b = upToZero(b); limit > 0 && len(b) > limit {
+		return nil, true
+	}
+	if len(b) == 0 {
+		return nil, false
+	}
+	return b, false
+}
+
 // read takes what is on the clipboard now. ok is false if there is nothing
-// nclip keeps.
-func read(hwnd uintptr) (c Copy, ok bool) {
+// nclip keeps. With a limit above zero, a text of more bytes of UTF-8 than
+// that is not taken: TooLong says so, and nothing else of the copy is asked
+// for. Only when the text is taken are its HTML and RTF asked for: a program
+// like Excel makes them when they are asked for, which takes it long for a
+// large piece.
+func read(hwnd uintptr, limit int) (c Copy, ok bool) {
+	c.At = time.Now()
 	if err := openClipboard(hwnd); err != nil {
 		return c, false
 	}
@@ -374,13 +425,36 @@ func read(hwnd uintptr) (c Copy, ok bool) {
 				return
 			}
 		}
-		if b := data(cfUnicodeText); b != nil {
+		// A text of limit bytes has at most limit characters of two bytes
+		// each on the clipboard, and the zero behind them. More than that
+		// is not read: a text that has no end within them is too long.
+		most := 0
+		if limit > 0 {
+			most = 2 * (limit + 1)
+		}
+		if b, _ := dataUpTo(cfUnicodeText, most); b != nil {
 			u := make([]uint16, len(b)/2)
+			ended := false
 			for i := range u {
 				u[i] = uint16(b[2*i]) | uint16(b[2*i+1])<<8
+				ended = ended || u[i] == 0
 			}
 			c.Text = windows.UTF16ToString(u) // up to the terminating zero
+			if limit > 0 && (len(c.Text) > limit || !ended && len(u) > limit) {
+				c.Text, c.TooLong = "", true
+				return
+			}
 			if strings.TrimSpace(c.Text) != "" {
+				for _, form := range []struct {
+					name   string
+					format uintptr
+					into   *[]byte
+				}{{"HTML", fmtHTML(), &c.HTML}, {"RTF", fmtRTF(), &c.RTF}} {
+					var tooLong bool
+					if *form.into, tooLong = rich(form.format, RichLimit(limit)); tooLong {
+						c.LeftOut = append(c.LeftOut, form.name)
+					}
+				}
 				return
 			}
 			c.Text = ""
@@ -404,7 +478,7 @@ func read(hwnd uintptr) (c Copy, ok bool) {
 			c.PNG = nil
 		}
 	}
-	if c.Files == nil && c.Text == "" && c.PNG == nil {
+	if c.Files == nil && c.Text == "" && c.PNG == nil && !c.TooLong {
 		return c, false
 	}
 	front, _, _ := pGetForegroundWindow.Call()

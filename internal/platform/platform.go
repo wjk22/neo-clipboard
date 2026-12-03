@@ -5,6 +5,7 @@
 package platform
 
 import (
+	"bytes"
 	"errors"
 	"image"
 	"os"
@@ -19,15 +20,34 @@ var ErrUnsupported = errors.New("nclip runs on Windows only so far")
 
 // Copy is what was on the clipboard at one copy.
 type Copy struct {
-	Text   string   // the text, if the copy has any
-	Files  []string // the paths of copied files
-	PNG    []byte   // a picture, as a PNG file
-	Width  int
-	Height int
-	Marked bool   // the copying program flagged it as confidential, as password managers do
-	Own    bool   // nclip put it there itself
-	App    string // the program that owned the clipboard, e.g. "firefox"
-	Title  string // the title of the window in front
+	Text    string   // the text, if the copy has any
+	HTML    []byte   // the text as "HTML Format", as the copying program wrote it, if it offered one
+	RTF     []byte   // and as "Rich Text Format"
+	Files   []string // the paths of copied files
+	PNG     []byte   // a picture, as a PNG file
+	Width   int
+	Height  int
+	TooLong bool      // it is a text over the limit: none of it was taken
+	LeftOut []string  // the forms of the text that were too long to keep, by their names
+	Marked  bool      // the copying program flagged it as confidential, as password managers do
+	Own     bool      // nclip put it there itself
+	App     string    // the program that owned the clipboard, e.g. "firefox"
+	Title   string    // the title of the window in front
+	At      time.Time // when nclip began to take it off the clipboard
+}
+
+// RichLimit is how long a text's HTML or RTF may be, for a text that may be
+// limit bytes long itself. Such a form is many times its text: a table's
+// HTML names fonts, borders and colours for every cell.
+func RichLimit(limit int) int { return 8 * limit }
+
+// upToZero is a text form of the clipboard without the zero that ends it and
+// whatever the memory holds behind that.
+func upToZero(b []byte) []byte {
+	if i := bytes.IndexByte(b, 0); i >= 0 {
+		return b[:i]
+	}
+	return b
 }
 
 // IsPiped reports whether a standard stream is a pipe or a file rather than
@@ -73,6 +93,8 @@ func appName(path string) string {
 // Clip is what nclip puts on the clipboard: a text, or files, or a picture.
 type Clip struct {
 	Text    string
+	HTML    []byte   // the text as "HTML Format", as it was copied; for programs that take a table as a table
+	RTF     []byte   // and as "Rich Text Format"
 	Files   []string // files by their paths; programs that take no files get the paths as text
 	PNG     []byte   // a picture, as a PNG file
 	Private bool     // keep it out of Windows' clipboard history and other clipboard managers

@@ -369,3 +369,16 @@ func TestPublish(t *testing.T) {
 		t.Errorf("the second refused: %v, set %v, emptied %d times", err, set, emptied)
 	}
 }
+
+// A text form of the clipboard ends at its zero; what the memory holds
+// behind it is not part of it.
+func TestUpToZero(t *testing.T) {
+	for in, want := range map[string]string{"<b>x</b>\x00": "<b>x</b>", "{\\rtf1}\x00\x00garbage": `{\rtf1}`, "no end": "no end", "": "", "\x00": ""} {
+		if got := string(upToZero([]byte(in))); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+	if RichLimit(1<<20) != 8<<20 {
+		t.Errorf("the limit for a form of a 1 MB text: %d", RichLimit(1<<20))
+	}
+}

@@ -744,31 +744,191 @@ func TestTextInPictures(t *testing.T) {
 	}
 }
 
-func TestHistoryOfTheFormatBefore(t *testing.T) {
-	s, dir, key := open(t)
-	text := add(t, s, New{Content: "from before"})
-	shot := add(t, s, New{Kind: Picture, PNG: []byte("png"), Width: 8, Height: 8})
-	// Make it the history that nclip wrote before pictures had a text.
-	if _, err := s.db.Exec(`ALTER TABLE entries DROP COLUMN text; PRAGMA user_version=1`); err != nil {
-		t.Fatal(err)
+func TestHistoriesOfEarlierFormats(t *testing.T) {
+	// What nclip wrote before pictures had a text (format 1), and before a
+	// text had its HTML and RTF beside it (format 2).
+	for format, undo := range map[int]string{
+		1: `ALTER TABLE entries DROP COLUMN text; ALTER TABLE entries DROP COLUMN html; ALTER TABLE entries DROP COLUMN rtf; PRAGMA user_version=1`,
+		2: `ALTER TABLE entries DROP COLUMN html; ALTER TABLE entries DROP COLUMN rtf; PRAGMA user_version=2`,
+	} {
+		s, dir, key := open(t)
+		text := add(t, s, New{Content: "from before"})
+		shot := add(t, s, New{Kind: Picture, PNG: []byte("png"), Width: 8, Height: 8})
+		if _, err := s.db.Exec(undo); err != nil {
+			t.Fatal(err)
+		}
+		s.Close()
+		s, err := Open(dir, key)
+		if err != nil {
+			t.Fatalf("format %d: %v", format, err)
+		}
+		defer s.Close()
+		if got := find(t, s, Filter{}); !reflect.DeepEqual(got, []int64{shot.ID, text.ID}) {
+			t.Fatalf("format %d: entries after the change of format: %v", format, got)
+		}
+		if e, found, err := s.Unread(0); err != nil || !found || e.ID != shot.ID {
+			t.Fatalf("format %d: its picture is to be read: %v %v %v", format, e.ID, found, err)
+		}
+		if _, err := s.SetText(shot.ID, "found again"); err != nil {
+			t.Fatal(err)
+		}
+		if got := find(t, s, Filter{Query: q(t, "again")}); !reflect.DeepEqual(got, []int64{shot.ID}) {
+			t.Errorf("format %d: found by its text: %v", format, got)
+		}
+		// An old text has no other forms, and a new one keeps its own.
+		if html, rtf, err := s.Rich(text.ID); err != nil || html != nil || rtf != nil {
+			t.Errorf("format %d: forms of an old text: %q %q %v", format, html, rtf, err)
+		}
+		table := add(t, s, New{Content: "a\tb", HTML: []byte("<table>")})
+		if html, _, err := s.Rich(table.ID); err != nil || string(html) != "<table>" {
+			t.Errorf("format %d: a new text's HTML: %q %v", format, html, err)
+		}
 	}
+}
+
+func TestRichCopies(t *testing.T) {
+	s, dir, _ := open(t)
+	html, rtf := []byte("Version:0.9\r\nStartHTML:…<table><tr><td>Zebrastreifen</td></tr></table>"), []byte(`{\rtf1 Zebrastreifen}`)
+	both := add(t, s, New{Content: "Zebra\tStreifen", HTML: html, RTF: rtf})
+	one := add(t, s, New{Content: "only html", HTML: html})
+	plain := add(t, s, New{Content: "plain"})
+	shot := add(t, s, New{Kind: Picture, PNG: []byte("png"), Width: 8, Height: 8, HTML: html})
+	for id, want := range map[int64][2][]byte{both.ID: {html, rtf}, one.ID: {html, nil}, plain.ID: {nil, nil}, shot.ID: {nil, nil}} {
+		h, r, err := s.Rich(id)
+		if err != nil || !bytes.Equal(h, want[0]) || !bytes.Equal(r, want[1]) || (h == nil) != (want[0] == nil) || (r == nil) != (want[1] == nil) {
+			t.Errorf("entry %d: HTML %q, RTF %q, %v", id, h, r, err)
+		}
+	}
+	if _, _, err := s.Rich(99); !errors.Is(err, ErrNotFound) {
+		t.Errorf("no such entry: %v", err)
+	}
+	// The list and the search go by the plain text: a word that is only in
+	// the HTML finds nothing.
+	if got := find(t, s, Filter{Query: q(t, "zebrastreifen")}); len(got) != 0 {
+		t.Errorf("found by a word of its HTML: %v", got)
+	}
+	if got := find(t, s, Filter{Query: q(t, "streifen")}); !reflect.DeepEqual(got, []int64{both.ID}) {
+		t.Errorf("found by a word of its text: %v", got)
+	}
+	// They are in the encrypted history, and nowhere else.
 	s.Close()
-	s, err := Open(dir, key)
+	err := filepath.WalkDir(dir, func(full string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		raw, err := os.ReadFile(full)
+		if bytes.Contains(raw, []byte("Zebrastreifen")) {
+			t.Errorf("%s holds the HTML or the RTF in the clear", full)
+		}
+		return err
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
-	if got := find(t, s, Filter{}); !reflect.DeepEqual(got, []int64{shot.ID, text.ID}) {
-		t.Fatalf("entries after the change of format: %v", got)
+}
+
+func TestATextOverTheLimitIsNotStored(t *testing.T) {
+	s, _, _ := open(t)
+	if _, err := s.Add(New{Kind: Text, Content: strings.Repeat("a", MaxText)}); err != nil {
+		t.Errorf("a text of exactly 1 MB: %v", err)
 	}
-	if e, found, err := s.Unread(0); err != nil || !found || e.ID != shot.ID {
-		t.Fatalf("its picture is to be read: %v %v %v", e.ID, found, err)
+	// Counted in bytes: half a million two-byte letters fit, one more byte does not.
+	if _, err := s.Add(New{Kind: Text, Content: strings.Repeat("ä", MaxText/2)}); err != nil {
+		t.Errorf("1 MB of umlauts: %v", err)
 	}
-	if _, err := s.SetText(shot.ID, "found again"); err != nil {
-		t.Fatal(err)
+	if _, err := s.Add(New{Kind: Text, Content: strings.Repeat("ä", MaxText/2) + "a"}); !errors.Is(err, ErrTooLong) {
+		t.Errorf("one byte over 1 MB: %v", err)
 	}
-	if got := find(t, s, Filter{Query: q(t, "again")}); !reflect.DeepEqual(got, []int64{shot.ID}) {
-		t.Errorf("found by its text: %v", got)
+	if got := find(t, s, Filter{}); len(got) != 2 {
+		t.Errorf("%d entries, want the two that fit", len(got))
+	}
+}
+
+func TestTakingTagsOff(t *testing.T) {
+	s, _, _ := open(t)
+	e := add(t, s, New{Content: "Rechnung 4711", App: "excel", Tags: []string{"invoice", "urgent"}})
+	e, err := s.Untag(e.ID, []string{"#Invoice", "never-had"})
+	if err != nil || !reflect.DeepEqual(e.Tags, []string{"app:excel", "type:text", "urgent"}) {
+		t.Fatalf("untag: %v %v", e.Tags, err)
+	}
+	if got := find(t, s, Filter{Query: q(t, "#invoice")}); len(got) != 0 {
+		t.Errorf("still found by the tag that came off: %v", got)
+	}
+	if got := find(t, s, Filter{Query: q(t, "invoice")}); len(got) != 0 {
+		t.Errorf("still found by the tag's word: %v", got)
+	}
+	for _, fixed := range []string{"#app:excel", "type:text", "#TYPE:text"} {
+		if _, err := s.Untag(e.ID, []string{"urgent", fixed}); err == nil {
+			t.Errorf("%s came off", fixed)
+		}
+	}
+	if got, _ := s.Get(e.ID); !reflect.DeepEqual(got.Tags, []string{"app:excel", "type:text", "urgent"}) {
+		t.Errorf("a refused untag changed the tags: %v", got.Tags)
+	}
+	if _, err := s.Untag(99, []string{"x"}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("no such entry: %v", err)
+	}
+
+	// #secret comes off: the entry is found by its content again, and is
+	// in the lists that leave secrets out.
+	token := add(t, s, New{Kind: Classify("ghp_"+"16C7e42F292c6912E7710c838347Ae178B4a", false), Content: "ghp_" + "16C7e42F292c6912E7710c838347Ae178B4a"})
+	if !token.Secret() || len(find(t, s, Filter{Query: q(t, "ghp_16c7")})) != 0 {
+		t.Fatalf("a token is a secret and not found by its content: %v", token.Tags)
+	}
+	token, err = s.Untag(token.ID, []string{"secret"})
+	if err != nil || token.Secret() {
+		t.Fatalf("untag #secret: %v %v", token.Tags, err)
+	}
+	if got := find(t, s, Filter{Query: q(t, "ghp_16c7"), HideSecret: true}); !reflect.DeepEqual(got, []int64{token.ID}) {
+		t.Errorf("no secret any more, and found by its content: %v", got)
+	}
+	// A wrong #format: tag comes off too.
+	js := add(t, s, New{Content: `{"name": "nclip", "step": 3}`})
+	if js, err = s.Untag(js.ID, []string{"format:json"}); err != nil || !reflect.DeepEqual(js.Tags, []string{"type:text"}) {
+		t.Errorf("untag #format:json: %v %v", js.Tags, err)
+	}
+}
+
+func TestSetTags(t *testing.T) {
+	s, _, _ := open(t)
+	e := add(t, s, New{Content: `{"name": "nclip", "step": 3}`, App: "code", Tags: []string{"invoice", "urgent"}})
+	// What is given is what it has, beside #app: and #type:.
+	e, err := s.SetTags(e.ID, []string{"#urgent", "Done", "done", "#format:json"})
+	if err != nil || !reflect.DeepEqual(e.Tags, []string{"app:code", "done", "format:json", "type:text", "urgent"}) {
+		t.Fatalf("set: %v %v", e.Tags, err)
+	}
+	if got, _ := s.Get(e.ID); !reflect.DeepEqual(got.Tags, e.Tags) {
+		t.Errorf("stored: %v", got.Tags)
+	}
+	if got := find(t, s, Filter{Query: q(t, "#invoice")}); len(got) != 0 {
+		t.Errorf("still found by the tag that was left out: %v", got)
+	}
+	// A #format: it has not can't be given, nor a tag of two words; and
+	// then nothing changes.
+	for _, bad := range []string{"format:yaml", "two words"} {
+		if _, err := s.SetTags(e.ID, []string{"done", bad}); err == nil {
+			t.Errorf("%q was taken", bad)
+		}
+	}
+	if got, _ := s.Get(e.ID); !reflect.DeepEqual(got.Tags, e.Tags) {
+		t.Errorf("a refused change changed the tags: %v", got.Tags)
+	}
+	// #app: and #type: stay, named or not, and others of their kind are not added.
+	for _, bad := range []string{"type:picture", "app:word"} {
+		if _, err := s.SetTags(e.ID, []string{bad}); err == nil {
+			t.Errorf("%q was taken", bad)
+		}
+	}
+	e, err = s.SetTags(e.ID, []string{"#type:text"})
+	if err != nil || !reflect.DeepEqual(e.Tags, []string{"app:code", "type:text"}) {
+		t.Errorf("set nothing: %v %v", e.Tags, err)
+	}
+	// #secret goes on and comes off this way too.
+	if e, err = s.SetTags(e.ID, []string{"secret"}); err != nil || !e.Secret() || len(find(t, s, Filter{Query: q(t, "nclip")})) != 0 {
+		t.Errorf("set #secret: %v %v", e.Tags, err)
+	}
+	if e, err = s.SetTags(e.ID, nil); err != nil || e.Secret() || len(find(t, s, Filter{Query: q(t, "nclip")})) != 1 {
+		t.Errorf("set none: %v %v", e.Tags, err)
 	}
 }
 

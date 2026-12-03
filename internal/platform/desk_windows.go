@@ -120,6 +120,7 @@ type notifyIconData struct {
 // everything Desk calls, it calls on the one thread Run runs on.
 type Desk struct {
 	Hotkey  Hotkey        // opens the popup; none if Key is empty
+	MaxText int           // a copied text of more bytes than this is not taken; 0 for any
 	Copied  func(Copy)    // something was copied
 	Open    func()        // the hotkey was pressed or the icon clicked
 	Menu    func() []Item // the icon was right-clicked: what its menu offers
@@ -213,7 +214,7 @@ func (d *Desk) Run() error {
 			pKillTimer.Call(hwnd, wParam)
 			switch wParam {
 			case timerSettle:
-				if c, ok := read(hwnd); ok && d.Copied != nil {
+				if c, ok := read(hwnd, d.MaxText); ok && d.Copied != nil {
 					d.Copied(c)
 				}
 			case timerTray:
