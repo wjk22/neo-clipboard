@@ -240,10 +240,11 @@ func (d *daemon) reader() {
 }
 
 // What the user is told, once, where Windows can read no text in pictures.
+// Windows shows about four lines of a message; this one fits.
 const (
 	noReaderTitle = "nclip keeps your pictures private"
-	noReaderText  = "Windows has no language for reading text in pictures yet, so nclip can't tell whether one shows a password. " +
-		"Until then no picture goes to an AI. Add a language in Settings, Time & language, and they are read."
+	noReaderText  = "Windows has no language for reading text in pictures yet, so nclip gives none to AIs. " +
+		"Add one in Settings, Time & language, and they are read."
 )
 
 // tellNoReader shows that message, unless it was shown before on this
