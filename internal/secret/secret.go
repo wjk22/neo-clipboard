@@ -1,5 +1,5 @@
 // Package secret spots copied text that looks like a key, token or password,
-// and writes a secret so that it can be recognised without being read.
+// and says how a secret is shown while it is hidden.
 //
 // Detection is a best effort: it knows common token formats and what a
 // password usually looks like. It will miss some secrets and take a few
@@ -9,6 +9,7 @@ package secret
 import (
 	"math"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -19,7 +20,6 @@ var anywhere = []*regexp.Regexp{
 	regexp.MustCompile(`\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}`),                        // GitHub
 	regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{22,}`),                                  // GitHub
 	regexp.MustCompile(`\bglpat-[A-Za-z0-9_-]{20,}`),                                      // GitLab
-	regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{20,}`),                                         // OpenAI, Anthropic
 	regexp.MustCompile(`\b[sr]k_(live|test)_[A-Za-z0-9]{16,}`),                            // Stripe
 	regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9-]{10,}`),                                  // Slack
 	regexp.MustCompile(`\b(AKIA|ASIA)[0-9A-Z]{16}\b`),                                     // AWS access key ID
@@ -33,17 +33,60 @@ var anywhere = []*regexp.Regexp{
 	// A Neo Remote relay address with its key, host:port#key, and with a
 	// group's token behind it, host:port#key!token.
 	regexp.MustCompile(`(?i)\b[a-z0-9.-]+:[0-9]{1,5}#(sha256:)?[0-9a-f]{64}([^0-9a-z]|$)`),
+}
+
+// What names a secret where it is given a value: password = value,
+// api_key: value, ?token=value.
+const named = `(password|passwd|passwort|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)`
+
+var (
+	// A key of OpenAI or Anthropic, if what follows sk- is mixed as a key
+	// is; see mixed.
+	sk = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{20,}`)
 	// password = value, api_key: value and the like, with a value that is not
-	// code; also as the last or only member of a JSON object.
-	regexp.MustCompile(`(?i)(password|passwd|passwort|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)["']?\s*[=:]\s*["']?[A-Za-z0-9+/_.!@#%^&*~=-]{8,}["']?\s*($|[\r\n,;}])`),
+	// code; also as the last or only member of a JSON object. It is looked
+	// for outside of links.
+	assigned = regexp.MustCompile(`(?i)` + named + `["']?\s*[=:]\s*["']?[A-Za-z0-9+/_.!@#%^&*~=-]{8,}["']?\s*($|[\r\n,;}])`)
+	// A link, as far as it goes in a text.
+	link = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"'<>]+`)
+	// In a link, a parameter of such a name with a value: ?token=…,
+	// &access_token=…, #api_key=…
+	parameter = regexp.MustCompile(`(?i)[?&#;]([a-z0-9]+[_.-])*` + named + `=[^&#;]{8,}`)
+)
+
+// mixed reports whether a word has lower case, upper case and a digit, as a
+// key made of random characters has. A name with hyphens that happens to
+// start with sk-, as in the address of a download, has not.
+func mixed(word string) bool {
+	var lower, upper, digit bool
+	for _, r := range word {
+		lower = lower || r >= 'a' && r <= 'z'
+		upper = upper || r >= 'A' && r <= 'Z'
+		digit = digit || r >= '0' && r <= '9'
+	}
+	return lower && upper && digit
 }
 
 // Detect reports whether a copied text looks like a secret.
+//
+// A link is one only if it carries a password or a token: a password before
+// its host, a token of a known format, or a parameter named like one with a
+// value. Its path is not read as "password = value", whatever words it is
+// made of.
 func Detect(text string) bool {
 	for _, re := range anywhere {
 		if re.MatchString(text) {
 			return true
 		}
+	}
+	if slices.ContainsFunc(sk.FindAllString(text, -1), mixed) {
+		return true
+	}
+	if slices.ContainsFunc(link.FindAllString(text, -1), parameter.MatchString) {
+		return true
+	}
+	if assigned.MatchString(link.ReplaceAllString(text, " ")) {
+		return true
 	}
 	word := strings.TrimSpace(text)
 	if word == "" || strings.ContainsFunc(word, unicode.IsSpace) {
@@ -111,21 +154,7 @@ func randomLike(word string) bool {
 	return bits >= 4
 }
 
-// Mask shows a secret as its first four and last two characters. A secret
-// shorter than twelve characters would give too much of itself away, so it
-// is hidden whole.
-func Mask(text string) string {
-	r := []rune(strings.TrimSpace(text))
-	if len(r) < 12 {
-		return "••••••"
-	}
-	plain := func(part []rune) string {
-		return strings.Map(func(c rune) rune {
-			if unicode.IsControl(c) {
-				return ' '
-			}
-			return c
-		}, string(part))
-	}
-	return plain(r[:4]) + "…" + plain(r[len(r)-2:])
-}
+// Mask is what is shown in a secret's place while it is hidden: eight
+// stars, whatever the secret and however long it is. Nothing of it shows;
+// what tells two secrets apart is where and when they were copied.
+const Mask = "********"

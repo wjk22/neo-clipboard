@@ -31,6 +31,14 @@ func TestDetect(t *testing.T) {
 		"relay.example.com:4223#" + "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", // a relay address with its key
 		"relay.example.com:4223#" + "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" + "!" + "Group7Token-abc", // and with a group's token
 		"The relay is 10.0.0.7:4223#" + "sha256:9F86D081884C7D659A2FEAA0C55AD015A3BF4F1B2B0B822CD15D6C15B0F00A08" + " for now.",
+		// Links that carry a password or a token.
+		"http://admin:hunter2secret@192.168.1.10/setup.exe",
+		"'https://example.com/get?file=tool.exe&token=" + "abcdefgh12345678",
+		"https://example.com/callback#access_token=" + "abcdefgh12345678&state=x",
+		"https://example.com/dl/setup.exe?api_key=" + "0123456789abcdef0123",
+		"https://example.com/dl/ghp_" + "16C7e42F292c6912E7710c838347Ae178B4a" + "/setup.exe",
+		"curl https://api.example.com/v1 -H 'x-api-key: sk-" + "proj-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789'",
+		"see https://example.com/docs and set password=correct-horse-battery",
 	}
 	for _, s := range secrets {
 		if !Detect(s) {
@@ -64,28 +72,26 @@ func TestDetect(t *testing.T) {
 		"func main() {\n\tfmt.Println(\"A1!\")\n}",
 		"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl wjk@Ryzen", // a public key
 		"DE89 3704 0044 0532 0130 00",
+		// Links without a password or a token, whatever words their
+		// addresses are made of.
+		"'https://example.com/downloads/sk-net-remote-client-windows-amd64.exe",
+		"https://example.com/task-sk-something-long-enough-here.exe",
+		"'https://example.com/password=reset/setup.exe",
+		"https://example.com/reset-password:step2/setup.exe",
+		"'https://example.com/docs/api-key:rotation.exe",
+		"https://example.com/login?next=/token:refresh/setup.exe",
+		"'https://example.com/pwd=/home/setup.exe",
+		"https://example.com/Setup.exe?secret=false",
+		"https://dl.example.com/x?access_key=public&f=a.exe",
+		"https://example.com/list?nextPageToken=CAEQAA1234567",
+		"'http://192.168.1.10:8080/files/Setup_1.2.3-x64.exe",
+		"https://example.com:8080/@scope/pkg/setup.exe",
+		"download it from https://example.com/get/secret=santa-2026.exe today",
+		"sk-learn-contrib-something-rather-long", // a name, not a key
 	}
 	for _, s := range plain {
 		if Detect(s) {
 			t.Errorf("taken for a secret: %q", s)
-		}
-	}
-}
-
-func TestMask(t *testing.T) {
-	for in, want := range map[string]string{
-		"ghp_" + "16C7e42F292c6912E7710c838347Ae178B4a": "ghp_…4a",
-		"Tr0ub4dor&3":      "••••••", // 11 characters: 4 + 2 would show more than half
-		"Tr0ub4dor&3x":     "Tr0u…3x",
-		"12345678":         "••••••",
-		"":                 "••••••",
-		"  P@ssw0rd!23$\n": "P@ss…3$",
-		"-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----": "----…--",
-		"ab\ncdefghijklmn": "ab c…mn",
-		"пароль-Секрет9!":  "паро…9!",
-	} {
-		if got := Mask(in); got != want {
-			t.Errorf("Mask(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

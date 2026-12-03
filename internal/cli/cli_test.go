@@ -3,8 +3,10 @@ package cli
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -187,7 +189,7 @@ func TestListAndSearch(t *testing.T) {
 	w.copy(store.New{Kind: store.File, Content: "C:\\Users\\wjk\\Downloads\\offer.pdf\nC:\\Users\\wjk\\Downloads\\b.pdf", App: "explorer", Title: "Downloads"})
 	w.copy(store.New{Content: "ghp_" + "16C7e42F292c6912E7710c838347Ae178B4a", App: "firefox", Title: "Tokens"})
 
-	want := `00006  secret   2026-12-02 18:26  ghp_…4a
+	want := `00006  secret   2026-12-02 18:26  ********
 00005  file     2026-12-02 18:25  C:\Users\wjk\Downloads\offer.pdf (+1 more)
 00004  link     2026-12-02 18:24  https://www.facebook.com/DirkParkour
 00003  picture  2026-12-02 18:23  Tasks – Roundtable — Mozilla Firefox · 1280×400
@@ -198,7 +200,7 @@ func TestListAndSearch(t *testing.T) {
 		t.Errorf("list:\n%s\nwant:\n%s", out, want)
 	}
 	// Without -v the clips alone: the start of each, and nothing before it.
-	clips := `ghp_…4a
+	clips := `********
 C:\Users\wjk\Downloads\offer.pdf (+1 more)
 https://www.facebook.com/DirkParkour
 Tasks – Roundtable — Mozilla Firefox · 1280×400
@@ -455,15 +457,16 @@ func TestSecretsForPeopleAndAIs(t *testing.T) {
 	w.copy(store.New{Kind: store.Picture, PNG: []byte("bank"), Width: 9, Height: 9, Title: "Bank"}) // 4
 	w.ok(call{}, "tag", "4", "#secret")
 
-	// A person sees secrets masked, and whole with --reveal.
-	if out := w.ok(call{}); out != "Bank · 9×9\nthe invoice\n••••••\nghp_…4a\n" {
+	// A person sees a secret as eight stars, whatever it is and however
+	// long, and whole with --reveal.
+	if out := w.ok(call{}); out != "Bank · 9×9\nthe invoice\n********\n********\n" {
 		t.Errorf("a person's clips: %q", out)
 	}
 	out := w.ok(call{}, "-v")
-	if !strings.Contains(out, "00001  secret   2026-12-02 18:21  ghp_…4a\n") || !strings.Contains(out, "00002  secret   2026-12-02 18:22  ••••••\n") || strings.Contains(out, token) {
+	if !strings.Contains(out, "00001  secret   2026-12-02 18:21  ********\n") || !strings.Contains(out, "00002  secret   2026-12-02 18:22  ********\n") || strings.Contains(out, token) || strings.Contains(out, "ghp_") {
 		t.Errorf("a person's list: %q", out)
 	}
-	if out := w.ok(call{}, "get", "1"); out != "ghp_…4a" {
+	if out := w.ok(call{}, "get", "1"); out != "********" {
 		t.Errorf("get 1: %q", out)
 	}
 	if out := w.ok(call{}, "get", "--reveal", "1"); out != token {
@@ -528,7 +531,7 @@ func TestSecretsForPeopleAndAIs(t *testing.T) {
 	}
 	// The one before the newest: for a person a secret, masked; for an AI
 	// there is none, and a search with -l finds no secret either.
-	if out := w.ok(call{}, "-l", "3"); out != "••••••" {
+	if out := w.ok(call{}, "-l", "3"); out != "********" {
 		t.Errorf("a person's -l 3: %q", out)
 	}
 	for _, args := range [][]string{{"-l", "2"}, {"-l", "tokens"}, {"-l", "#secret"}, {"-l", "--image"}} {
@@ -552,12 +555,341 @@ func TestSecretsForPeopleAndAIs(t *testing.T) {
 	if out != "00005  secret  2026-12-02 "+w.now.Add(-time.Minute).Format("15:04")+"  (hidden from AIs)\n" {
 		t.Errorf("an AI storing a token: %q", out)
 	}
-	// The recovery words open everything, so they are not for AIs either.
-	for _, command := range []string{"recovery", "restore"} {
-		if code, out, errOut := w.run(ai, command); code != 1 || out != "" || !strings.Contains(errOut, "not for AIs") {
-			t.Errorf("an AI running %s: exit %d, %q, %q", command, code, out, errOut)
+	// The recovery words open everything, so they are not for AIs either,
+	// from a file as little as typed, and into a file as little as printed.
+	words := filepath.Join(t.TempDir(), "words.txt")
+	for _, args := range [][]string{{"recovery"}, {"restore"}, {"recovery", "-o", words}, {"recovery", "--copy"}, {"restore", "-i", words}} {
+		if code, out, errOut := w.run(ai, args...); code != 1 || out != "" || !strings.Contains(errOut, "not for AIs") {
+			t.Errorf("an AI running %v: exit %d, %q, %q", args, code, out, errOut)
 		}
 	}
+	if _, err := os.Stat(words); err == nil {
+		t.Error("an AI got the recovery words into a file")
+	}
+
+	// What is in the trash does not exist for an AI: not in its list, not
+	// in a search, not by its number, not as the newest, and there is no
+	// trash for it to look into or to empty. A secret there is as little
+	// there as anywhere.
+	w.copy(store.New{Content: "thrown away", App: "word"})    // 6
+	w.copy(store.New{Content: "the newest one", App: "word"}) // 7
+	w.trash(6, 7, 1)
+	if out := w.ok(ai, "-v"); out != "" {
+		t.Errorf("an AI's list with the trash full: %q", out)
+	}
+	w.copy(store.New{Content: "still here", App: "word"}) // 8
+	if out := w.ok(ai) + "|" + w.ok(ai, "-l") + "|" + w.ok(ai, "get", "last"); out != "still here\n|still here|still here" {
+		t.Errorf("an AI's list and newest entry: %q", out)
+	}
+	for _, query := range []string{"thrown", "newest", "#app:word thrown", "0x6", "0x6 0x7", "@wojtek thrown"} {
+		if code, out, errOut := w.run(ai, query); code != 1 || out != "" || strings.Contains(errOut, "trash") {
+			t.Errorf("an AI searching %s: exit %d, %q, %q", query, code, out, errOut)
+		}
+	}
+	for _, args := range [][]string{{"get", "6"}, {"0x7"}, {"-b", "0x6"}, {"tag", "6", "#mine"}, {"untag", "6", "#mine"}, {"delete", "6"}, {"get", "1"}, {"-l", "2"}, {"-l", "thrown"}} {
+		code, out, errOut := w.run(ai, args...)
+		if code != 1 || out != "" || strings.Contains(errOut, "trash") || strings.Contains(errOut, "secret") {
+			t.Errorf("an AI running %v: exit %d, %q, %q", args, code, out, errOut)
+		}
+	}
+	for _, args := range [][]string{{"-t"}, {"-t", "thrown"}, {"-t", "0x6"}, {"-t", "-l"}, {"-t", "get", "6"}, {"-t", "delete", "6"}, {"-gc"}, {"-gc", "7"}, {"-t", "-v", "#secret"}} {
+		code, out, errOut := w.run(ai, args...)
+		if code != 1 || out != "" || !strings.Contains(errOut, "not for AIs") {
+			t.Errorf("an AI running %v: exit %d, %q, %q", args, code, out, errOut)
+		}
+	}
+	if out := w.ok(call{}, "-t", "-v"); strings.Count(out, "\n") != 3 {
+		t.Errorf("an AI's -gc or delete went through: %q", out)
+	}
+}
+
+// trash moves entries to the trash, as Del in the popup does.
+func (w *world) trash(ids ...int64) {
+	w.t.Helper()
+	s, err := app.OpenStore(w.home)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	defer s.Close()
+	for _, id := range ids {
+		if err := s.Trash(id); err != nil {
+			w.t.Fatal(err)
+		}
+	}
+}
+
+func TestTrash(t *testing.T) {
+	w := newWorld(t)
+	w.copy(store.New{Content: "Rechnung behalten"})                                                           // 1
+	w.copy(store.New{Content: "Rechnung wegwerfen", Tags: []string{"old"}})                                   // 2
+	w.copy(store.New{Kind: store.Picture, PNG: []byte("says: Rechnung"), Width: 9, Height: 9, Title: "Scan"}) // 3
+	w.copy(store.New{Content: "ghp_" + "16C7e42F292c6912E7710c838347Ae178B4a"})                               // 4
+	w.trash(2, 3, 4)
+	// The list and every search leave out what is in the trash.
+	if out := w.ok(call{}, "-v"); out != "00001  text  2026-12-02 18:21  Rechnung behalten\n" {
+		t.Errorf("the list: %q", out)
+	}
+	if out := w.ok(call{}, "rechnung") + w.ok(call{}, "-l"); out != "Rechnung behalten\nRechnung behalten" {
+		t.Errorf("a search and the newest: %q", out)
+	}
+	for _, query := range []string{"#old", "wegwerfen", "#type:picture", "#trash", "#secret"} {
+		if code, out, _ := w.run(call{}, query); code != 1 || out != "" {
+			t.Errorf("searching %s: exit %d, %q", query, code, out)
+		}
+	}
+	// By its number an entry in the trash is not given, and says where it is.
+	for _, args := range [][]string{{"0x2"}, {"get", "2"}, {"tag", "2", "#x"}, {"untag", "2", "#old"}, {"delete", "2"}, {"-b", "0x3"}} {
+		if code, out, errOut := w.run(call{}, args...); code != 1 || out != "" || !strings.Contains(errOut, "is in the trash") {
+			t.Errorf("%v on an entry in the trash: exit %d, %q, %q", args, code, out, errOut)
+		}
+	}
+	// -t lists the trash, and looks there with everything else: a search,
+	// a number, the newest, the tags. The tag of the trash is not shown.
+	out := w.ok(call{}, "-t", "-vv")
+	if strings.Count(out, "\n") != 6 || !strings.Contains(out, "00004  secret   2026-12-02 18:24  ********") || !strings.Contains(out, "00002  text     2026-12-02 18:22  Rechnung wegwerfen\n") || !strings.Contains(out, " #old #type:text\n") || strings.Contains(out, "trash") {
+		t.Errorf("nclip -t -vv: %q", out)
+	}
+	if out := w.ok(call{}, "-t"); out != "********\nScan · 9×9\nRechnung wegwerfen\n" {
+		t.Errorf("nclip -t: %q", out)
+	}
+	if out := w.ok(call{}, "-t", "wegwerfen") + w.ok(call{}, "-t", "0x2") + "|" + w.ok(call{}, "-t", "-l", "--text") + "|" + w.ok(call{}, "-t", "get", "--reveal", "4"); out != "Rechnung wegwerfen\nRechnung wegwerfen|Rechnung|ghp_"+"16C7e42F292c6912E7710c838347Ae178B4a" {
+		t.Errorf("looking into the trash: %q", out)
+	}
+	if code, _, errOut := w.run(call{}, "-t", "0x1"); code != 1 || !strings.Contains(errOut, "not in the trash") {
+		t.Errorf("-t on an entry of the history: exit %d, %q", code, errOut)
+	}
+	if code, _, errOut := w.run(call{}, "-t", "behalten"); code != 1 || !strings.Contains(errOut, "nothing found") {
+		t.Errorf("-t with a search for what is not there: exit %d, %q", code, errOut)
+	}
+	if out := w.ok(call{}, "-t", "tag", "2", "#later"); !strings.Contains(out, "#later") || strings.Contains(out, "trash") {
+		t.Errorf("tagging in the trash: %q", out)
+	}
+	if code, _, errOut := w.run(call{}, "tag", "1", "#trash"); code != 1 || !strings.Contains(errOut, "nclip's own") {
+		t.Errorf("giving #trash by its name: exit %d, %q", code, errOut)
+	}
+	// A new copy of what was thrown away is a new entry, with the tags the
+	// content has, and not in the trash.
+	w.ok(pipe("Rechnung wegwerfen"))
+	if out := w.ok(call{}, "-vv", "wegwerfen"); !strings.HasPrefix(out, "00005") || !strings.Contains(out, "#later #old") || strings.Contains(out, "trash") {
+		t.Errorf("a new copy of what is in the trash: %q", out)
+	}
+
+	// -gc 7 deletes for good what has been in the trash for more than seven
+	// days, and -gc all of it, pictures' files included.
+	s, err := app.OpenStore(w.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shot, _ := s.Get(3)
+	file := s.Path(shot)
+	s.Close()
+	w.now = time.Now() // the trash counts by the real clock
+	if out := w.ok(call{}, "-gc", "7"); out != "nothing has been in the trash for more than 7 days\n" {
+		t.Errorf("-gc 7 on a fresh trash: %q", out)
+	}
+	w.now = time.Now().AddDate(0, 0, 8)
+	if out := w.ok(call{}, "-gc", "30"); out != "nothing has been in the trash for more than 30 days\n" {
+		t.Errorf("-gc 30 eight days later: %q", out)
+	}
+	if out := w.ok(call{}, "-gc", "7"); out != "deleted 3 entries from the trash\n" {
+		t.Errorf("-gc 7 eight days later: %q", out)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Errorf("the picture's file after -gc: %v", err)
+	}
+	w.now = time.Now()
+	w.trash(1)
+	if out := w.ok(call{}, "-gc", "7") + w.ok(call{}, "-t"); out != "nothing has been in the trash for more than 7 days\nRechnung behalten\n" {
+		t.Errorf("the trash after -gc 7 and one more entry: %q", out)
+	}
+	if out := w.ok(call{}, "-gc"); out != "deleted 1 entry from the trash\n" {
+		t.Errorf("-gc: %q", out)
+	}
+	if out := w.ok(call{}, "-gc") + w.ok(call{}, "-gc=30") + w.ok(call{}, "-t"); out != "the trash is empty\nnothing has been in the trash for more than 30 days\n" {
+		t.Errorf("-gc on an empty trash: %q", out)
+	}
+	if code, _, errOut := w.run(call{}, "-t", "-l"); code != 1 || !strings.Contains(errOut, "the trash is empty") {
+		t.Errorf("-t -l on an empty trash: exit %d, %q", code, errOut)
+	}
+	if out := w.ok(call{}); out != "Rechnung wegwerfen\n" {
+		t.Errorf("the history after the trash was emptied: %q", out)
+	}
+	for _, args := range [][]string{{"-gc", "soon"}, {"-gc", "7", "rechnung"}, {"-gc=x"}} {
+		if code, _, errOut := w.run(call{}, args...); code != 2 || errOut == "" {
+			t.Errorf("%v: exit %d, %q", args, code, errOut)
+		}
+	}
+	if out := w.ok(call{}); out != "Rechnung wegwerfen\n" {
+		t.Errorf("the history after a -gc that was refused: %q", out)
+	}
+}
+
+func TestConfigCommand(t *testing.T) {
+	w := newWorld(t)
+	var edited []string
+	run := func(as string) (int, string, string) {
+		var stdout, stderr bytes.Buffer
+		code := Run(Env{Args: []string{"config"}, Stdin: strings.NewReader(""), Stdout: &stdout, Stderr: &stderr, Home: w.home,
+			Getenv: func(k string) string {
+				if k == "NCLIP_AS" {
+					return as
+				}
+				return ""
+			}, Now: time.Now, Edit: func(path string) error { edited = append(edited, path); return nil }})
+		return code, stdout.String(), stderr.String()
+	}
+	file := filepath.Join(w.home, "config.json")
+	// It writes the file as it stands if there is none, says where it is
+	// and opens it.
+	if code, out, errOut := run(""); code != 0 || out != file+"\n" || errOut != "" || !reflect.DeepEqual(edited, []string{file}) {
+		t.Fatalf("nclip config: exit %d, %q, %q, opened %v", code, out, errOut, edited)
+	}
+	raw, _ := os.ReadFile(file)
+	for _, part := range []string{`"personas"`, `"active"`, `"hotkey": "Ctrl+` + "`" + `"`, `"ignore": []`, `"keep_days": 0`} {
+		if !strings.Contains(string(raw), part) {
+			t.Errorf("config.json has no %s:\n%s", part, raw)
+		}
+	}
+	// An AI is told where it is; nothing opens on the user's screen.
+	if code, out, _ := run("kowalski"); code != 0 || out != file+"\n" || len(edited) != 1 {
+		t.Errorf("an AI's nclip config: exit %d, %q, opened %v", code, out, edited)
+	}
+	// What a person wrote into it is read as they meant it.
+	os.WriteFile(file, []byte(`{"personas": ["Wojtek"], "ignore": ["KeePassXC.exe", "#app:1password"], "keep_days": -3}`), 0o600)
+	if c := app.LoadConfig(w.home); !reflect.DeepEqual(c.Ignore, []string{"keepassxc", "1password"}) || c.KeepDays != 0 || c.Active != "wojtek" {
+		t.Errorf("a config written by hand: %+v", c)
+	}
+	if code, _, errOut := w.run(call{}, "config", "more"); code != 2 || errOut == "" {
+		t.Errorf("config with a word: exit %d, %q", code, errOut)
+	}
+}
+
+func TestRecoveryWordsInAFile(t *testing.T) {
+	w := newWorld(t)
+	w.ok(pipe("remember me"), "#keep")
+	words := strings.Fields(w.ok(call{}, "recovery"))
+	dir := t.TempDir()
+	// nclip recovery > file is what recovery prints; -o writes the same,
+	// for the user alone, and says what the file is.
+	file := filepath.Join(dir, "neo-clipboard-recovery.txt")
+	out := w.ok(call{}, "recovery", "-o", file)
+	raw, err := os.ReadFile(file)
+	if err != nil || string(raw) != w.ok(call{}, "recovery") || strings.Contains(out, words[0]+" ") || !strings.Contains(out, "plain text") {
+		t.Fatalf("recovery -o: %q, %v, said %q", raw, err, out)
+	}
+	if info, _ := os.Stat(file); info.Mode().Perm()&0o077 != 0 {
+		t.Errorf("the file with the words is readable by others: %v", info.Mode())
+	}
+	keyFile := filepath.Join(w.home, "key")
+	lose := func() {
+		t.Helper()
+		if err := os.Remove(keyFile); err != nil {
+			t.Fatal(err)
+		}
+	}
+	back := func(how string) {
+		t.Helper()
+		if out := w.ok(call{}, "#keep"); !strings.Contains(out, "remember me") {
+			t.Errorf("after restore %s: %q", how, out)
+		}
+	}
+	utf16 := func(text string, bom, big bool) string {
+		var b []byte
+		if bom && big {
+			b = append(b, 0xFE, 0xFF)
+		} else if bom {
+			b = append(b, 0xFF, 0xFE)
+		}
+		for _, c := range []byte(text) {
+			if big {
+				b = append(b, 0, c)
+			} else {
+				b = append(b, c, 0)
+			}
+		}
+		return string(b)
+	}
+	lines := string(raw)
+	// Restore reads the words forgivingly, from a file through < or a pipe.
+	for how, input := range map[string]string{
+		"as recovery wrote them":            lines,
+		"with the line ends of Windows":     strings.ReplaceAll(lines, "\n", "\r\n"),
+		"with a byte order mark":            "\xEF\xBB\xBF" + lines,
+		"as PowerShell 5 writes with >":     utf16(strings.ReplaceAll(lines, "\n", "\r\n"), true, false),
+		"in UTF-16 without a mark":          utf16(lines, false, false),
+		"in UTF-16 the other way round":     utf16(lines, true, true),
+		"in capitals, one word to a line":   strings.ToUpper(strings.Join(words, "\n")),
+		"with tabs, spaces and empty lines": "\n\n  " + strings.Join(words[:7], "\t ") + " \r\n\r\n" + strings.Join(words[7:], "   ") + "\n\n",
+		"numbered, as some write them down": func() string {
+			out := ""
+			for i, word := range words {
+				out += fmt.Sprintf("%d. %s\n", i+1, word)
+			}
+			return out
+		}(),
+	} {
+		lose()
+		if code, out, errOut := w.run(pipe(input), "restore"); code != 0 || !strings.Contains(out, "opens again") {
+			t.Fatalf("restore %s: exit %d, %q, %q", how, code, out, errOut)
+		}
+		back(how)
+	}
+	// And with -i, as from PowerShell, which has no <.
+	for how, content := range map[string]string{"-i": lines, "-i and a UTF-16 file": utf16(strings.ReplaceAll(lines, "\n", "\r\n"), true, false)} {
+		os.WriteFile(file, []byte(content), 0o600)
+		lose()
+		if code, out, errOut := w.run(call{}, "restore", "-i", file); code != 0 || !strings.Contains(out, "opens again") {
+			t.Fatalf("restore %s: exit %d, %q, %q", how, code, out, errOut)
+		}
+		back("with " + how)
+	}
+	// A file with one wrong word changes nothing, and says so in one line;
+	// so does a file that is none, and one that is not there.
+	wrong := append([]string{}, words...)
+	wrong[11] = "zoo"
+	if wrong[11] == words[11] {
+		wrong[11] = "zone"
+	}
+	notAWord := append([]string{}, words...)
+	notAWord[3] = "nclip"
+	lose()
+	for how, input := range map[string]string{
+		"one wrong word":      strings.Join(wrong, " "),
+		"a word off the list": strings.Join(notAWord, " "),
+		"a word too few":      strings.Join(words[1:], " "),
+		"a word too many":     strings.Join(words, " ") + " zoo",
+		"something else":      "Dear Wojtek,\nhere is the offer.\n",
+		"nothing":             "",
+	} {
+		os.WriteFile(file, []byte(input), 0o600)
+		for _, c := range []struct {
+			call call
+			args []string
+		}{{pipe(input), []string{"restore"}}, {call{}, []string{"restore", "-i", file}}} {
+			code, out, errOut := w.run(c.call, c.args...)
+			if code != 1 || out != "" || strings.Count(errOut, "\n") != 1 || !strings.Contains(errOut, "nothing was changed") {
+				t.Errorf("restore %v with %s: exit %d, %q, %q", c.args, how, code, out, errOut)
+			}
+			if _, err := os.Stat(keyFile); err == nil {
+				t.Fatalf("restore with %s left a key", how)
+			}
+		}
+	}
+	if code, _, errOut := w.run(call{}, "restore", "-i", filepath.Join(dir, "missing.txt")); code != 1 || strings.Count(errOut, "\n") != 1 {
+		t.Errorf("restore -i with no such file: exit %d, %q", code, errOut)
+	}
+	if w.started != 11 {
+		t.Errorf("the watcher was started %d times, once for every restore that worked", w.started)
+	}
+	// -i is restore's alone.
+	os.WriteFile(file, []byte(lines), 0o600)
+	if code, _, errOut := w.run(call{}, "-i", file); code != 2 || !strings.Contains(errOut, "restore") {
+		t.Errorf("-i without restore: exit %d, %q", code, errOut)
+	}
+	if code, out, _ := w.run(call{}, "restore", "-i", file); code != 0 || !strings.Contains(out, "opens again") {
+		t.Errorf("the right words at last: exit %d, %q", code, out)
+	}
+	back("at last")
 }
 
 func TestRecoveryAndRestore(t *testing.T) {
@@ -655,10 +987,15 @@ func TestRecoveryAndRestore(t *testing.T) {
 func TestHelpAndVersion(t *testing.T) {
 	w := newWorld(t)
 	out := w.ok(call{}, "--help")
-	for _, word := range []string{"nclip recovery", "nclip restore", `\#invoice`, "@!now-7d", "--reveal", "NCLIP_AS"} {
+	for _, word := range []string{"nclip recovery", "nclip restore", `\#invoice`, "@!now-7d", "--reveal", "NCLIP_AS",
+		"nclip -t", "nclip -gc", "-gc 7", "nclip config", "recovery > ", "recovery -o", "restore < ", "restore -i", "********", "/?"} {
 		if !strings.Contains(out, word) {
 			t.Errorf("--help doesn't mention %s", word)
 		}
+	}
+	// -h and /? are the same help.
+	if w.ok(call{}, "-h") != out || w.ok(call{}, "/?") != out {
+		t.Error("-h or /? print something else than --help")
 	}
 	if out := w.ok(call{}, "--version"); !strings.HasPrefix(out, "nclip ") {
 		t.Errorf("--version: %q", out)
@@ -784,7 +1121,7 @@ func TestGetText(t *testing.T) {
 		}
 	}
 	// A person gets it masked, and whole with --reveal.
-	if out := w.ok(call{}, "get", "--text", "last"); out != "pass…!x" {
+	if out := w.ok(call{}, "get", "--text", "last"); out != "********" {
 		t.Errorf("a person's get --text on a secret picture: %q", out)
 	}
 	if out := w.ok(call{}, "get", "--text", "--reveal", "5"); out != "password: "+"Sommer2026!x" {

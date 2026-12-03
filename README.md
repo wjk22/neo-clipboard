@@ -7,7 +7,7 @@
 0a3f4  picture   2026-12-02 18:21  Tasks – Roundtable — Mozilla Firefox · 1280×400
 0a3f3  link      2026-12-02 18:20  https://github.com/wjk22/neo-clipboard
 0a3f2  text:148  2026-12-02 18:14  goroutine 1 [running]: main.main() /home/wjk/src/…
-0a3f1  secret    2026-12-02 18:02  ghp_…4a
+0a3f1  secret    2026-12-02 18:02  ********
 0a3f0  file      2026-12-02 17:55  C:\Users\wjk\Downloads\offer.pdf (+2 more)
 ```
 
@@ -15,15 +15,16 @@ What makes it different:
 
 | | |
 | --- | --- |
-| **Keyboard first** | The popup opens at your mouse pointer with the cursor in the search field. Lower case searches, capitals are commands, Enter pastes. The mouse works too, but you never need it. |
+| **Keyboard first** | The popup opens at your mouse pointer with the cursor in the search field. Lower case searches, capitals are commands, the arrows open the details and the preview, Enter pastes. `/?` shows every key. The mouse works too, but you never need it. |
 | **Search that knows when and who** | Words, `#tags`, `@who-copied`, `@!yesterday`, `@!now-2h`, entry numbers. Found words light up in yellow. |
 | **Every copy counts** | No merging and no "duplicate skipped". Copy the same thing twice and you have two entries, each with its own number and time. |
 | **Encrypted, with recovery words** | The whole history is one encrypted file, its key locked to your Windows login, and 24 recovery words bring it back on a new machine. |
-| **Secrets stay secret** | Passwords, keys and tokens are recognised, in a screenshot too, masked as `ghp_…4a` and kept away from AIs. |
+| **Secrets stay secret** | Passwords, keys and tokens are recognised, in a screenshot too, shown as `********` and kept away from AIs. |
 | **Tables stay tables** | A piece of Excel, Word or a web page is kept with its HTML and rich text beside the plain text, so pasting it from nclip gives a table again, and Shift+Enter gives the plain text. |
 | **Pictures you can find** | Windows reads the text in every screenshot, so a word that is written in one finds it, and Shift+Enter pastes that text. The pictures are plain PNG files, one folder per month, named by date and time; open them in Explorer. |
 | **A command line that pipes** | `nclip` lists what you copied, `nclip invoice` searches, `nclip -l` prints the newest whole, `dmesg \| nclip \#error` stores. Works in cmd, PowerShell, bash, zsh and WSL. |
 | **Built for AI teammates** | AIs read and search your history with one skill file, store things for you under their own name, and never see a `#secret`. |
+| **Marks, pins and a trash** | Space marks entries to paste, tag or throw away together. `#pin` keeps an entry on top. Del moves to a trash you can look into, and nothing is gone until you empty it. |
 | **Small and local** | Two Go programs, no installer wizard, no administrator rights, no account, no cloud, no telemetry. No Node, no Electron. |
 
 ## Install
@@ -48,43 +49,75 @@ On a computer with WSL, install ends with a note: the lines for your shell there
 
 Press **Ctrl+`** in any program. The history opens at the mouse pointer, on the screen the pointer is on, moved inward near an edge so all of it is visible. The cursor is in the search field and the newest entry is selected.
 
-Type to search, **↑ ↓** to choose, **Enter** to paste into the program you came from, at its cursor. **Shift+Enter** pastes the text of it: of a picture what is written in it (see [Text in pictures](#text-in-pictures)), of a piece of a table or a document its plain text. **Esc** closes the popup and you are back where you were.
+Type to search, **↑ ↓** to choose, **Enter** to paste into the program you came from, at its cursor. **Shift+Enter** pastes the text of it: of a picture what is written in it (see [Text in pictures](#text-in-pictures)), of a piece of a table or a document its plain text. **Ctrl+Enter** pastes the text of it on one line: every line break, with the spaces around it, becomes one space, and the ends are trimmed. The entry itself stays as it is. **Esc** closes the popup and you are back where you were.
 
-What you type in lower case is the search, with the same words, `#tags`, `@copiers`, `@!dates` and `0xnumbers` as on the command line, and no backslashes needed. Capitals are commands:
+What you type in lower case is the search, with the same words, `#tags`, `@copiers`, `@!dates` and `0xnumbers` as on the command line, and no backslashes needed. Capitals are commands, and so are the keys that type nothing:
 
 | | |
 | --- | --- |
+| **← →** | the panel beside the popup, which shows the selected entry. **←** opens the details and **→** closes them; **→** opens the preview and **←** closes it. So from the preview **← ←** lands in the details, and from the details **→ →** in the preview, at once. ↑ ↓ flip through the entries in the list, the details and the preview alike. |
+| **Shift+P** | the preview, on and off: the whole entry, text with syntax colouring, a picture at full size. PgUp PgDn scroll it. |
+| **Shift+D** | the details, on and off: the exact time, the program, the window, the size, a picture's file and the text in it, who copied it, its number and tags |
+| **Space**, **Insert** | mark the entry and go on to the next; once more takes the mark off. With marks set, Enter pastes the marked entries in the order you marked them, Shift+T tags them together and Del moves them all to the trash. Right behind a word of your search, Space is the space before the next word; in an empty search field, behind a space and after ↑ ↓ it marks, and Insert always marks. |
+| **Shift+T** | its tags: the line that opens has the entry's tags in it. Type more behind them (Tab completes tags you used before), delete the ones that should go, and Enter saves your changes. `#secret` comes off this way too, when you delete it; `#app:` and `#type:` are not in the line and stay. Esc changes nothing. With marks set, the line has the tags of all marked entries: what you add goes onto every one of them, what you delete comes off those that have it, and the rest stays as it is. |
+| **Del** | move the entry, or the marked ones, to the trash. No question asked; see [The trash](#the-trash). |
+| **Shift+V** | view a secret: it is shown for real in the list and in the panel, until you move to another entry or the popup closes. Shift+V again hides it. |
+| **Shift+S** | [Settings](#settings) |
 | **Tab** | switch between one plain line per entry and two columns: the content on two lines (for a picture, its window and size, and below how its text starts), beside it the number in bold, the type, date and time, and the tags. The type word has its colour: picture magenta, link cyan, file blue, secret red. nclip remembers your choice. |
-| **Shift+P** | preview the whole entry in a window beside the popup: text with syntax colouring, a picture at full size. ↑ ↓ go to the previous and next entry, PgUp PgDn scroll, Esc goes back. |
-| **Shift+D** | details: the exact time, the program, the window, the size, a picture's file and the text in it, who copied it, its number and tags |
-| **Shift+T** | its tags: the line that opens has the entry's tags in it. Type more behind them (Tab completes tags you used before), delete the ones that should go, and Enter saves your changes. `#secret` comes off this way too, when you delete it; `#app:` and `#type:` are not in the line and stay. Esc changes nothing. |
-| **Shift+R** | show a secret in full, until the popup closes |
 | **Shift+Tab** | whose copies: all, then each of your personas (see [Who copied](#who-copied)) |
 | **PgUp PgDn, Ctrl+Home, Ctrl+End** | move further |
+| **/?** | typed in the search: help, with these keys and the search, over the list. Esc or any other key goes back. |
 
-Because capitals are commands, the search field never holds one: a date with a time is typed with a small t, `@!2026-12-02t18:00`. While the search can't be read yet, for example a date half typed, the list stays as it was, the last row says what is missing, and Enter pastes nothing.
+Because capitals are commands, the search field never holds one: a date with a time is typed with a small t, `@!2026-12-02t18:00`. And because ← → are the panel's, the cursor of the search field stays at its end: Backspace corrects. While the search can't be read yet, for example a date half typed, the list stays as it was, the last row says what is missing, and Enter pastes nothing.
 
-The preview has a window of its own beside the popup, their top edges in line: on the right if there is room, otherwise on the left, and over the popup only if neither side has room. The list stays in view and the keys stay the popup's. The preview is as large as what it shows: a short line gives a small window, a long text or a big picture one of up to most of the screen. Move it by its top row and resize it by its edges: from then on it opens at that place, counted from the popup's corner, wherever the popup comes up (pulled inward at the edge of a screen), and it is never larger than you made it. To have it beside the popup again, quit nclipd and take the `preview` part out of `state.json`.
+**The panel.** Details and preview share one window beside the popup, their top edges in line: on the right if there is room, otherwise on the left, and over the popup only if neither side has room. It swaps what it shows in place and stays on the side it came up on for as long as the popup is up. The list stays in view, typing still searches, and the keys stay the popup's. The panel is as large as what it shows: a short line gives a small window, a long text or a big picture one of up to most of the screen. Move it by its top row and resize it by its edges: from then on it opens at that place, counted from the popup's corner, wherever the popup comes up (pulled inward at the edge of a screen), and it is never larger than you made it. To have it beside the popup again, quit nclipd and take the `preview` part out of `state.json`.
+
+**Marks.** Marked entries have a bar at their left edge, and the last row counts them. Marks stay while you search for more, and go when the popup closes. Pasting several gives them in the order you marked them: texts as one text, a line each (with Ctrl+Enter all on one line, a space between), copied files as one set of files, and pictures one after the other.
+
+**Pins.** `#pin` is a tag like any other: Shift+T, type `pin`, Enter. A pinned entry stays at the top of the list, the most recently pinned first, with a line under the last one; then comes the rest of the history. In a search, the pinned entries that match come first. Delete `#pin` from the tag line and the entry is back in its place. On the command line `nclip \#pin` finds them; the list there stays in the order of time.
+
+### The trash
+
+**Del** moves an entry to the trash, without asking. It is then in no list and no search, in the popup and on the command line, and no AI sees it. Type **/t** in the search to see the trash, alone or with words: `/t invoice`. There **Shift+R** restores the selected entry, or the marked ones, to where it was in the history, and **Del** deletes for good, a picture's file included, also without asking.
+
+On the command line, `nclip -t` lists the trash and looks there instead of the history with everything else: `nclip -t invoice`, `nclip -t 0xa3f2`, `nclip -t delete a3f2`. `nclip -gc` empties the trash, and `nclip -gc 7` deletes only what has been in it for more than 7 days. nclipd never empties the trash by itself: put `nclip -gc 30` into a scheduled task if you want that.
 
 **Pasting gives the original:** a text as it was copied, a picture as a picture, copied files as files (or as their paths, in a program that takes text). A text that was copied with its HTML or rich text, as Excel, Word and browsers copy, goes back with them: a range of cells pasted into Word is a table again, a formatted paragraph keeps its fonts. Only these two forms are kept beside the plain text, not Excel's own formats or embedded objects, and the list, the search and the command line go by the plain text. Shift+Enter pastes the plain text alone. nclip types the paste only into the window you came from. If another window has come to the front meanwhile, something else was copied, or you still hold Ctrl, Shift, Alt or Win, it types nothing: the entry is on the clipboard and Ctrl+V pastes it. The same goes for windows that run as administrator.
 
 The popup follows Windows' dark or light setting.
 
-### Another hotkey
+### Settings
 
-Put it in `%LOCALAPPDATA%\nclip\config.json`; it counts from the next start of `nclipd`:
+**Shift+S** in the popup, or **Settings…** in the tray icon's menu. One page, used like the popup: ↑ ↓ choose a row, Enter changes it, Esc goes back.
+
+| | |
+| --- | --- |
+| **Personas** | Enter makes one the default: what you copy is recorded for it. **Shift+R** renames it, and its copies go along. **Del** takes it out of the switch; its copies keep their label and `@name` still finds them. **Ctrl+↑ Ctrl+↓** set the order Shift+Tab goes through. "+ New persona" makes one. One persona always stays. |
+| **Hotkey** | **Ctrl+`** by default. `Ctrl`, `Alt`, `Shift` and `Win` with a letter, a digit, `F1`–`F24` or `Space`, written as `Ctrl+Alt+V`. The `` ` `` is the key left of the 1, whatever your keyboard prints on it. A plain key, or one with Shift only, is a key you type and is refused (function keys are the exception). The new hotkey counts at once; if another program holds it already, the page says so and the old one stays. Ctrl+` is also the terminal key in VS Code and Windows Terminal; while nclipd runs, it is nclip's. |
+| **Start with Windows** | on or off |
+| **Apps to ignore** | programs whose copies are not recorded, by the name in their `#app:` tag, with commas between: `keepassxc, 1password` |
+| **Keep history** | forever by default, or a number of days. Entries older than that are deleted for good, within the hour; pinned ones stay, and so does what is in the trash. |
+| **Recovery words** | Enter shows the 24 words on the page, Enter again hides them; see [The recovery words](#the-recovery-words) |
+| **Pictures folder** | Enter opens it in Explorer |
+| **Config file** | Enter opens it in Notepad |
+
+Underneath is a plain file, `%LOCALAPPDATA%\nclip\config.json`, which you can edit by hand. `nclip config` says where it is and opens it:
 
 ```json
 {
-  "hotkey": "Ctrl+Alt+V"
+  "personas": ["wojtek-work", "wojtek-private"],
+  "active": "wojtek-work",
+  "hotkey": "Ctrl+`",
+  "ignore": ["keepassxc"],
+  "keep_days": 0
 }
 ```
 
-`Ctrl`, `Alt`, `Shift` and `Win` with a letter, a digit, `F1`–`F24` or `Space`. The `` ` `` is the key left of the 1, whatever your keyboard prints on it. A plain key, or one with Shift only, is a key you type and is refused as a hotkey (function keys are the exception). If another program holds the hotkey already, `nclipd.log` says so and the tray icon still opens the popup. Ctrl+` is also the terminal key in VS Code and Windows Terminal; while nclipd runs, it is nclip's.
+`active` is the default persona, and `keep_days` 0 is forever. What you change in the file counts the next time it is needed; a hotkey written there counts from the next start of `nclipd`. If the hotkey is taken when nclipd starts, `nclipd.log` says so and the tray icon still opens the popup. Start with Windows is not in the file: it is the entry `nclip` among Windows' own startup programs.
 
 ### The tray icon
 
-A click opens the popup; pointing at it shows the persona your copies are recorded for. A right click offers your personas, **Pause** and **Quit**. While paused, nothing you copy is recorded and the icon turns grey with a pause sign; what you pipe into `nclip` yourself is still stored. nclipd always starts recording. Windows tucks new tray icons behind the **^**; drag it out to keep it in view.
+A click opens the popup; pointing at it shows the persona your copies are recorded for. A right click offers your personas, **Settings…**, **Pause** and **Quit**. While paused, nothing you copy is recorded and the icon turns grey with a pause sign; what you pipe into `nclip` yourself is still stored. nclipd always starts recording. Windows tucks new tray icons behind the **^**; drag it out to keep it in view.
 
 ## The command line
 
@@ -105,13 +138,16 @@ A click opens the popup; pointing at it shows the persona your copies are record
 | `nclip tag a3f2 \#invoice` | add a tag |
 | `nclip untag a3f2 \#invoice` | take a tag off |
 | `nclip delete a3f2` | delete an entry for good, with its picture file |
+| `nclip -t` | what is in the trash; with a search, a number or a command it looks there |
+| `nclip -gc` | empty the trash; `nclip -gc 7` only what has been in it for more than 7 days |
+| `nclip config` | open the settings file |
 | `dmesg \| grep error \| nclip \#error` | store what comes through the pipe, tagged, and put it on the clipboard |
 
 **The list.** `nclip` alone shows the clips and nothing else: one line each, how the entry starts, so it reads as what you copied and goes well into `grep`. On a terminal a line has the colour of its type: a picture magenta, a link blue, a file yellow, a secret red. `-v` puts the entry's number, its type and when it was copied in front; a text of three lines or more shows its line count there, `text:148`. `-vv` adds a second line with who copied it, its tags and the window title. `-n 50` shows more than the usual twenty. Output into a pipe or a file is plain text without colour codes.
 
 **One entry, whole.** `-l` prints the newest entry instead of listing: `nclip -l 2` the one before it, `nclip -l invoice` the newest that the search finds. To search for a number with `-l`, write `nclip -l -- 2`. A query that is one entry number and nothing else prints that entry: `nclip 0xa3f2`. With anything beside it, `nclip 0xa3f2 invoice`, it is a search and lists. `nclip last` searches for the word.
 
-A text is printed exactly as it was copied. A picture depends on where it goes: into a file or a pipe it is the PNG, and on the terminal, which can't show one, it is what is written in the picture, or its line of the list if nothing is. `--text` gives the text into a pipe too, and `--image` with `-l` means the newest picture. A `#secret` is printed masked; `--reveal` shows it.
+A text is printed exactly as it was copied. A picture depends on where it goes: into a file or a pipe it is the PNG, and on the terminal, which can't show one, it is what is written in the picture, or its line of the list if nothing is. `--text` gives the text into a pipe too, and `--image` with `-l` means the newest picture. A `#secret` is printed as `********`; `--reveal` shows it.
 
 `-b` gives the bytes as they are, with nothing added, masked or converted, for a file or a pipe: `nclip -b 0xa3f4 > error.png`, `nclip -l -b > shot.png`. Straight to the terminal it prints one line that says to send them into a file, and nothing else. A secret needs `--reveal` with it.
 
@@ -200,7 +236,7 @@ nclip is made to share with the AIs you work with. You say "look at nclip 3f" or
 | "what did I copy from Firefox yesterday?" | `nclip '#app:firefox' '@!yesterday'` |
 | "put that on my clipboard" | `printf '%s' "$text" \| nclip '#fromkowalski'` |
 
-**They never see your secrets.** For a caller with `NCLIP_AS` or `--as`, a `#secret` entry does not exist: it is in no list and no search, asked for by its number nclip answers only that the entry is secret, `-l` passes over it, and the recovery words are not theirs to ask for. The skill tells them to stop there.
+**They never see your secrets.** For a caller with `NCLIP_AS` or `--as`, a `#secret` entry does not exist: it is in no list and no search, asked for by its number nclip answers only that the entry is secret, `-l` passes over it, and the recovery words are not theirs to ask for. What you moved to the trash does not exist for them either, and the trash is not theirs to look into or to empty. The skill tells them to stop there.
 
 A picture can be a secret without anyone knowing it yet: what makes it one is written in it. So a picture that has not been read is kept from them too. It is in none of their lists and searches, and when one of them asks for it by its number or with `-l`, nclip reads it first and decides then. A picture Windows fails to read is not given to them. That goes for a computer where Windows can read no text at all, too: there no picture reaches an AI until Windows has a language to read it in.
 
@@ -208,22 +244,15 @@ To be clear about what that is: an agreement with the AI, not a wall. Windows do
 
 ## Who copied
 
-Out of the box, everything you copy belongs to your Windows user name. To keep work and private apart, list your personas in `%LOCALAPPDATA%\nclip\config.json` and name the active one:
-
-```json
-{
-  "personas": ["wojtek-work", "wojtek-private"],
-  "active": "wojtek-work"
-}
-```
+Out of the box, everything you copy belongs to your Windows user name. To keep work and private apart, make yourself personas in [Settings](#settings), `wojtek-work` and `wojtek-private`, and pick the default.
 
 `@wojtek` then finds both, `@wojtek-work` one. Switch with **Shift+Tab** in the popup or from the tray menu. The chosen persona filters the list and records what you copy from then on; the corner of the popup names it. "all" lists everyone's copies, AIs' included, and keeps recording for the persona you had: `all · copying as wojtek-work`.
 
 ## Secrets
 
-What looks like a password, a key or a token is tagged `#secret`, and so is whatever a password manager marks as confidential when it copies. A picture is tagged too, when the text in it looks like one: a screenshot of a login, a key in a terminal. Recognition is a best effort: it knows the common token formats, a Neo Remote relay address with its key, and what a password usually looks like, and in a picture it sees only what Windows read there, which can be wrong for a line cut in half or small type. Anything it misses you tag yourself, `nclip tag a3f2 \#secret` or Shift+T. Something it took for a secret that is none, you untag the same way: `nclip untag a3f2 \#secret`, or delete `#secret` from the line Shift+T opens. From then on it is shown in full and AIs can read it.
+What looks like a password, a key or a token is tagged `#secret`, and so is whatever a password manager marks as confidential when it copies. A picture is tagged too, when the text in it looks like one: a screenshot of a login, a key in a terminal. Recognition is a best effort: it knows the common token formats, a Neo Remote relay address with its key, and what a password usually looks like. A link is a secret only when it carries one: a name and password before the `@`, a token of a known format, or a parameter named like one, `?token=…`, `&api_key=…`. In a picture it sees only what Windows read there, which can be wrong for a line cut in half or small type. Anything it misses you tag yourself, `nclip tag a3f2 \#secret` or Shift+T. Something it took for a secret that is none, you untag the same way: `nclip untag a3f2 \#secret`, or delete `#secret` from the line Shift+T opens. From then on it is shown in full and AIs can read it.
 
-You see a secret as its first four and last two characters, `ghp_…4a`, or as `••••••` when it is short. Shift+R in the popup or `nclip --reveal 0xa3f1` shows it whole. A picture tagged `#secret` is shown only after Shift+R, its text is masked like any other secret, and the command line gives the picture, or its text in full, only with `--reveal`. A secret you pipe into nclip or paste from the popup goes onto the clipboard the way a password manager puts it there: kept out of Windows' clipboard history, its cloud clipboard and other clipboard managers. So does a picture you paste before it has been read. The popup goes by what the history says at the moment you press Enter, not by what it listed when it came up.
+You see a secret as `********`: always eight stars, whatever it is and however long, in the list, the details, the preview and on the command line. The program it came from and its time tell two secrets apart. Shift+V in the popup shows the selected one for real until you move on, and `nclip --reveal 0xa3f1` prints it whole. A picture tagged `#secret` is shown only while Shift+V has it up, its text is eight stars like any other secret, and the command line gives the picture, or its text in full, only with `--reveal`. A secret you pipe into nclip or paste from the popup goes onto the clipboard the way a password manager puts it there: kept out of Windows' clipboard history, its cloud clipboard and other clipboard managers. So does a picture you paste before it has been read. The popup goes by what the history says at the moment you press Enter, not by what it listed when it came up.
 
 ## Where it is kept
 
@@ -234,8 +263,8 @@ Everything is in `%LOCALAPPDATA%\nclip`:
 | `history.db` | the history, with the HTML and rich text of what was copied with them, the text read from pictures and the search index, the whole file encrypted |
 | `key` | the key to it, locked by Windows (DPAPI) to your login |
 | `images\2026\12\2026-12-02 18-21-07 0a3f4.png` | pictures, one PNG each, a folder per month, **not encrypted**, so you can open them from Explorer |
-| `config.json` | your personas and the hotkey |
-| `state.json` | the popup's view and persona as you left them, and the place and size you gave the preview |
+| `config.json` | the [settings](#settings): your personas, the hotkey, apps to ignore, how long to keep |
+| `state.json` | the popup's view and persona as you left them, and the place and size you gave the panel |
 | `nclipd.log` | what went wrong, never what was copied |
 
 Copied files are not kept, only their paths.
@@ -245,17 +274,29 @@ Copied files are not kept, only their paths.
 The key exists once: on this computer, for this Windows login. After a new Windows installation, or on a new computer, only the key's 24 recovery words open the history again.
 
 ```
-nclip recovery           shows the 24 words
-nclip recovery --copy    puts them on the clipboard instead, kept out of
-                         nclip's history and Windows' clipboard history
-nclip restore            asks for the 24 words and opens the history again
+nclip recovery                                 shows the 24 words
+nclip recovery > neo-clipboard-recovery.txt    saves them to a file
+nclip recovery --copy                          puts them on the clipboard instead, kept out of
+                                               nclip's history and Windows' clipboard history
+nclip restore < neo-clipboard-recovery.txt     opens the history again with the words in the file
+nclip restore                                  asks for the 24 words
 ```
 
-Write them down or keep them in your password manager. nclip will never remind you. To move to a new computer, copy `history.db` and `images\` into `%LOCALAPPDATA%\nclip` there and run `nclip restore`.
+PowerShell has no `<`. There it is `nclip restore -i neo-clipboard-recovery.txt`, or `Get-Content neo-clipboard-recovery.txt | nclip restore`; and in Windows PowerShell 5 save with `nclip recovery -o neo-clipboard-recovery.txt`, as for other output.
+
+**Keep them in your password manager.** With Bitwarden or Vaultwarden:
+
+1. `nclip recovery > neo-clipboard-recovery.txt`
+2. Attach the file to an item in your vault.
+3. Delete the file. It is the key in plain text: whoever has it can open your history.
+
+To bring the history back, download the attachment and run `nclip restore < neo-clipboard-recovery.txt`, then delete the file again. Without a file at all: `nclip recovery --copy`, and paste the words straight into a Secure Note.
+
+Restore reads the words forgivingly: any mix of spaces and line breaks, capitals or not, Windows line ends, and a file in UTF-16 as PowerShell 5 writes it with `>`. If the words are wrong, be it one of them, it says so in one line and changes nothing. nclip will never remind you of the words. To move to a new computer, copy `history.db` and `images\` into `%LOCALAPPDATA%\nclip` there and restore.
 
 ## Coming
 
-nclip for **KDE Plasma** on Linux, the same popup, hotkey and paste. A native **WSL bridge**, so WSL talks to nclipd directly. **Marks**: mark entries and paste, tag or delete them together. **#pin** to keep entries at the top, and **/?** for help in the popup. The Mac comes later.
+nclip for **KDE Plasma** on Linux, the same popup, hotkey and paste. A native **WSL bridge**, so WSL talks to nclipd directly. The Mac comes later.
 
 ## Building it yourself
 

@@ -65,3 +65,50 @@ func TestConfigAndState(t *testing.T) {
 		t.Errorf("a broken state file: %+v", s)
 	}
 }
+
+func TestSaveConfig(t *testing.T) {
+	dir := t.TempDir()
+	file := ConfigFile(dir)
+	os.WriteFile(file, []byte(`{"zebra": 1, "personas": ["Wojtek-Work"], "apple": {"kept": true}}`), 0o600)
+	c := LoadConfig(dir)
+	c.Personas = append(c.Personas, "wojtek-private")
+	c.Hotkey, c.Ignore, c.KeepDays = "Ctrl+Alt+V", Programs("KeePassXC.exe, #app:1password; keepassxc\n app:Excel"), 90
+	if err := SaveConfig(dir, c); err != nil {
+		t.Fatal(err)
+	}
+	// As a person would write it: the settings in their order, then what
+	// else was in the file.
+	want := `{
+  "personas": [
+    "wojtek-work",
+    "wojtek-private"
+  ],
+  "active": "wojtek-work",
+  "hotkey": "Ctrl+Alt+V",
+  "ignore": [
+    "keepassxc",
+    "1password",
+    "excel"
+  ],
+  "keep_days": 90,
+  "apple": {
+    "kept": true
+  },
+  "zebra": 1
+}
+`
+	if raw, _ := os.ReadFile(file); string(raw) != want {
+		t.Errorf("config.json:\n%s", raw)
+	}
+	if got := LoadConfig(dir); !reflect.DeepEqual(got, c) {
+		t.Errorf("read back: %+v, want %+v", got, c)
+	}
+	// The first config file in a folder that is not there yet.
+	fresh := filepath.Join(dir, "new", "nclip")
+	if err := WriteDefaultConfig(fresh); err != nil {
+		t.Fatal(err)
+	}
+	if raw, _ := os.ReadFile(ConfigFile(fresh)); !strings.Contains(string(raw), `"keep_days": 0`) || !strings.Contains(string(raw), `"ignore": []`) {
+		t.Errorf("the first config.json:\n%s", raw)
+	}
+}

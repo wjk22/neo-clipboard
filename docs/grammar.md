@@ -18,7 +18,7 @@ Upper and lower case make no difference, with one exception: the `T` between a d
 
 **Words.** `invoice` finds *invoice* and *invoices*; `müll` finds *Müller*, and so does `mull`. Several words must all be there, in any order. The content of a `#secret` entry is not searched: such an entry is found by its tags, its window title, its copier, its date or its number.
 
-**Tags.** `#invoice` finds what was tagged *invoice*. nclip sets two tags itself on every entry: `#type:text`, `#type:picture`, `#type:link`, `#type:file` or `#type:secret`, and `#app:` with the program it was copied from, as in `#app:firefox`. A tag is one word; it is matched whole, so `#inv` does not find `#invoice`.
+**Tags.** `#invoice` finds what was tagged *invoice*. nclip sets two tags itself on every entry: `#type:text`, `#type:picture`, `#type:link`, `#type:file` or `#type:secret`, and `#app:` with the program it was copied from, as in `#app:firefox`. A tag is one word; it is matched whole, so `#inv` does not find `#invoice`. `#pin`, which keeps an entry at the top of the popup's list, is a tag like any other. `#trash` is no tag anyone can set, and finds nothing: what was moved to the trash is in no search of the history.
 
 **Copiers.** `@kowalski` finds what kowalski copied. A name also stands for its personas: `@wojtek` finds *wojtek*, *wojtek-work* and *wojtek-private*, but not *wojtekk*.
 
@@ -71,6 +71,10 @@ nclip '#invoice' '@kowalski' '@!now-7d'    bash, zsh: quotes do the same
 The backslash forms mean the same in all four shells. A term can be given as an argument of its own or several in one quoted argument; `nclip "invoice #paid"` and `nclip invoice \#paid` are the same query. To search for a word that is also a command of nclip, put `--` first: `nclip -- get`.
 
 The command line answers one query differently from the popup, without reading it differently: a query that is one entry number and nothing else, `nclip 0xa3f2`, finds that one entry, and nclip prints it whole instead of its line. With `-l` nclip prints the newest entry a query finds, whole; a count in front, `nclip -l 2 invoice`, is the option's and not a term of the query.
+
+## In the popup
+
+The popup takes two words out of what is typed before it reads the rest as a query: `/t`, which makes the query one over the trash instead of the history, and `/?`, which brings up its help. Neither is a term of the grammar. The command line has options for both, `-t` and `--help`. A `T` between a date and its time can be typed small in the popup, where capitals are commands; it is made a capital before the query is read.
 
 ## Not in nclip
 

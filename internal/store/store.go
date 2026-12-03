@@ -45,10 +45,19 @@ const (
 // SecretTag marks an entry as confidential, whatever its kind.
 const SecretTag = "secret"
 
+// PinTag keeps an entry at the top of the popup's list. It is a tag like any
+// other: whoever gives it pins the entry, whoever takes it off unpins it.
+const PinTag = "pin"
+
+// trashTag is on an entry that was moved to the trash. It is nclip's own and
+// is never shown: an entry says that it is there with Trashed, and nobody
+// gives or takes the tag by its name.
+const trashTag = "trash"
+
 const (
 	dbName    = "history.db"
 	imagesDir = "images"
-	schema    = 4
+	schema    = 5
 )
 
 // MaxText is the longest text the history keeps, in bytes of UTF-8: 1 MB. A
@@ -80,6 +89,7 @@ type Entry struct {
 	Width   int
 	Height  int
 	Tags    []string // sorted; includes app: and type:
+	Trashed bool     // it was moved to the trash
 }
 
 // Number is an entry number as people see it: five hex digits.
@@ -87,6 +97,9 @@ func Number(id int64) string { return fmt.Sprintf("%05x", id) }
 
 // Secret reports whether the entry is tagged #secret.
 func (e Entry) Secret() bool { return slices.Contains(e.Tags, SecretTag) }
+
+// Pinned reports whether the entry is tagged #pin.
+func (e Entry) Pinned() bool { return slices.Contains(e.Tags, PinTag) }
 
 // Store is an open history.
 type Store struct {
@@ -197,10 +210,15 @@ func (s *Store) init() error {
 		// it keeps its tags, it is kept from AIs as an unread picture is,
 		// and the reader looks at it anew. One that has no text gets none
 		// again.
+		//
+		// Format 5 knows when a tag was given: the pins are in the order they
+		// were pinned in, and the trash knows how long an entry has been in
+		// it. The tags of before have no time.
 		steps := map[int]string{
 			1: `ALTER TABLE entries ADD COLUMN text TEXT`,
 			2: `ALTER TABLE entries ADD COLUMN html BLOB; ALTER TABLE entries ADD COLUMN rtf BLOB`,
 			3: `UPDATE entries SET text = NULL WHERE kind = 'picture' AND text = ''`,
+			4: `ALTER TABLE tags ADD COLUMN at INTEGER NOT NULL DEFAULT 0`,
 		}
 		for ; version < schema; version++ {
 			if _, err := s.db.Exec(`BEGIN IMMEDIATE; ` + steps[version] + `; PRAGMA user_version=` + strconv.Itoa(version+1) + `; COMMIT`); err != nil {
@@ -235,6 +253,7 @@ func (s *Store) init() error {
 		CREATE TABLE IF NOT EXISTS tags (
 			tag   TEXT NOT NULL,
 			entry INTEGER NOT NULL,
+			at    INTEGER NOT NULL DEFAULT 0,        -- when the tag was given, Unix microseconds
 			PRIMARY KEY (tag, entry)
 		) WITHOUT ROWID;
 		CREATE INDEX IF NOT EXISTS tags_entry ON tags(entry);
@@ -280,7 +299,8 @@ func Classify(text string, marked bool) string {
 }
 
 // CleanTag brings a tag into its stored form: lower case, no sign. Tags have
-// no spaces, and the app:, type: and format: families belong to nclip.
+// no spaces, and the app:, type: and format: families belong to nclip, as
+// does the tag of the trash.
 func CleanTag(tag string) (string, error) {
 	tag = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(tag), "#"))
 	switch {
@@ -288,12 +308,19 @@ func CleanTag(tag string) (string, error) {
 		return "", fmt.Errorf("%q is not a tag: a tag is one word", tag)
 	case strings.HasPrefix(tag, "app:") || strings.HasPrefix(tag, "type:") || strings.HasPrefix(tag, "format:"):
 		return "", fmt.Errorf("#%s: nclip sets #app:, #type: and #format: itself", tag)
+	case tag == trashTag:
+		return "", fmt.Errorf("#%s is nclip's own: Del in the popup moves an entry to the trash", tag)
 	}
 	return tag, nil
 }
 
+// tagTime is the time a tag is given at, as the tags table keeps it.
+func tagTime() int64 { return time.Now().UnixMicro() }
+
 // Add stores a copy as a new entry. Tags that earlier copies of the same
-// content carry go onto the new one. A text over MaxText is not stored.
+// content carry go onto the new one; not #pin, which is about the one entry
+// and its place, and not the trash: a new copy of something that was thrown
+// away is a new copy. A text over MaxText is not stored.
 func (s *Store) Add(n New) (Entry, error) {
 	if len(n.Content) > MaxText {
 		return Entry{}, ErrTooLong
@@ -337,7 +364,8 @@ func (s *Store) Add(n New) (Entry, error) {
 	}
 	defer tx.Rollback()
 	rows, err := tx.Query(`SELECT DISTINCT t.tag FROM entries e JOIN tags t ON t.entry = e.id
-		WHERE e.hash = ? AND t.tag NOT LIKE 'app:%' AND t.tag NOT LIKE 'type:%' AND t.tag NOT LIKE 'format:%'`, hash[:])
+		WHERE e.hash = ? AND t.tag NOT LIKE 'app:%' AND t.tag NOT LIKE 'type:%' AND t.tag NOT LIKE 'format:%'
+			AND t.tag NOT IN (?, ?)`, hash[:], trashTag, PinTag)
 	if err != nil {
 		return Entry{}, err
 	}
@@ -369,7 +397,7 @@ func (s *Store) Add(n New) (Entry, error) {
 	}
 	for t := range tags {
 		e.Tags = append(e.Tags, t)
-		if _, err := tx.Exec(`INSERT INTO tags(tag, entry) VALUES(?,?)`, t, e.ID); err != nil {
+		if _, err := tx.Exec(`INSERT INTO tags(tag, entry, at) VALUES(?,?,?)`, t, e.ID, tagTime()); err != nil {
 			return Entry{}, err
 		}
 	}
@@ -433,8 +461,21 @@ type Filter struct {
 	Before     int64  // only entries older than this number, to read on from where a list ended
 	HideSecret bool   // leave out everything tagged #secret
 	HideUnread bool   // leave out the pictures that were not looked at for their text yet: one of them may be a secret
+	Trash      bool   // what is in the trash, and nothing else; without it, what is not
+	Pins       Pins   // the pinned entries alone, or all but them
 	Limit      int
+
+	all bool // in the trash or not: an entry by its number
 }
+
+// Pins says what a filter does about the entries tagged #pin.
+type Pins int
+
+const (
+	PinsAmong Pins = iota // they are entries like the others, each in its place by its number
+	PinsOnly              // only they, the most recently pinned first
+	PinsOut               // all but they
+)
 
 // Find returns the entries a filter asks for, newest first.
 func (s *Store) Find(f Filter) ([]Entry, error) { return findIn(s.db, f) }
@@ -456,6 +497,10 @@ func findIn(db interface {
 		add(`e.id IN (SELECT rowid FROM search WHERE search MATCH ?)`, strings.Join(terms, " "))
 	}
 	for _, t := range f.Tags {
+		if t == trashTag {
+			add(`0`) // nobody's to ask for by its name
+			continue
+		}
 		add(`EXISTS (SELECT 1 FROM tags t WHERE t.tag = ? AND t.entry = e.id)`, t)
 	}
 	for _, c := range f.Copiers {
@@ -488,13 +533,29 @@ func findIn(db interface {
 	if f.HideUnread {
 		add(`NOT (e.kind = ? AND e.text IS NULL)`, Picture)
 	}
+	const tagged = `EXISTS (SELECT 1 FROM tags t WHERE t.tag = ? AND t.entry = e.id)`
+	switch {
+	case f.all:
+	case f.Trash:
+		add(tagged, trashTag)
+	default:
+		add(`NOT `+tagged, trashTag)
+	}
+	order := `e.id DESC`
+	switch f.Pins {
+	case PinsOnly:
+		add(tagged, PinTag)
+		order = `(SELECT t.at FROM tags t WHERE t.tag = '` + PinTag + `' AND t.entry = e.id) DESC, e.id DESC`
+	case PinsOut:
+		add(`NOT `+tagged, PinTag)
+	}
 	limit := f.Limit
 	if limit <= 0 {
 		limit = 20
 	}
 	rows, err := db.Query(`SELECT e.id, e.at, e.kind, e.copier, e.app, e.title, e.content, e.lines,
 		coalesce(e.file, ''), e.width, e.height, coalesce(e.text, ''), e.text IS NOT NULL FROM entries e WHERE `+strings.Join(where, " AND ")+
-		` ORDER BY e.id DESC LIMIT ?`, append(args, limit)...)
+		` ORDER BY `+order+` LIMIT ?`, append(args, limit)...)
 	if err != nil {
 		return nil, err
 	}
@@ -531,14 +592,19 @@ func findIn(db interface {
 		if err := tags.Scan(&id, &t); err != nil {
 			return nil, err
 		}
+		if t == trashTag {
+			out[at[id]].Trashed = true // said so, and never shown as a tag
+			continue
+		}
 		out[at[id]].Tags = append(out[at[id]].Tags, t)
 	}
 	return out, tags.Err()
 }
 
-// Get returns one entry by its number.
+// Get returns one entry by its number, in the trash or not: Trashed says
+// which.
 func (s *Store) Get(id int64) (Entry, error) {
-	found, err := s.Find(Filter{Query: query.Query{Numbers: []int64{id}}, Limit: 1})
+	found, err := s.Find(Filter{Query: query.Query{Numbers: []int64{id}}, Limit: 1, all: true})
 	if err != nil {
 		return Entry{}, err
 	}
@@ -586,7 +652,7 @@ func (s *Store) SetText(id int64, text string) (Entry, error) {
 		return Entry{}, err
 	}
 	defer tx.Rollback()
-	found, err := findIn(tx, Filter{Query: query.Query{Numbers: []int64{id}}, Kind: Picture, Limit: 1})
+	found, err := findIn(tx, Filter{Query: query.Query{Numbers: []int64{id}}, Kind: Picture, Limit: 1, all: true})
 	if err != nil {
 		return Entry{}, err
 	}
@@ -602,7 +668,7 @@ func (s *Store) SetText(id int64, text string) (Entry, error) {
 		return Entry{}, err
 	}
 	if secret.Detect(text) && !e.Secret() {
-		if _, err := tx.Exec(`INSERT INTO tags(tag, entry) VALUES(?,?)`, SecretTag, id); err != nil {
+		if _, err := tx.Exec(`INSERT INTO tags(tag, entry, at) VALUES(?,?,?)`, SecretTag, id, tagTime()); err != nil {
 			return Entry{}, err
 		}
 		e.Tags = append(e.Tags, SecretTag)
@@ -615,11 +681,12 @@ func (s *Store) SetText(id int64, text string) (Entry, error) {
 }
 
 // Tags lists the tags people have given, the most used first. The tags
-// nclip sets itself, #app:, #type: and #format:, are not among them.
+// nclip sets itself, #app:, #type: and #format:, are not among them, nor is
+// the one of the trash.
 func (s *Store) Tags() ([]string, error) {
 	rows, err := s.db.Query(`SELECT tag FROM tags
-		WHERE tag NOT LIKE 'app:%' AND tag NOT LIKE 'type:%' AND tag NOT LIKE 'format:%'
-		GROUP BY tag ORDER BY count(*) DESC, tag`)
+		WHERE tag NOT LIKE 'app:%' AND tag NOT LIKE 'type:%' AND tag NOT LIKE 'format:%' AND tag <> ?
+		GROUP BY tag ORDER BY count(*) DESC, tag`, trashTag)
 	if err != nil {
 		return nil, err
 	}
@@ -716,7 +783,7 @@ func (s *Store) retag(id int64, change func(has []string) ([]string, error)) (En
 		return Entry{}, err
 	}
 	defer tx.Rollback()
-	found, err := findIn(tx, Filter{Query: query.Query{Numbers: []int64{id}}, Limit: 1})
+	found, err := findIn(tx, Filter{Query: query.Query{Numbers: []int64{id}}, Limit: 1, all: true})
 	if err != nil {
 		return Entry{}, err
 	}
@@ -739,7 +806,7 @@ func (s *Store) retag(id int64, change func(has []string) ([]string, error)) (En
 	}
 	for _, t := range want {
 		if !slices.Contains(e.Tags, t) {
-			if _, err := tx.Exec(`INSERT INTO tags(tag, entry) VALUES(?,?)`, t, id); err != nil {
+			if _, err := tx.Exec(`INSERT INTO tags(tag, entry, at) VALUES(?,?,?)`, t, id, tagTime()); err != nil {
 				return Entry{}, err
 			}
 		}
@@ -749,6 +816,92 @@ func (s *Store) retag(id int64, change func(has []string) ([]string, error)) (En
 		return Entry{}, err
 	}
 	return e, tx.Commit()
+}
+
+// Pictures is the folder the pictures are in, as plain PNG files.
+func (s *Store) Pictures() string { return filepath.Join(s.dir, imagesDir) }
+
+// Relabel makes the copies of one copier another's: a persona got a new
+// name, and its copies go along.
+func (s *Store) Relabel(from, to string) error {
+	_, err := s.db.Exec(`UPDATE entries SET copier = ? WHERE copier = ?`, to, from)
+	return err
+}
+
+// Trash moves an entry to the trash: it stays in the history's file, with
+// its number, its tags and its picture, and is in no list and no search but
+// the trash's own, until Restore brings it back or it is deleted for good.
+// One that is there already stays there, since when it was.
+func (s *Store) Trash(id int64) error {
+	res, err := s.db.Exec(`INSERT OR IGNORE INTO tags(tag, entry, at) SELECT ?, id, ? FROM entries WHERE id = ?`, trashTag, tagTime(), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		if _, err := s.Get(id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Restore takes an entry out of the trash again, as it was.
+func (s *Store) Restore(id int64) error {
+	if _, err := s.Get(id); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`DELETE FROM tags WHERE tag = ? AND entry = ?`, trashTag, id)
+	return err
+}
+
+// Empty deletes for good what was moved to the trash before a time, picture
+// files included, and returns how many entries that were; with the zero
+// time, all that is in the trash.
+func (s *Store) Empty(before time.Time) (int, error) {
+	q, args := `SELECT entry FROM tags WHERE tag = ?`, []any{trashTag}
+	if !before.IsZero() {
+		q, args = q+` AND at < ?`, append(args, before.UnixMicro())
+	}
+	return s.deleteAll(q, args...)
+}
+
+// Expire deletes for good the entries that were copied before a time, and
+// returns how many. The pinned ones stay, whatever their age, and so does the
+// trash: that is emptied by hand.
+func (s *Store) Expire(before time.Time) (int, error) {
+	return s.deleteAll(`SELECT e.id FROM entries e WHERE e.at < ?
+		AND NOT EXISTS (SELECT 1 FROM tags t WHERE t.entry = e.id AND t.tag IN (?, ?))`, before.UnixMilli(), PinTag, trashTag)
+}
+
+// deleteAll deletes the entries a statement names by their numbers.
+func (s *Store) deleteAll(q string, args ...any) (int, error) {
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return 0, err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, id := range ids {
+		switch err := s.Delete(id); {
+		case errors.Is(err, ErrNotFound): // deleted meanwhile
+		case err != nil:
+			return n, err
+		default:
+			n++
+		}
+	}
+	return n, nil
 }
 
 // Delete removes an entry for good, with its picture file.

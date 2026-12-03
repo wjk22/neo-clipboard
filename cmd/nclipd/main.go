@@ -16,12 +16,14 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/wjk22/neo-clipboard/internal/app"
 	"github.com/wjk22/neo-clipboard/internal/platform"
+	"github.com/wjk22/neo-clipboard/internal/popup"
 	"github.com/wjk22/neo-clipboard/internal/store"
 )
 
@@ -63,6 +65,8 @@ func main() {
 			log.Printf("removed %d picture files that belonged to no entry", n)
 		}
 	}()
+
+	go keep(home, s)
 
 	err = run(home, s)
 	s.Close()
@@ -192,12 +196,32 @@ func read(s *store.Store, only int64, recognize func(png []byte) (string, error)
 	}
 }
 
-// errNoText: a picture's text was asked for, and nothing is written in it.
+// errNoText: the text of something was asked for that has none: a picture
+// in which nothing is written.
 var errNoText = errors.New("there is no text in this picture")
 
-// onto says what Enter puts on the clipboard for an entry, and with written
-// what Shift+Enter puts there, the text of it: of a picture what is written
-// in it, of a piece of a table or a document its plain text alone.
+// unreadError: the text of a picture was asked for that nobody has read
+// yet. It is read first.
+type unreadError struct{ id int64 }
+
+func (e unreadError) Error() string {
+	return "picture " + store.Number(e.id) + " was not read yet"
+}
+
+// breaks is a line break with the spaces around it, and the empty lines
+// behind it.
+var breaks = regexp.MustCompile(`\s*[\r\n]\s*`)
+
+// oneLine is a text on one line: every line break, with the spaces around
+// it, is one space, and there is none at the ends.
+func oneLine(text string) string {
+	return strings.TrimSpace(breaks.ReplaceAllString(text, " "))
+}
+
+// onto says what Enter puts on the clipboard for an entry; what Shift+Enter
+// puts there, the text of it: of a picture what is written in it, of a
+// piece of a table or a document its plain text alone; and what Ctrl+Enter
+// puts there, that text on one line, which of files is their paths.
 //
 // It goes by the entry as the history has it now, which it returns, and not
 // as the popup read it when it came up: a picture may have been read since
@@ -205,11 +229,12 @@ var errNoText = errors.New("there is no text in this picture")
 // the clipboard kept out of other clipboard histories. So does a picture
 // that was not looked at yet: what is written in it is not known, and it
 // may be one.
-func onto(s *store.Store, id int64, written bool) (store.Entry, platform.Clip, error) {
+func onto(s *store.Store, id int64, form popup.Form) (store.Entry, platform.Clip, error) {
 	e, err := s.Get(id)
 	if err != nil {
 		return e, platform.Clip{}, err
 	}
+	written := form != popup.Whole
 	clip := platform.Clip{Private: e.Secret() || e.Kind == store.Picture && !e.Read}
 	switch {
 	case e.Kind == store.Picture && written && e.Text == "":
@@ -221,6 +246,8 @@ func onto(s *store.Store, id int64, written bool) (store.Entry, platform.Clip, e
 		if clip.PNG, err = os.ReadFile(s.Path(e)); err != nil {
 			return e, clip, err
 		}
+	case e.Kind == store.File && form == popup.OneLine:
+		clip.Text = e.Content
 	case e.Kind == store.File:
 		clip.Files = strings.Split(e.Content, "\n")
 	case written:
@@ -233,5 +260,79 @@ func onto(s *store.Store, id int64, written bool) (store.Entry, platform.Clip, e
 			return e, clip, err
 		}
 	}
+	if form == popup.OneLine {
+		clip.Text = oneLine(clip.Text)
+	}
 	return e, clip, nil
+}
+
+// clips says what is pasted for several entries, in their order: what onto
+// says for each, as few times as it takes. Texts that follow each other are
+// one paste, each on a line of its own, or with Ctrl+Enter all on one line;
+// they go as plain text, since two tables are not one. Files that follow
+// each other are one paste of all of them. A picture is a paste of its own.
+// What is pasted in one go is kept out of other clipboard histories if a
+// part of it is.
+//
+// An entry that is no longer in the history is passed over, and so is, among
+// several, a picture without text whose text was asked for. A picture that
+// was not read yet stops it all with an unreadError: its text is not known.
+// The entries are returned as the history has them now.
+func clips(s *store.Store, ids []int64, form popup.Form) (now []store.Entry, out []platform.Clip, err error) {
+	var missing error = store.ErrNotFound
+	for _, id := range ids {
+		e, clip, err := onto(s, id, form)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			continue
+		case errors.Is(err, errNoText) && !e.Read:
+			return append(now, e), nil, unreadError{e.ID}
+		case errors.Is(err, errNoText):
+			now, missing = append(now, e), err
+			continue
+		case err != nil:
+			return now, nil, err
+		}
+		now = append(now, e)
+		last := len(out) - 1
+		text := func(c platform.Clip) bool { return c.PNG == nil && c.Files == nil }
+		switch {
+		case last >= 0 && text(clip) && text(out[last]):
+			between := "\r\n"
+			switch {
+			case form == popup.OneLine:
+				between = " "
+			case strings.HasSuffix(out[last].Text, "\n"):
+				between = ""
+			}
+			out[last].Text += between + clip.Text
+			out[last].HTML, out[last].RTF = nil, nil
+			out[last].Private = out[last].Private || clip.Private
+		case last >= 0 && clip.Files != nil && out[last].Files != nil:
+			out[last].Files = append(out[last].Files, clip.Files...)
+			out[last].Private = out[last].Private || clip.Private
+		default:
+			out = append(out, clip)
+		}
+	}
+	if len(out) == 0 {
+		return now, nil, missing
+	}
+	return now, out, nil
+}
+
+// keep deletes the entries that are older than config.json keeps them,
+// once an hour: a number of days that was just set, perhaps mistyped, can
+// be set right before it counts. Without such a number everything is kept.
+func keep(home string, s *store.Store) {
+	for {
+		if days := app.LoadConfig(home).KeepDays; days > 0 {
+			if n, err := s.Expire(time.Now().AddDate(0, 0, -days)); err != nil {
+				log.Print("deleting old entries: ", err)
+			} else if n > 0 {
+				log.Printf("deleted %d entries that were older than %d days", n, days)
+			}
+		}
+		time.Sleep(time.Hour)
+	}
 }

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime/debug"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -17,6 +18,7 @@ import (
 	"gioui.org/unit"
 
 	"github.com/wjk22/neo-clipboard/internal/app"
+	"github.com/wjk22/neo-clipboard/internal/bip39"
 	"github.com/wjk22/neo-clipboard/internal/platform"
 	"github.com/wjk22/neo-clipboard/internal/popup"
 	"github.com/wjk22/neo-clipboard/internal/store"
@@ -28,11 +30,12 @@ import (
 //
 // Several threads meet here. The desk's calls copied, toggle and menu. The
 // popup's window has its own, which belongs to Gio, and so has the
-// preview's. And loop and besideLoop, between them, take the two windows'
-// events and draw. Whatever asks something of a window from its loop does
-// so in a goroutine of its own: the window answers only once its loop is
-// back waiting for its next event. Placing the preview's window is such a
-// thing; what is done to that window goes one after the other, in moves.
+// panel's, which shows the preview or the details beside it. And loop and
+// besideLoop, between them, take the two windows' events and draw. Whatever
+// asks something of a window from its loop does so in a goroutine of its
+// own: the window answers only once its loop is back waiting for its next
+// event. Placing the panel's window is such a thing; what is done to that
+// window goes one after the other, in moves.
 type daemon struct {
 	home    string
 	store   *store.Store
@@ -59,16 +62,17 @@ type daemon struct {
 	lost    time.Time       // when the popup went away because another window was clicked
 	asked   time.Time       // when the popup was first asked for, to say how long its window took
 
-	// The preview's window, beside the popup's: as large as what it shows.
+	// The panel's window, beside the popup's: as large as what it shows.
 	at       image.Point     // where the mouse pointer was when the popup was called
 	on       platform.Screen // the screen the pointer was on: the popup's
-	beside   *gio.Window     // the preview's window; nil until the preview is first asked for
+	beside   *gio.Window     // the panel's window; nil until the panel is first asked for
 	bhwnd    uintptr         // its handle; 0 while it is being made
 	bfocused bool            // it has the keyboard: it was just made, or is clicked or moved
 	place    popup.Place     // what is remembered of it: where it was moved and how large it was made
-	list     image.Rectangle // where the popup was when the preview was put beside it
-	placed   image.Rectangle // where the preview's window was put last; empty while it is not shown
-	want     image.Point     // the size the preview asked for then
+	side     popup.Side      // the side of the popup it came up on in this use of the popup, where it stays
+	list     image.Rectangle // where the popup was when the panel was put beside it
+	placed   image.Rectangle // where the panel's window was put last; empty while it is not shown
+	want     image.Point     // the size the panel asked for then
 	carried  bool            // its window was brought to the screen it is to show on, to measure there
 	moves    line
 }
@@ -130,11 +134,26 @@ func run(home string, s *store.Store) error {
 	d.moves.wake = make(chan struct{}, 1)
 	go d.moves.run()
 	d.model = &popup.Model{Store: s, Now: time.Now, Columns: state.View == "columns", Persona: state.Persona, Active: cfg.Active}
+	d.model.Setup = &popup.Setup{
+		Config:       func() app.Config { return app.LoadConfig(home) },
+		Save:         d.configure,
+		Autostart:    platform.Autostart,
+		SetAutostart: platform.SetAutostart,
+		Words: func() ([]string, error) {
+			key, err := app.Key(home)
+			if err != nil {
+				return nil, err
+			}
+			return bip39.Encode(key)
+		},
+		Show:     d.show,
+		Pictures: s.Pictures(),
+		File:     app.ConfigFile(home),
+	}
 	d.theme = &ui.Theme{}
 	d.theme.SetDark(platform.DarkMode())
 	d.ui = ui.New(d.model, d.theme)
 	d.ui.Paste, d.ui.Hide, d.ui.Remember, d.ui.Paused = d.paste, d.escape, d.remember, d.paused.Load
-	d.ui.PasteText = d.pasteText
 	d.ui.Invalidate = func() {
 		d.mu.Lock()
 		w, beside := d.window, d.beside
@@ -191,7 +210,11 @@ func (d *daemon) copied(c platform.Copy) {
 	for _, form := range c.LeftOut {
 		log.Printf("a text%s was recorded without its %s, which is over %d MB", from, form, platform.RichLimit(store.MaxText)>>20)
 	}
-	n := entry(c, app.LoadConfig(d.home).Active, c.At)
+	cfg := app.LoadConfig(d.home)
+	if c.App != "" && slices.Contains(cfg.Ignore, c.App) {
+		return // a program the settings say not to record
+	}
+	n := entry(c, cfg.Active, c.At)
 	again := d.seen.again(n)
 	defer func() { d.seen.done(time.Now()) }()
 	if again {
@@ -277,7 +300,57 @@ func readRun(priority uint32, picture ...string) error {
 	return err
 }
 
-// menu is the tray icon's menu: the personas, Pause and Quit.
+// configure is the settings page saving a changed configuration; d.mu is
+// held. The file is written, and the watcher goes by it at once: the tray
+// icon names the default persona, and another hotkey opens the popup. A
+// hotkey that can't be one changes nothing. One that turns out not to be
+// free, which Windows says a moment later, is taken back: the one before
+// stays, in the file too, and the page says so.
+func (d *daemon) configure(c app.Config) error {
+	before := app.LoadConfig(d.home)
+	hotkey, err := platform.ParseHotkey(c.Hotkey)
+	if err != nil {
+		return err
+	}
+	if err := app.SaveConfig(d.home, c); err != nil {
+		return err
+	}
+	d.desk.SetTray(tip(app.LoadConfig(d.home).Active, d.paused.Load()), d.paused.Load())
+	if c.Hotkey != before.Hotkey {
+		d.desk.SetHotkey(hotkey, func(err error) {
+			if err == nil {
+				return
+			}
+			go func() { // the desk's thread is not to wait for the popup
+				d.mu.Lock()
+				now := app.LoadConfig(d.home)
+				now.Hotkey = before.Hotkey
+				if err := app.SaveConfig(d.home, now); err != nil {
+					log.Print("the hotkey was not set back in config.json: ", err)
+				}
+				d.model.SettingsChanged(c.Hotkey + " is not free: another program has it. The hotkey is still " + before.Hotkey + ".")
+				d.mu.Unlock()
+				d.redraw()
+			}()
+		})
+	}
+	return nil
+}
+
+// show opens a folder in the Explorer or config.json in Notepad, for the
+// settings page; d.mu is held. Their window comes to the front, and the
+// popup goes away as it does when another window is clicked.
+func (d *daemon) show(path string) error {
+	if info, err := os.Stat(path); err == nil && !info.IsDir() {
+		return platform.EditFile(path)
+	}
+	if err := os.MkdirAll(path, 0o700); err != nil { // the pictures' folder before the first picture
+		return err
+	}
+	return platform.OpenFolder(path)
+}
+
+// menu is the tray icon's menu: the personas, Settings, Pause and Quit.
 func (d *daemon) menu() []platform.Item {
 	cfg := app.LoadConfig(d.home)
 	var items []platform.Item
@@ -286,6 +359,7 @@ func (d *daemon) menu() []platform.Item {
 	}
 	return append(items,
 		platform.Item{Line: true},
+		platform.Item{Text: "Settings…", Do: func() { d.call(true) }},
 		platform.Item{Text: "Pause", Checked: d.paused.Load(), Do: func() {
 			paused := !d.paused.Load()
 			d.paused.Store(paused)
@@ -312,7 +386,7 @@ func (d *daemon) choose(persona string) {
 
 func (d *daemon) redraw() { d.ui.Invalidate() }
 
-// save remembers the popup's view and persona and where its preview was
+// save remembers the popup's view and persona and where its panel was
 // left; d.mu is held.
 func (d *daemon) save() {
 	view := "plain"
@@ -341,8 +415,23 @@ func (d *daemon) remember() {
 
 // toggle brings the popup up, or takes it away if it is up: the hotkey was
 // pressed or the tray icon clicked.
-func (d *daemon) toggle() {
+func (d *daemon) toggle() { d.call(false) }
+
+// call is toggle, and with settings it is Settings in the tray icon's menu:
+// the popup comes up with its settings page, or shows it if it is up.
+func (d *daemon) call(settings bool) {
 	d.mu.Lock()
+	if d.shown && settings {
+		d.model.Escape() // out of the tag line or the help, if it is there
+		d.model.Command('S')
+		hwnd := d.hwnd
+		d.mu.Unlock()
+		d.redraw()
+		if hwnd != 0 {
+			go platform.Activate(hwnd)
+		}
+		return
+	}
 	if d.shown {
 		hwnd, target := d.hwnd, d.target
 		if hwnd != 0 {
@@ -358,7 +447,7 @@ func (d *daemon) toggle() {
 	// which hides it; that click is not to open it again. And while an
 	// entry is on its way into its window, the popup stays away: it would
 	// come between the two.
-	if time.Since(d.lost) < 300*time.Millisecond || d.pasting {
+	if !settings && time.Since(d.lost) < 300*time.Millisecond || d.pasting {
 		d.mu.Unlock()
 		return
 	}
@@ -376,13 +465,16 @@ func (d *daemon) toggle() {
 	d.model.Active = cfg.Active
 	d.model.Open(cfg.Personas)
 	d.ui.Opened()
+	if settings {
+		d.model.Command('S')
+	}
 	d.target, d.shown = d.desk.Target(), true
 	d.uses++
 	// The popup comes up at the mouse pointer, on the pointer's screen.
 	d.at, d.on = platform.Pointer()
 	at, on := d.at, d.on
-	d.want = image.Point{}
-	d.ui.PreviewMax = d.place.Most(on.Work, on.DPI)
+	d.want, d.side = image.Point{}, popup.AnySide
+	d.ui.PanelMax = d.place.Most(on.Work, on.DPI)
 	if d.window == nil {
 		// The first time: the window is made, and shows itself when it is there.
 		w := new(gio.Window)
@@ -412,6 +504,20 @@ func (d *daemon) toggle() {
 	platform.ShowPopup(hwnd)
 }
 
+// insert is the Insert key in the popup's window, which marks like Space.
+// It is called on the window's own thread, which is not to wait for
+// anything.
+func (d *daemon) insert() {
+	go func() {
+		d.mu.Lock()
+		if d.shown {
+			d.ui.Insert()
+		}
+		d.mu.Unlock()
+		d.redraw()
+	}()
+}
+
 // leave gives the keyboard back to the window the popup was called from
 // and hides the popup. In this order: only the program in front may put
 // another in front.
@@ -427,108 +533,107 @@ func (d *daemon) escape() {
 	go leave(d.hwnd, d.target)
 }
 
-// paste is called by the popup for Enter: the entry goes on the clipboard
-// and from there into the window the popup was called from, and into no
-// other: if that window is not in front at the end, or the clipboard is no
-// longer what was put there, nothing is typed. What goes there is the entry
-// as the history has it now; see onto. d.mu is held.
-func (d *daemon) paste(e store.Entry) {
+// noted are the entries the popup's list gets as the history has them now.
+func (d *daemon) noted(now []store.Entry) {
+	for _, e := range now {
+		d.model.Replace(e)
+	}
+}
+
+// paste is called by the popup for Enter, Shift+Enter and Ctrl+Enter: the
+// marked entries, or the selected one, go on the clipboard in the form
+// asked for and from there into the window the popup was called from, and
+// into no other: if that window is not in front at the end, or the
+// clipboard is no longer what was put there, nothing is typed. What goes
+// there are the entries as the history has them now; see onto and clips.
+//
+// A picture whose text is asked for and that was not looked at yet is read
+// right now, and the paste is done when that is done, if the popup is still
+// where it was then: the same search, the same entries selected and marked,
+// the same view. The same keys again meanwhile do not read it a second
+// time; it is the popup of that last asking that counts. d.mu is held.
+func (d *daemon) paste(ids []int64, form popup.Form) {
 	if !d.shown || d.pasting {
 		return
 	}
-	now, clip, err := onto(d.store, e.ID, false)
+	now, out, err := clips(d.store, ids, form)
+	d.noted(now)
+	var unread unreadError
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		d.model.Note = "This entry is no longer in the history."
+	case errors.As(err, &unread):
+		d.model.Note = readingNote
+		_, running := d.reads[unread.id]
+		if d.reads == nil {
+			d.reads = map[int64]asked{}
+		}
+		d.reads[unread.id] = asked{d.uses, d.model.Spot()}
+		if running {
+			return // asked for a moment ago, and on its way: it is read once
+		}
+		go d.readThenPaste(unread.id, ids, form)
+	case errors.Is(err, errNoText):
+		d.model.Note = "There is no text in this picture."
 	case err != nil:
 		d.model.Note = "This picture's file can't be read."
 		log.Print("pasting a picture: ", err)
 	default:
-		d.model.Replace(now)
-		d.send(clip)
+		d.send(out)
 	}
 }
 
-// readingNote is what the last row says while a picture is read for
-// Shift+Enter.
+// readingNote is what the last row says while a picture is read for its
+// text to be pasted.
 const readingNote = "Reading the picture's text …"
 
-// asked is where the popup was when Shift+Enter last asked for the text of
-// a picture that is still being read.
+// asked is where the popup was when the text of a picture that is still
+// being read was last asked for.
 type asked struct {
 	uses int
 	spot popup.Spot
 }
 
-// pasteText is called by the popup for Shift+Enter: of a picture, what is
-// written in it is pasted, as a text and as safely as Enter pastes; of a text,
-// the plain text without its HTML and RTF. A picture that was not looked at yet is
-// read right now, and its text is pasted when that is done, if the popup is
-// still where it was then: the same search, the same picture selected, the
-// same view. Shift+Enter again meanwhile does not read it a second time; it
-// is the popup of that last asking that counts. d.mu is held.
-func (d *daemon) pasteText(e store.Entry) {
-	if !d.shown || d.pasting {
+// readThenPaste has one picture read and then does the paste that waited
+// for its text, if the popup is still where it was when that was asked.
+func (d *daemon) readThenPaste(id int64, ids []int64, form popup.Form) {
+	err := readRun(0, store.Number(id))
+	read, got := d.store.Get(id)
+	d.mu.Lock()
+	defer d.redraw() // after the lock is let go
+	defer d.mu.Unlock()
+	last := d.reads[id]
+	delete(d.reads, id)
+	if got == nil {
+		d.model.Replace(read)
+	}
+	if !d.shown || d.uses != last.uses || d.model.Spot() != last.spot {
+		// The popup has gone on to something else: nothing is pasted.
+		if d.model.Note == readingNote {
+			d.model.Note = ""
+		}
 		return
 	}
-	now, clip, err := onto(d.store, e.ID, true)
-	if err == nil || errors.Is(err, errNoText) {
-		d.model.Replace(now)
-	}
 	switch {
-	case errors.Is(err, store.ErrNotFound):
-		d.model.Note = "This entry is no longer in the history."
-	case errors.Is(err, errNoText) && now.Read:
-		d.model.Note = "There is no text in this picture."
-	case errors.Is(err, errNoText):
-		d.model.Note = readingNote
-		_, running := d.reads[e.ID]
-		if d.reads == nil {
-			d.reads = map[int64]asked{}
-		}
-		d.reads[e.ID] = asked{d.uses, d.model.Spot()}
-		if running {
-			return // asked for a moment ago, and on its way: it is read once
-		}
-		go func() {
-			err := readRun(0, store.Number(e.ID))
-			read, got := d.store.Get(e.ID)
-			d.mu.Lock()
-			defer d.redraw() // after the lock is let go
-			defer d.mu.Unlock()
-			last := d.reads[e.ID]
-			delete(d.reads, e.ID)
-			if got == nil {
-				d.model.Replace(read)
-			}
-			if !d.shown || d.uses != last.uses || d.model.Spot() != last.spot {
-				// The popup has gone on to something else: nothing is pasted.
-				if d.model.Note == readingNote {
-					d.model.Note = ""
-				}
-				return
-			}
-			switch {
-			case errors.Is(err, app.ErrNoReader):
-				d.model.Note = "Windows has no text recognition for a language of this computer."
-			case err != nil || got != nil || !read.Read:
-				d.model.Note = "This picture's text could not be read."
-				log.Print("reading a picture's text to paste it: ", errors.Join(err, got))
-			default:
-				d.pasteText(read)
-			}
-		}()
-	case err != nil:
-		d.model.Note = "This picture's file can't be read."
-		log.Print("pasting a picture: ", err)
+	case errors.Is(err, app.ErrNoReader):
+		d.model.Note = "Windows has no text recognition for a language of this computer."
+	case err != nil || got != nil || !read.Read:
+		d.model.Note = "This picture's text could not be read."
+		log.Print("reading a picture's text to paste it: ", errors.Join(err, got))
 	default:
-		d.send(clip)
+		d.model.Note = ""
+		d.paste(ids, form)
 	}
 }
 
-// send puts something on the clipboard and types it into the window the
-// popup was called from, as paste says. d.mu is held.
-func (d *daemon) send(clip platform.Clip) {
+// between is how long the window that is pasted into is given to take one
+// paste before the next is put on the clipboard.
+const between = 400 * time.Millisecond
+
+// send puts one thing after the other on the clipboard and types each into
+// the window the popup was called from, as paste says. Most often it is
+// one. d.mu is held.
+func (d *daemon) send(clips []platform.Clip) {
 	d.gone()
 	d.pasting = true
 	hwnd, target := d.hwnd, d.target
@@ -538,43 +643,51 @@ func (d *daemon) send(clip platform.Clip) {
 			d.pasting = false
 			d.mu.Unlock()
 		}()
-		mark, err := platform.SetClipboard(clip)
-		if err != nil {
-			log.Print("pasting: ", err)
-			leave(hwnd, target)
-			return
-		}
-		sequence := platform.ClipboardSequence()
-		if !leave(hwnd, target) {
-			log.Print("pasting: the window the popup was called from did not come back to the front; the entry is on the clipboard")
-			return
-		}
-		if err := platform.PasteInto(target, sequence, mark); err != nil {
-			log.Print("pasting: ", err)
+		for i, clip := range clips {
+			if i > 0 {
+				time.Sleep(between)
+			}
+			mark, err := platform.SetClipboard(clip)
+			if err != nil {
+				log.Print("pasting: ", err)
+				if i == 0 {
+					leave(hwnd, target)
+				}
+				return
+			}
+			sequence := platform.ClipboardSequence()
+			if i == 0 && !leave(hwnd, target) {
+				log.Print("pasting: the window the popup was called from did not come back to the front; the entry is on the clipboard")
+				return
+			}
+			if err := platform.PasteInto(target, sequence, mark); err != nil {
+				log.Print("pasting: ", err)
+				return
+			}
 		}
 	}()
 }
 
-// preview keeps the preview's window in step with the popup: there while
-// the popup shows the preview, with the entry that is selected, and gone
-// otherwise. d.mu is held, in loop, after a frame was laid out.
-func (d *daemon) preview() {
-	switch previewing := d.model.Behind() == popup.Preview; {
-	case previewing && d.beside == nil:
+// panel keeps the panel's window in step with the popup: there while the
+// popup shows the preview or the details, with the entry that is selected,
+// and gone otherwise. d.mu is held, in loop, after a frame was laid out.
+func (d *daemon) panel() {
+	switch up := d.model.Panel(); {
+	case up && d.beside == nil:
 		// The first time: the window is made. It is placed and shown once
 		// it has drawn what it is to show and so knows how large to be.
 		w := new(gio.Window)
-		w.Option(gio.Title("nclip preview"), gio.Decorated(false), gio.Size(unit.Dp(600), unit.Dp(300)))
+		w.Option(gio.Title("nclip panel"), gio.Decorated(false), gio.Size(unit.Dp(600), unit.Dp(300)))
 		d.beside = w
 		go d.besideLoop(w)
-	case previewing:
+	case up:
 		d.beside.Invalidate()
 	case d.want != (image.Point{}):
 		d.away()
 	}
 }
 
-// away takes the preview's window away, noting where it was left; d.mu is
+// away takes the panel's window away, noting where it was left; d.mu is
 // held.
 func (d *daemon) away() {
 	d.want, d.carried = image.Point{}, false
@@ -583,7 +696,7 @@ func (d *daemon) away() {
 	}
 }
 
-// placeBeside puts the preview's window beside the popup, as large as its
+// placeBeside puts the panel's window beside the popup, as large as its
 // content wants it, and shows it; one of moves.
 func (d *daemon) placeBeside(hwnd uintptr, uses int, want image.Point) {
 	d.mu.Lock()
@@ -591,12 +704,13 @@ func (d *daemon) placeBeside(hwnd uintptr, uses int, want image.Point) {
 	d.mu.Unlock()
 	list, found := platform.WindowRect(of), platform.WindowRect(hwnd)
 	d.mu.Lock()
-	if uses != d.uses || !d.shown || d.model.Behind() != popup.Preview || list.Empty() {
+	if uses != d.uses || !d.shown || !d.model.Panel() || list.Empty() {
 		d.mu.Unlock()
 		return
 	}
 	d.left(found)
-	to := d.place.Beside(list, d.on.Work, want, d.on.DPI)
+	to, side := d.place.Beside(list, d.on.Work, want, d.on.DPI, d.side)
+	d.side = side
 	dark, w := d.theme.Dark, d.beside
 	d.mu.Unlock()
 	// A preview that was moved far from the popup can be on another screen.
@@ -625,7 +739,7 @@ func (d *daemon) placeBeside(hwnd uintptr, uses int, want image.Point) {
 	}
 }
 
-// unplace hides the preview's window, noting where it was left; one of
+// unplace hides the panel's window, noting where it was left; one of
 // moves.
 func (d *daemon) unplace(hwnd uintptr) {
 	found := platform.WindowRect(hwnd)
@@ -636,7 +750,7 @@ func (d *daemon) unplace(hwnd uintptr) {
 	platform.HidePopup(hwnd)
 }
 
-// left looks whether the preview's window is still where it was put. If
+// left looks whether the panel's window is still where it was put. If
 // not, someone moved it or made it another size: that is remembered, as its
 // place counted from the popup's corner and as the largest it gets. d.mu is
 // held, in one of moves.
@@ -646,7 +760,7 @@ func (d *daemon) left(found image.Rectangle) {
 	}
 	d.place = d.place.Left(d.list, d.placed, found, d.on.DPI)
 	d.placed = found
-	d.ui.PreviewMax = d.place.Most(d.on.Work, d.on.DPI)
+	d.ui.PanelMax = d.place.Most(d.on.Work, d.on.DPI)
 	d.save()
 }
 
@@ -665,7 +779,7 @@ func (d *daemon) keyboardBack() {
 		return
 	}
 	if !shown {
-		// The popup went away while the preview's window was being made.
+		// The popup went away while the panel's window was being made.
 		platform.Activate(target)
 		return
 	}
@@ -678,7 +792,7 @@ func (d *daemon) keyboardBack() {
 	d.redraw()
 }
 
-// besideLoop takes the events of the preview's window and draws it, until
+// besideLoop takes the events of the panel's window and draws it, until
 // the window is closed.
 func (d *daemon) besideLoop(w *gio.Window) {
 	var ops op.Ops
@@ -714,9 +828,9 @@ func (d *daemon) besideLoop(w *gio.Window) {
 		case gio.FrameEvent:
 			gtx := gio.NewContext(&ops, e)
 			d.mu.Lock()
-			if d.shown && d.model.Behind() == popup.Preview {
-				d.ui.LayoutPreview(gtx)
-				if want, hwnd, uses := d.ui.PreviewWant, d.bhwnd, d.uses; want != d.want && want != (image.Point{}) && hwnd != 0 {
+			if d.shown && d.model.Panel() {
+				d.ui.LayoutPanel(gtx)
+				if want, hwnd, uses := d.ui.PanelWant, d.bhwnd, d.uses; want != d.want && want != (image.Point{}) && hwnd != 0 {
 					d.want = want
 					d.moves.do(func() { d.placeBeside(hwnd, uses, want) })
 				}
@@ -754,6 +868,7 @@ func (d *daemon) loop(w *gio.Window) {
 			d.mu.Unlock()
 			w.Run(func() {
 				platform.PreparePopup(e.HWND)
+				platform.OnInsert(e.HWND, d.insert)
 				platform.PlacePopup(e.HWND, on, at, dark)
 				platform.ShowPopup(e.HWND)
 			})
@@ -784,7 +899,7 @@ func (d *daemon) loop(w *gio.Window) {
 				d.ui.Layout(gtx)
 			}
 			if d.shown { // still, after its keys
-				d.preview()
+				d.panel()
 			} else {
 				d.ui.Blank(gtx)
 			}

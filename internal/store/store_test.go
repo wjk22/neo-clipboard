@@ -746,14 +746,16 @@ func TestTextInPictures(t *testing.T) {
 }
 
 func TestHistoriesOfEarlierFormats(t *testing.T) {
-	// What nclip wrote before pictures had a text (format 1), and before a
-	// text had its HTML and RTF beside it (format 2).
+	// What nclip wrote before pictures had a text (format 1), before a text
+	// had its HTML and RTF beside it (format 2), and before a tag had the
+	// time it was given at (format 4).
 	for format, undo := range map[int]string{
-		1: `ALTER TABLE entries DROP COLUMN text; ALTER TABLE entries DROP COLUMN html; ALTER TABLE entries DROP COLUMN rtf; PRAGMA user_version=1`,
-		2: `ALTER TABLE entries DROP COLUMN html; ALTER TABLE entries DROP COLUMN rtf; PRAGMA user_version=2`,
+		1: `ALTER TABLE entries DROP COLUMN text; ALTER TABLE entries DROP COLUMN html; ALTER TABLE entries DROP COLUMN rtf; ALTER TABLE tags DROP COLUMN at; PRAGMA user_version=1`,
+		2: `ALTER TABLE entries DROP COLUMN html; ALTER TABLE entries DROP COLUMN rtf; ALTER TABLE tags DROP COLUMN at; PRAGMA user_version=2`,
+		4: `UPDATE entries SET text = NULL WHERE kind = 'picture'; ALTER TABLE tags DROP COLUMN at; PRAGMA user_version=4`,
 	} {
 		s, dir, key := open(t)
-		text := add(t, s, New{Content: "from before"})
+		text := add(t, s, New{Content: "from before", Tags: []string{"pin"}})
 		shot := add(t, s, New{Kind: Picture, PNG: []byte("png"), Width: 8, Height: 8})
 		if _, err := s.db.Exec(undo); err != nil {
 			t.Fatal(err)
@@ -783,6 +785,20 @@ func TestHistoriesOfEarlierFormats(t *testing.T) {
 		table := add(t, s, New{Content: "a\tb", HTML: []byte("<table>")})
 		if html, _, err := s.Rich(table.ID); err != nil || string(html) != "<table>" {
 			t.Errorf("format %d: a new text's HTML: %q %v", format, html, err)
+		}
+		// A pin of before has no time; one of now comes before it. And the
+		// trash is there.
+		if _, err := s.Tag(table.ID, []string{"pin"}); err != nil {
+			t.Fatal(err)
+		}
+		if got := find(t, s, Filter{Pins: PinsOnly}); !reflect.DeepEqual(got, []int64{table.ID, text.ID}) {
+			t.Errorf("format %d: the pins, an old one and a new one: %v", format, got)
+		}
+		if err := s.Trash(shot.ID); err != nil {
+			t.Errorf("format %d: into the trash: %v", format, err)
+		}
+		if got := find(t, s, Filter{Trash: true}); !reflect.DeepEqual(got, []int64{shot.ID}) {
+			t.Errorf("format %d: the trash: %v", format, got)
 		}
 	}
 }
@@ -815,7 +831,7 @@ func TestPicturesNobodyReadAreReadAgain(t *testing.T) {
 	reopen := func(as int) {
 		t.Helper()
 		if as != 0 {
-			if _, err := s.db.Exec(`PRAGMA user_version=` + strconv.Itoa(as)); err != nil {
+			if _, err := s.db.Exec(`ALTER TABLE tags DROP COLUMN at; PRAGMA user_version=` + strconv.Itoa(as)); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -1089,5 +1105,234 @@ func TestFormatTags(t *testing.T) {
 	}
 	if tags, _ := s.Tags(); !reflect.DeepEqual(tags, []string{"mine", "secret"}) {
 		t.Errorf("tags people gave: %v", tags)
+	}
+}
+
+func TestTrash(t *testing.T) {
+	s, dir, _ := open(t)
+	keep := add(t, s, New{Content: "Rechnung behalten", Tags: []string{"invoice"}})
+	gone := add(t, s, New{Content: "Rechnung wegwerfen", Tags: []string{"invoice", "old"}})
+	shot := add(t, s, New{Kind: Picture, PNG: []byte("png"), Width: 8, Height: 8, Title: "Rechnung"})
+	file := s.Path(shot)
+	for _, id := range []int64{gone.ID, shot.ID} {
+		if err := s.Trash(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Trash(99); !errors.Is(err, ErrNotFound) {
+		t.Errorf("into the trash, an entry that is not there: %v", err)
+	}
+
+	// What is in the trash is in no list and no search but the trash's own.
+	for name, f := range map[string]Filter{
+		"the list": {}, "a word": {Query: q(t, "rechnung")}, "a tag": {Query: q(t, "#invoice")},
+		"a copier": {Query: q(t, "@wojtek")}, "its number": {Query: q(t, "0x2 0x1")}, "for an AI": {HideSecret: true, HideUnread: true},
+	} {
+		if got := find(t, s, f); !reflect.DeepEqual(got, []int64{keep.ID}) {
+			t.Errorf("%s finds %v, want only what is not in the trash", name, got)
+		}
+		f.Trash = true
+		want := []int64{shot.ID, gone.ID}
+		switch name {
+		case "a tag", "its number", "for an AI":
+			want = []int64{gone.ID} // the picture has no tag, another number, and was not read
+		}
+		if got := find(t, s, f); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s in the trash finds %v, want %v", name, got, want)
+		}
+	}
+	// By its number an entry is found wherever it is, and says where.
+	if e, err := s.Get(gone.ID); err != nil || !e.Trashed || !reflect.DeepEqual(e.Tags, []string{"invoice", "old", "type:text"}) {
+		t.Errorf("an entry in the trash: %+v %v", e, err)
+	}
+	if e, err := s.Get(keep.ID); err != nil || e.Trashed {
+		t.Errorf("an entry that is not: %+v %v", e, err)
+	}
+	// The tag of the trash is nobody's to see, give or take.
+	if tags, _ := s.Tags(); !reflect.DeepEqual(tags, []string{"invoice", "old"}) {
+		t.Errorf("the tags people gave: %v", tags)
+	}
+	if got := find(t, s, Filter{Query: q(t, "#trash"), Trash: true}); len(got) != 0 {
+		t.Errorf("#trash finds %v", got)
+	}
+	if got := find(t, s, Filter{Query: q(t, "trash"), Trash: true}); len(got) != 0 {
+		t.Errorf("the word trash finds %v", got)
+	}
+	for _, give := range []func() (Entry, error){
+		func() (Entry, error) { return s.Tag(keep.ID, []string{"#trash"}) },
+		func() (Entry, error) { return s.Retag(keep.ID, []string{"Trash"}, nil) },
+	} {
+		if _, err := give(); err == nil {
+			t.Error("#trash was given by its name")
+		}
+	}
+	if _, err := s.Add(New{At: day, Kind: Text, Content: "x", Tags: []string{"trash"}}); err == nil {
+		t.Error("a copy came with #trash")
+	}
+	if e, err := s.Untag(gone.ID, []string{"#trash", "old"}); err != nil || !reflect.DeepEqual(e.Tags, []string{"invoice", "type:text"}) {
+		t.Errorf("untagging in the trash: %v %v", e.Tags, err)
+	}
+	if e, _ := s.Get(gone.ID); !e.Trashed {
+		t.Error("#trash was taken off by its name")
+	}
+	// Tagging and reading go on in the trash, and leave the entry there.
+	if e, err := s.Retag(gone.ID, []string{"later"}, []string{"invoice"}); err != nil || !e.Trashed || !reflect.DeepEqual(e.Tags, []string{"later", "type:text"}) {
+		t.Errorf("retagging in the trash: %+v %v", e, err)
+	}
+	if e, err := s.SetText(shot.ID, "Rechnung 4711"); err != nil || !e.Trashed || e.Text != "Rechnung 4711" {
+		t.Errorf("a picture read in the trash: %+v %v", e, err)
+	}
+	// A new copy of what was thrown away is a new copy, with the tags the
+	// content has, and not in the trash.
+	again := add(t, s, New{Content: "Rechnung wegwerfen"})
+	if again.Trashed || !reflect.DeepEqual(again.Tags, []string{"later", "type:text"}) {
+		t.Errorf("a new copy of what is in the trash: %+v", again)
+	}
+	if got := find(t, s, Filter{}); !reflect.DeepEqual(got, []int64{again.ID, keep.ID}) {
+		t.Errorf("the list with the new copy: %v", got)
+	}
+
+	// Back out of it, as it was; twice is no error.
+	for range 2 {
+		if err := s.Restore(gone.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Restore(99); !errors.Is(err, ErrNotFound) {
+		t.Errorf("restoring an entry that is not there: %v", err)
+	}
+	if got := find(t, s, Filter{Query: q(t, "#later")}); !reflect.DeepEqual(got, []int64{again.ID, gone.ID}) {
+		t.Errorf("after restoring, #later finds %v", got)
+	}
+
+	// Emptied, the trash takes its pictures along; what was put there after
+	// the given time stays.
+	if err := s.Trash(gone.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.Empty(time.Now().Add(-time.Hour)); err != nil || n != 0 {
+		t.Errorf("emptying what is older than an hour: %d %v", n, err)
+	}
+	if _, err := s.db.Exec(`UPDATE tags SET at = ? WHERE tag = 'trash' AND entry = ?`, time.Now().Add(-8*24*time.Hour).UnixMicro(), shot.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.Empty(time.Now().Add(-7 * 24 * time.Hour)); err != nil || n != 1 {
+		t.Errorf("emptying what is older than seven days: %d %v", n, err)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Errorf("the picture's file after its entry was deleted from the trash: %v", err)
+	}
+	if months, _ := os.ReadDir(filepath.Join(dir, imagesDir)); len(months) != 0 {
+		t.Errorf("the pictures' folder still has %v", months)
+	}
+	// Once more into the trash counts from the first time.
+	var first, second int64
+	s.db.QueryRow(`SELECT at FROM tags WHERE tag = 'trash' AND entry = ?`, gone.ID).Scan(&first)
+	time.Sleep(2 * time.Millisecond)
+	if err := s.Trash(gone.ID); err != nil {
+		t.Fatal(err)
+	}
+	s.db.QueryRow(`SELECT at FROM tags WHERE tag = 'trash' AND entry = ?`, gone.ID).Scan(&second)
+	if first == 0 || first != second {
+		t.Errorf("in the trash since %d, and after a second time since %d", first, second)
+	}
+	if n, err := s.Empty(time.Time{}); err != nil || n != 1 {
+		t.Errorf("emptying the trash: %d %v", n, err)
+	}
+	if got := find(t, s, Filter{Trash: true}); len(got) != 0 {
+		t.Errorf("the emptied trash: %v", got)
+	}
+	if got := find(t, s, Filter{}); !reflect.DeepEqual(got, []int64{again.ID, keep.ID}) {
+		t.Errorf("the list after the trash was emptied: %v", got)
+	}
+	// The number of what was deleted is not given again.
+	if e := add(t, s, New{Content: "next"}); e.ID != again.ID+1 {
+		t.Errorf("the next entry is %d", e.ID)
+	}
+}
+
+func TestPins(t *testing.T) {
+	s, _, _ := open(t)
+	var ids []int64
+	for _, c := range []string{"Adresse Blatzheim", "IBAN", "Telefon", "Adresse Chicago", "newest"} {
+		ids = append(ids, add(t, s, New{Content: c}).ID)
+	}
+	pin := func(id int64) {
+		t.Helper()
+		if _, err := s.Tag(id, []string{"#pin"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pin(ids[3])
+	pin(ids[0])
+	pin(ids[1])
+	// The pins, the most recently pinned first; the rest without them; and
+	// where nobody asks, every entry in its place.
+	if got := find(t, s, Filter{Pins: PinsOnly, Limit: 100}); !reflect.DeepEqual(got, []int64{ids[1], ids[0], ids[3]}) {
+		t.Errorf("the pins: %v", got)
+	}
+	if got := find(t, s, Filter{Pins: PinsOut}); !reflect.DeepEqual(got, []int64{ids[4], ids[2]}) {
+		t.Errorf("all but the pins: %v", got)
+	}
+	if got := find(t, s, Filter{}); !reflect.DeepEqual(got, []int64{5, 4, 3, 2, 1}) {
+		t.Errorf("the list as the command line shows it: %v", got)
+	}
+	if got := find(t, s, Filter{Query: q(t, "adresse"), Pins: PinsOnly}); !reflect.DeepEqual(got, []int64{ids[0], ids[3]}) {
+		t.Errorf("the pins a search finds: %v", got)
+	}
+	if got := find(t, s, Filter{Query: q(t, "#pin")}); !reflect.DeepEqual(got, []int64{ids[3], ids[1], ids[0]}) {
+		t.Errorf("#pin as a tag finds %v", got)
+	}
+	// Unpinned and pinned again, it is the most recent one.
+	if _, err := s.Untag(ids[3], []string{"pin"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := find(t, s, Filter{Pins: PinsOnly}); !reflect.DeepEqual(got, []int64{ids[1], ids[0]}) {
+		t.Errorf("the pins after one came off: %v", got)
+	}
+	pin(ids[3])
+	pin(ids[0]) // has it already: its place stays
+	if got := find(t, s, Filter{Pins: PinsOnly}); !reflect.DeepEqual(got, []int64{ids[3], ids[1], ids[0]}) {
+		t.Errorf("the pins after one was pinned again: %v", got)
+	}
+	// A new copy of something pinned is not pinned by that.
+	if e := add(t, s, New{Content: "IBAN"}); e.Pinned() {
+		t.Errorf("a new copy of a pinned entry has %v", e.Tags)
+	}
+	// A pin in the trash is no pin of the list.
+	if err := s.Trash(ids[1]); err != nil {
+		t.Fatal(err)
+	}
+	if got := find(t, s, Filter{Pins: PinsOnly}); !reflect.DeepEqual(got, []int64{ids[3], ids[0]}) {
+		t.Errorf("the pins with one in the trash: %v", got)
+	}
+}
+
+func TestExpire(t *testing.T) {
+	s, _, _ := open(t)
+	old := func(n New, days int) Entry {
+		n.At = day.Add(-time.Duration(days) * 24 * time.Hour)
+		return add(t, s, n)
+	}
+	ancient := old(New{Content: "ancient"}, 100)
+	kept := old(New{Content: "ancient and pinned", Tags: []string{"pin"}}, 100)
+	thrown := old(New{Content: "ancient and in the trash"}, 100)
+	shot := old(New{Kind: Picture, PNG: []byte("png"), Width: 8, Height: 8}, 31)
+	recent := old(New{Content: "recent"}, 29)
+	if err := s.Trash(thrown.ID); err != nil {
+		t.Fatal(err)
+	}
+	file := s.Path(shot)
+	if n, err := s.Expire(day.Add(-30 * 24 * time.Hour)); err != nil || n != 2 {
+		t.Fatalf("expiring what is older than thirty days: %d %v", n, err)
+	}
+	if got := find(t, s, Filter{}); !reflect.DeepEqual(got, []int64{recent.ID, kept.ID}) {
+		t.Errorf("what is left: %v, without %d", got, ancient.ID)
+	}
+	if got := find(t, s, Filter{Trash: true}); !reflect.DeepEqual(got, []int64{thrown.ID}) {
+		t.Errorf("the trash is emptied by hand, and has %v", got)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Errorf("an expired picture's file: %v", err)
 	}
 }

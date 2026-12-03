@@ -1,7 +1,8 @@
 // Package popup is what the popup knows and does, without a window: the
 // search, the list and its selection, the two views, the personas, the
-// preview, the details, tagging and revealing. The window in internal/ui
-// draws it and hands it the keys.
+// panel with the preview or the details, marking, tagging, the trash,
+// viewing a secret, the help and the settings. The window in internal/ui draws it
+// and hands it the keys.
 package popup
 
 import (
@@ -25,26 +26,46 @@ type Store interface {
 	Retag(id int64, add, off []string) (store.Entry, error)
 	Tags() ([]string, error)
 	Path(store.Entry) string
+	Trash(id int64) error
+	Restore(id int64) error
+	Delete(id int64) error
+	Relabel(from, to string) error
 }
 
 // Mode is what the popup shows.
 type Mode int
 
 const (
-	List    Mode = iota // the search field and the entries
-	Preview             // one entry, whole
-	Details             // one entry's particulars
-	Tagging             // the line that takes tags for one entry
+	List     Mode = iota // the search field and the entries
+	Preview              // the list, and beside it one entry, whole
+	Details              // the list, and beside it one entry's particulars
+	Tagging              // the line that takes tags
+	Help                 // the keys and the search, over the list
+	Settings             // the settings, in the list's place
+)
+
+// Form is the form an entry is pasted in.
+type Form int
+
+const (
+	Whole     Form = iota // as it was copied: Enter
+	PlainText             // the text of it: Shift+Enter
+	OneLine               // the text of it on one line: Ctrl+Enter
 )
 
 // page is how many entries are read at a time; the list reads on as the
-// selection nears its end.
-const page = 200
+// selection nears its end. Pinned entries are read all at once, up to
+// pinsMost of them.
+const (
+	page     = 200
+	pinsMost = 1000
+)
 
 // Model is the popup's state.
 type Model struct {
 	Store Store
 	Now   func() time.Time
+	Setup *Setup // what the settings page changes; without it there is no such page
 
 	Personas []string // the people's personas, from the config; AIs are not among them
 	Persona  string   // whose copies are listed; "" for everyone's
@@ -54,29 +75,34 @@ type Model struct {
 	Mode     Mode
 	Query    string
 	Note     string // what is wrong with the query or the last command
+	Done     string // what the last command did, where that is not plain to see
 	Entries  []store.Entry
 	Selected int
 	Tag      string // what is typed into the tag line
+	Set      Page   // the settings page, while it is up
 
-	back     Mode // where the tag line was opened from
-	more     bool // the history has entries beyond those read
-	stale    bool // the list is not what the search field asks for
-	revealed map[int64]bool
-	known    []string
-	tagged   int64    // the entry the tag line was opened on
-	shown    []string // the tags the line showed when it opened
-	words    [][]rune // the words of the search, as Marks looks for them
-	asked    []string // the tags the search names
+	back   Mode    // where the tag line was opened from
+	more   bool    // the history has entries beyond those read
+	stale  bool    // the list is not what the search field asks for
+	trash  bool    // the list is the trash's
+	pins   int     // so many entries at the top of the list are there because they are pinned
+	marked []int64 // the marked entries, in the order they were marked in
+	viewed int64   // the secret that is shown for real, while it is selected
+	known  []string
+	tagged []int64  // the entries the tag line was opened on
+	shown  []string // the tags the line showed when it opened
+	words  [][]rune // the words of the search, as Marks looks for them
+	asked  []string // the tags the search names
 }
 
 // Open starts a new use of the popup: an empty search, the newest entry
-// selected, nothing revealed.
+// selected, nothing marked, no secret shown.
 func (m *Model) Open(personas []string) {
 	m.Personas = personas
 	if m.Persona != "" && !slices.Contains(personas, m.Persona) {
 		m.Persona = ""
 	}
-	m.Mode, m.Query, m.Tag, m.Note, m.revealed = List, "", "", "", nil
+	m.Mode, m.Query, m.Tag, m.Note, m.Done, m.viewed, m.marked = List, "", "", "", "", 0, nil
 	m.reload()
 }
 
@@ -85,24 +111,70 @@ func (m *Model) Open(personas []string) {
 // grammar, like Neo's, takes the capital only.
 var lowerT = regexp.MustCompile(`(\d{4}-\d{2}-\d{2})t(\d{2}:\d{2})`)
 
-// SetQuery searches for what the search field holds.
+// What the search field takes that is no part of a search: /? brings up the
+// help, and /t makes the list the trash's.
+const (
+	helpWord  = "/?"
+	trashWord = "/t"
+)
+
+// SetQuery searches for what the search field holds. /? among it is not
+// kept: it brings up the help, and the search is what it was without it.
 func (m *Model) SetQuery(text string) {
-	if text == m.Query {
-		return
+	if terms := strings.Fields(text); slices.Contains(terms, helpWord) {
+		text = strings.Join(slices.DeleteFunc(terms, func(t string) bool { return t == helpWord }), " ")
+		m.Mode = Help
 	}
+	same := slices.Equal(strings.Fields(text), strings.Fields(m.Query))
 	m.Query = text
-	m.reload()
+	if !same {
+		m.reload() // a space more or less asks for nothing else, and leaves the selection where it is
+	}
 }
 
+// Listed reports whether the popup shows its list with the search field
+// above it, alone or with the panel beside it: where the search is typed
+// and an entry is marked, thrown away and pasted.
+func (m *Model) Listed() bool { return m.listed() }
+
 func (m *Model) filter() (store.Filter, error) {
-	terms := strings.Fields(m.Query)
-	for i, t := range terms {
-		if strings.HasPrefix(t, "@!") {
-			terms[i] = lowerT.ReplaceAllString(t, "${1}T${2}")
+	f := store.Filter{Copier: m.Persona, Limit: page}
+	var terms []string
+	for _, t := range strings.Fields(m.Query) {
+		switch {
+		case t == trashWord:
+			f.Trash = true
+			continue
+		case t == "/":
+			continue // the start of /? or /t, not a word that can't be read
+		case strings.HasPrefix(t, "@!"):
+			t = lowerT.ReplaceAllString(t, "${1}T${2}")
 		}
+		terms = append(terms, t)
 	}
-	q, err := query.Parse(terms, m.Now())
-	return store.Filter{Query: q, Copier: m.Persona, Limit: page}, err
+	var err error
+	f.Query, err = query.Parse(terms, m.Now())
+	return f, err
+}
+
+// find reads the list for a filter: the pinned entries it finds first, the
+// most recently pinned at the top, then the others, the newest first. The
+// trash has no pins: it is a heap by age. With before, it reads on behind
+// the entry of that number, where there are no pins any more.
+func (m *Model) find(f store.Filter, before int64) (pins, rest []store.Entry, err error) {
+	if !f.Trash {
+		if before == 0 {
+			p := f
+			p.Pins, p.Limit = store.PinsOnly, pinsMost
+			if pins, err = m.Store.Find(p); err != nil {
+				return nil, nil, err
+			}
+		}
+		f.Pins = store.PinsOut
+	}
+	f.Before = before
+	rest, err = m.Store.Find(f)
+	return pins, rest, err
 }
 
 // reload reads the list anew. A query that can't be read yet, as while a
@@ -111,17 +183,42 @@ func (m *Model) filter() (store.Filter, error) {
 func (m *Model) reload() {
 	f, err := m.filter()
 	if err == nil {
-		var found []store.Entry
-		if found, err = m.Store.Find(f); err == nil {
-			m.Entries, m.more, m.Selected, m.Note, m.stale = found, len(found) == page, 0, "", false
+		var pins, rest []store.Entry
+		if pins, rest, err = m.find(f, 0); err == nil {
+			if f.Trash != m.trash {
+				// What is marked in the history is not marked in the trash,
+				// where Del deletes for good.
+				m.marked = nil
+			}
+			m.Entries, m.pins, m.more, m.trash = append(pins, rest...), len(pins), len(rest) == page, f.Trash
+			m.Selected, m.Note, m.Done, m.stale = 0, "", "", false
 			m.words, m.asked = needles(f.Words), f.Tags
-			if len(found) == 0 && (m.Mode == Preview || m.Mode == Details) {
+			if len(m.Entries) == 0 && (m.Mode == Preview || m.Mode == Details) {
 				m.Mode = List // nothing is left to show of an entry: back to the list, which says so
 			}
+			m.settle()
 			return
 		}
 	}
-	m.Note, m.stale = err.Error(), true
+	m.Note, m.Done, m.stale = err.Error(), "", true
+}
+
+// refresh reads the list anew and keeps the selection on the entry it was
+// on, or at its place in the list if that entry is no longer in it.
+func (m *Model) refresh() {
+	e, _ := m.Current()
+	at, viewed := m.Selected, m.viewed
+	m.reload()
+	m.Selected = max(0, min(len(m.Entries)-1, at))
+	for i := range m.Entries {
+		if m.Entries[i].ID == e.ID {
+			m.Selected = i
+		}
+	}
+	if e.ID != 0 && e.Secret() && viewed == e.ID {
+		m.viewed = viewed // still selected, still shown
+	}
+	m.settle()
 }
 
 // Stale reports that the list is not what the search field asks for: the
@@ -129,16 +226,23 @@ func (m *Model) reload() {
 // could. They are shown, but none of them is to be pasted for this query.
 func (m *Model) Stale() bool { return m.stale }
 
+// Trash reports that the list is the trash's.
+func (m *Model) Trash() bool { return m.trash }
+
+// Pins is how many entries at the top of the list are there because they
+// are pinned.
+func (m *Model) Pins() int { return m.pins }
+
 // Move moves the selection by a number of entries, as far as the list goes.
 func (m *Model) Move(by int) {
 	m.Selected = max(0, min(len(m.Entries)-1, m.Selected+by))
+	m.settle()
 	if m.more && m.Selected >= len(m.Entries)-page/4 {
 		f, err := m.filter()
 		if err != nil {
 			return
 		}
-		f.Before = m.Entries[len(m.Entries)-1].ID
-		older, err := m.Store.Find(f)
+		_, older, err := m.find(f, m.Entries[len(m.Entries)-1].ID)
 		if err != nil {
 			m.Note = err.Error()
 			return
@@ -156,20 +260,21 @@ func (m *Model) Current() (store.Entry, bool) {
 }
 
 // Spot is where the popup is: what it searches for and for whom, what is
-// selected, and what it shows. Something that was asked for at one spot and
-// takes a while is meant for that spot only.
+// selected and marked, and what it shows. Something that was asked for at
+// one spot and takes a while is meant for that spot only.
 type Spot struct {
 	query, persona string
 	mode           Mode
 	selected       int
 	id             int64
+	marks          int
 	stale          bool
 }
 
 // Spot is where the popup is now.
 func (m *Model) Spot() Spot {
 	e, _ := m.Current()
-	return Spot{m.Query, m.Persona, m.Mode, m.Selected, e.ID, m.stale}
+	return Spot{m.Query, m.Persona, m.Mode, m.Selected, e.ID, len(m.marked), m.stale}
 }
 
 // More reports whether the history has entries beyond those in the list.
@@ -203,60 +308,218 @@ func (m *Model) SetActive(persona string) {
 	}
 }
 
-// Command runs one of the capital-letter commands: P preview, D details,
-// T tag, R reveal. A second P or D goes back to the list.
-func (m *Model) Command(letter rune) {
-	e, ok := m.Current()
-	if !ok || m.Mode == Tagging {
+// listed reports whether the popup shows its list, alone or with the panel
+// beside it: where an entry can be marked, thrown away and pasted.
+func (m *Model) listed() bool { return m.Mode == List || m.Mode == Preview || m.Mode == Details }
+
+// Left is the left arrow: it opens the details, and it closes the preview.
+// Right is the right arrow: it opens the preview, and it closes the details.
+// So the list lies between the two, and two steps lead from one to the
+// other.
+func (m *Model) Left()  { m.step(Details, Preview) }
+func (m *Model) Right() { m.step(Preview, Details) }
+
+func (m *Model) step(opens, closes Mode) {
+	_, ok := m.Current()
+	switch {
+	case m.Mode == closes:
+		m.Mode = List
+	case m.Mode == List && ok:
+		m.Mode = opens
+	default:
 		return
 	}
-	m.Note = ""
+	m.Note, m.Done = "", ""
+}
+
+// ToggleMark marks the selected entry, or takes its mark off, and goes on to the
+// next one. What is marked is tagged, thrown away and pasted together; it
+// stays marked while the search changes, until the popup goes away.
+func (m *Model) ToggleMark() {
+	e, ok := m.Current()
+	if !ok || !m.listed() {
+		return
+	}
+	if i := slices.Index(m.marked, e.ID); i >= 0 {
+		m.marked = slices.Delete(m.marked, i, i+1)
+	} else {
+		m.marked = append(m.marked, e.ID)
+	}
+	m.Note, m.Done = "", ""
+	m.Move(1)
+}
+
+// Marked says the how-manieth an entry was marked, or 0 if it is not.
+func (m *Model) Marked(id int64) int { return slices.Index(m.marked, id) + 1 }
+
+// MarkedCount is how many entries are marked.
+func (m *Model) MarkedCount() int { return len(m.marked) }
+
+// Chosen are the entries a command is for: the marked ones in the order
+// they were marked in, or without any the selected one.
+func (m *Model) Chosen() []int64 {
+	if len(m.marked) > 0 {
+		return slices.Clone(m.marked)
+	}
+	if e, ok := m.Current(); ok {
+		return []int64{e.ID}
+	}
+	return nil
+}
+
+// gone is what the popup says about an entry it was asked about that is not
+// in the history any more.
+const gone = "This entry is no longer in the history."
+
+// Delete is the Del key. In the history it moves the chosen entries to the
+// trash, where /t shows them and Shift+R brings them back; in the trash it
+// deletes them for good, with their picture files. Neither asks first.
+func (m *Model) Delete() {
+	ids := m.Chosen()
+	if len(ids) == 0 || !m.listed() || m.stale {
+		return
+	}
+	act, did := m.Store.Trash, "moved to the trash; /t shows it"
+	if m.trash {
+		act, did = m.Store.Delete, "deleted for good"
+	}
+	m.act(ids, act, did)
+}
+
+// act does something to each of the chosen entries that takes them out of
+// the list, and says what was done. One that is gone already is passed over.
+func (m *Model) act(ids []int64, do func(int64) error, did string) {
+	m.Note, m.Done = "", ""
+	var done []int64
+	for _, id := range ids {
+		switch err := do(id); {
+		case errors.Is(err, store.ErrNotFound):
+		case err != nil:
+			m.Note = err.Error()
+		default:
+			done = append(done, id)
+		}
+	}
+	m.drop(append(done, ids...))
+	m.marked = nil
+	switch {
+	case m.Note != "":
+	case len(done) == 1:
+		m.Done = store.Number(done[0]) + " was " + did
+	case len(done) > 1:
+		m.Done = fmt.Sprintf("%d entries were %s", len(done), strings.Replace(did, "shows it", "shows them", 1))
+	default:
+		m.Note = gone
+	}
+}
+
+// drop takes entries out of the list as it is read, and leaves the
+// selection at its place.
+func (m *Model) drop(ids []int64) {
+	kept := m.Entries[:0]
+	pins := m.pins
+	for i, e := range m.Entries {
+		if slices.Contains(ids, e.ID) {
+			if i < m.pins {
+				pins--
+			}
+			continue
+		}
+		kept = append(kept, e)
+	}
+	m.Entries, m.pins = kept, pins
+	m.Selected = max(0, min(len(m.Entries)-1, m.Selected))
+	m.settle()
+	if len(m.Entries) == 0 && (m.Mode == Preview || m.Mode == Details) {
+		m.Mode = List
+	}
+}
+
+// Command runs one of the capital-letter commands: P preview, D details,
+// T tag, V view a secret, R restore in the trash, S settings. A second P or
+// D goes back to the list, and a second V hides the secret again.
+func (m *Model) Command(letter rune) {
+	if letter == 'S' && m.listed() {
+		m.openSettings()
+		return
+	}
+	e, ok := m.Current()
+	if !ok || !m.listed() {
+		return
+	}
+	m.Note, m.Done = "", ""
 	switch letter {
 	case 'P':
 		m.Mode = toggle(m.Mode, Preview)
 	case 'D':
 		m.Mode = toggle(m.Mode, Details)
 	case 'T':
-		known, err := m.Store.Tags()
-		if err != nil {
-			m.Note = err.Error()
-			return
+		m.openTags()
+	case 'R':
+		switch {
+		case !m.trash:
+			m.Note = "Shift+R restores an entry in the trash, which /t shows. Shift+V shows a secret."
+		case !m.stale:
+			m.act(m.Chosen(), m.Store.Restore, "restored")
 		}
-		// The line opens with the tags the entry has, each with its sign
-		// and a space behind the last: the next one is typed right on,
-		// and one that is deleted comes off. They are the tags it has in
-		// the history now, not the ones the list read when it came up: a
-		// picture may have been read since and found to hold a secret.
-		now, err := m.Store.Get(e.ID)
+	case 'V':
+		switch {
+		case !e.Secret():
+			m.Note = "Shift+V shows a secret; this entry is none."
+		case m.viewed == e.ID:
+			m.viewed = 0
+		default:
+			m.viewed = e.ID
+		}
+	}
+}
+
+// openTags opens the tag line for the chosen entries. The line opens with
+// the tags they have, each with its sign and a space behind the last: the
+// next one is typed right on, and one that is deleted comes off. They are
+// the tags the entries have in the history now, not the ones the list read
+// when it came up: a picture may have been read since and found to hold a
+// secret. For several entries they are the tags any of them has.
+func (m *Model) openTags() {
+	known, err := m.Store.Tags()
+	if err != nil {
+		m.Note = err.Error()
+		return
+	}
+	var tagged []int64
+	shown := []string{}
+	for _, id := range m.Chosen() {
+		now, err := m.Store.Get(id)
 		switch {
 		case errors.Is(err, store.ErrNotFound):
-			m.Note = "This entry is no longer in the history."
-			return
+			continue
 		case err != nil:
 			m.Note = err.Error()
 			return
 		}
 		m.Replace(now)
-		own, shown := "", []string{}
+		tagged = append(tagged, id)
 		for _, t := range now.Tags {
-			if !store.Fixed(t) {
-				own += "#" + t + " "
+			if !store.Fixed(t) && !slices.Contains(shown, t) {
 				shown = append(shown, t)
 			}
 		}
-		m.known, m.back, m.Mode, m.Tag = known, m.Mode, Tagging, own
-		m.tagged, m.shown = now.ID, shown
-	case 'R':
-		if !e.Secret() {
-			m.Note = "R reveals a secret; this entry is none"
-			return
-		}
-		if m.revealed == nil {
-			m.revealed = map[int64]bool{}
-		}
-		m.revealed[e.ID] = !m.revealed[e.ID]
 	}
+	if len(tagged) == 0 {
+		m.Note = gone
+		return
+	}
+	slices.Sort(shown)
+	own := ""
+	for _, t := range shown {
+		own += "#" + t + " "
+	}
+	m.known, m.back, m.Mode, m.Tag = known, m.Mode, Tagging, own
+	m.tagged, m.shown = tagged, shown
 }
+
+// Tagged are the entries the tag line is open for.
+func (m *Model) Tagged() []int64 { return m.tagged }
 
 func toggle(now, to Mode) Mode {
 	if now == to {
@@ -266,14 +529,18 @@ func toggle(now, to Mode) Mode {
 }
 
 // Escape goes one step back: from the tag line to where it was opened, from
-// the preview or the details to the list. From the list it reports that the
-// popup is to be hidden.
+// the preview, the details, the help or the settings to the list. From the
+// list it reports that the popup is to be hidden.
 func (m *Model) Escape() (hide bool) {
-	m.Note = ""
+	m.Note, m.Done = "", ""
 	switch m.Mode {
 	case Tagging:
 		m.Mode = m.back
-	case Preview, Details:
+	case Settings:
+		if m.Set.back() {
+			m.Mode = List
+		}
+	case Preview, Details, Help:
 		m.Mode = List
 	default:
 		return true
@@ -290,15 +557,34 @@ func (m *Model) Behind() Mode {
 	return m.Mode
 }
 
-// Hidden reports whether an entry is a secret that has not been revealed.
-func (m *Model) Hidden(e store.Entry) bool { return e.Secret() && !m.revealed[e.ID] }
+// Panel reports whether the popup has its panel up, the window beside it
+// that shows the selected entry: its preview or its details.
+func (m *Model) Panel() bool { return m.Behind() == Preview || m.Behind() == Details }
 
-// Text is an entry's content as the popup may show it: a secret as its first
-// four and last two characters until it is revealed. A secret picture has no
-// such form; the preview shows none of it until then.
+// Hidden reports whether an entry is a secret that is not shown for real:
+// Shift+V shows the selected one, until the selection moves.
+func (m *Model) Hidden(e store.Entry) bool { return e.Secret() && e.ID != m.viewed }
+
+// settle is called where the selection may have moved: a secret that was
+// shown for real is hidden again once another entry is selected.
+func (m *Model) settle() {
+	if e, ok := m.Current(); !ok || e.ID != m.viewed {
+		m.viewed = 0
+	}
+}
+
+// Select selects the entry at a place in the list, as a click does.
+func (m *Model) Select(at int) {
+	m.Selected = max(0, min(len(m.Entries)-1, at))
+	m.settle()
+}
+
+// Text is an entry's content as the popup may show it: a secret as eight
+// stars until Shift+V shows it. A secret picture has no such form; the
+// preview shows none of it until then.
 func (m *Model) Text(e store.Entry) string {
 	if m.Hidden(e) && e.Kind != store.Picture {
-		return secret.Mask(e.Content)
+		return secret.Mask
 	}
 	return e.Content
 }
@@ -306,21 +592,20 @@ func (m *Model) Text(e store.Entry) string {
 // Line is an entry on one line.
 func (m *Model) Line(e store.Entry) string {
 	if m.Hidden(e) && e.Kind != store.Picture {
-		return secret.Mask(e.Content)
+		return secret.Mask
 	}
 	return e.Summary()
 }
 
 // Written is what is written in a picture, as the popup may show it: all of
-// it, and of a secret picture's text the first four and the last two
-// characters until it is revealed. It is nothing for a picture without text,
+// it, and of a secret picture's text eight stars until Shift+V shows it. It is nothing for a picture without text,
 // and for one that was not looked at yet.
 func (m *Model) Written(e store.Entry) string {
 	if e.Kind != store.Picture || e.Text == "" {
 		return ""
 	}
 	if m.Hidden(e) {
-		return secret.Mask(e.Text)
+		return secret.Mask
 	}
 	return e.Text
 }
@@ -345,8 +630,8 @@ func (m *Model) Replace(e store.Entry) {
 }
 
 // MarksIn are Marks for a piece of an entry's content as Text and Line give
-// it. A hidden secret has none: what is left of it are a few characters and
-// a sign, and the search does not look into a secret's content.
+// it. A hidden secret has none: all that is shown of it are stars, and the
+// search does not look into a secret's content.
 func (m *Model) MarksIn(e store.Entry, text string) []Mark {
 	if m.Hidden(e) && e.Kind != store.Picture {
 		return nil
@@ -422,7 +707,7 @@ func (m *Model) Details(e store.Entry) []Detail {
 		d = append(d, Detail{Name: "Size", Value: plural(e.Lines, "file")})
 		if m.Hidden(e) {
 			// The paths are this entry's content.
-			d = append(d, Detail{Name: "Path", Value: secret.Mask(e.Content)})
+			d = append(d, Detail{Name: "Path", Value: secret.Mask})
 			break
 		}
 		for i, p := range strings.Split(e.Content, "\n") {
@@ -503,12 +788,14 @@ func (m *Model) Complete() {
 	m.Tag += rest
 }
 
-// ApplyTag saves the tag line for the entry it was opened on, and closes
+// ApplyTag saves the tag line for the entries it was opened on, and closes
 // the line: a tag that was typed is added, one that was deleted from the
 // line comes off, #secret too. Only what was changed in the line is changed
-// on the entry: a tag it got while the line was open, which the line never
-// showed, stays, as do #app: and #type:, which are not in the line. A tag
-// that can't be one leaves the line open and says why.
+// on an entry: a tag it got while the line was open, which the line never
+// showed, stays, as do #app: and #type:, which are not in the line; and of
+// several entries each keeps the tags that were left in the line as it has
+// them or has them not. A tag that can't be one leaves the line open and
+// says why.
 func (m *Model) ApplyTag() {
 	want, word := m.typedTags()
 	if word != "" {
@@ -525,15 +812,25 @@ func (m *Model) ApplyTag() {
 			off = append(off, t)
 		}
 	}
-	tagged, err := m.Store.Retag(m.tagged, add, off)
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-		m.Note = "This entry is no longer in the history."
-		return
-	case err != nil:
-		m.Note = err.Error()
+	saved := 0
+	for _, id := range m.tagged {
+		tagged, err := m.Store.Retag(id, add, off)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			continue
+		case err != nil:
+			m.Note = err.Error()
+			return
+		}
+		m.Replace(tagged)
+		saved++
+	}
+	if saved == 0 {
+		m.Note = gone
 		return
 	}
-	m.Replace(tagged)
 	m.Mode, m.Tag, m.Note = m.back, "", ""
+	if slices.Contains(add, store.PinTag) || slices.Contains(off, store.PinTag) {
+		m.refresh() // a pin has another place in the list
+	}
 }

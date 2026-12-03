@@ -42,7 +42,7 @@ From WSL the command is `nclip.exe`, and Windows programs do not see WSL's envir
 Terms are separated by spaces and all must hold:
 
 - words: `invoice müller`; a word that is written in a picture finds the picture too
-- tags: `'#invoice'`, `'#app:firefox'`, `'#type:picture'` (types: text, picture, link, file), `'#format:json'` (formats nclip is sure of: json, yaml, diff, log, go, sql, shell)
+- tags: `'#invoice'`, `'#app:firefox'`, `'#type:picture'` (types: text, picture, link, file), `'#format:json'` (formats nclip is sure of: json, yaml, diff, log, go, sql, shell), `'#pin'` (what the user keeps at the top of their popup)
 - who copied it: `'@wojtek'`, `'@kowalski'`
 - when: `'@!today'`, `'@!yesterday'`, `'@!now-2h'`, `'@!now-7d'`, `'@!2026-12-02'`
 - an entry number: `0x3f`
@@ -73,4 +73,12 @@ Passwords, keys and tokens are tagged `#secret`, and so is a picture with one wr
 
 A picture can turn out to be a secret only once nclip has read what is written in it, which happens a moment after it is copied. Until then it is not in your lists and searches. Asked for by its number or with `-l`, it is read first, so that call can take a second or two. If it answers that the picture could not be read, that is the answer as well: say so, and do not fetch the file another way.
 
-The same goes for `nclip recovery` and `nclip restore`: the recovery words open the whole history and are for the user alone.
+The same goes for `nclip recovery` and `nclip restore`, with a file as without: the recovery words open the whole history and are for the user alone.
+
+## The trash is not yours either
+
+What the user threw away in the popup is in a trash until they empty it. For you it is gone: in no list and no search, and asked for by its number nclip answers `there is no entry …`. `nclip -t`, which shows the trash, and `nclip -gc`, which empties it, answer that the trash is not for AIs. Leave it at that. `nclip delete` deletes an entry for good, past the trash; use it only on an entry the user told you to delete.
+
+## The rest is the user's
+
+`nclip config` tells you where the settings file is (`config.json`: personas, hotkey, apps to ignore, days to keep). Read it if the user asks about their settings; change it only when they ask you to. The popup, with its marks, its panel and its settings page, is theirs alone: nothing in it is something you run.

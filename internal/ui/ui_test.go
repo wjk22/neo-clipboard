@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -16,6 +18,7 @@ import (
 	"gioui.org/op"
 	"gioui.org/unit"
 
+	"github.com/wjk22/neo-clipboard/internal/app"
 	"github.com/wjk22/neo-clipboard/internal/popup"
 	"github.com/wjk22/neo-clipboard/internal/store"
 )
@@ -41,6 +44,7 @@ type desk struct {
 
 	pasted     []int64
 	written    []int64 // what Shift+Enter asked for
+	oneLine    []int64 // what Ctrl+Enter asked for
 	hidden     int
 	remembered int
 }
@@ -57,8 +61,16 @@ func newDesk(t *testing.T) *desk {
 	theme := &Theme{Shaper: NewShaper()}
 	theme.SetDark(true)
 	d.u = New(d.m, theme)
-	d.u.Paste = func(e store.Entry) { d.pasted = append(d.pasted, e.ID) }
-	d.u.PasteText = func(e store.Entry) { d.written = append(d.written, e.ID) }
+	d.u.Paste = func(ids []int64, form popup.Form) {
+		switch form {
+		case popup.PlainText:
+			d.written = append(d.written, ids...)
+		case popup.OneLine:
+			d.oneLine = append(d.oneLine, ids...)
+		default:
+			d.pasted = append(d.pasted, ids...)
+		}
+	}
 	d.u.Hide = func() { d.hidden++ }
 	d.u.Remember = func() { d.remembered++ }
 	return d
@@ -94,14 +106,14 @@ func (d *desk) frame() {
 	}
 	d.u.Layout(gtx)
 	d.router.Frame(&d.ops)
-	// As nclipd does it: while the preview is up, its window is drawn too.
-	if d.m.Behind() == popup.Preview {
+	// As nclipd does it: while the panel is up, its window is drawn too.
+	if d.m.Panel() {
 		if d.beside.size == (image.Point{}) {
 			d.beside.size = image.Pt(600, 300)
 		}
 		d.beside.ops.Reset()
 		gtx.Ops, gtx.Constraints, gtx.Source = &d.beside.ops, layout.Exact(d.beside.size), d.beside.router.Source()
-		d.u.LayoutPreview(gtx)
+		d.u.LayoutPanel(gtx)
 		d.beside.router.Frame(&d.beside.ops)
 	}
 }
@@ -122,8 +134,11 @@ func (d *desk) shift(letter string) {
 
 func (d *desk) insert(text string) {
 	start, end := d.u.search.Selection()
-	if d.m.Mode == popup.Tagging {
+	switch {
+	case d.m.Mode == popup.Tagging:
 		start, end = d.u.tag.Selection()
+	case d.m.Mode == popup.Settings:
+		start, end = d.u.value.Selection()
 	}
 	// As the system sends it: the text, then where the caret is now.
 	at := min(start, end) + len([]rune(text))
@@ -205,10 +220,10 @@ func TestTypingSearchesAndCapitalsAreCommands(t *testing.T) {
 	if d.m.Query != "pdf of" || d.u.search.Text() != "pdf of" {
 		t.Errorf("after Shift+D with Caps Lock: %q / %q", d.m.Query, d.u.search.Text())
 	}
-	// Shift+R on an entry that is no secret says so and types nothing.
-	d.shift("R")
+	// Shift+V on an entry that is no secret says so and types nothing.
+	d.shift("V")
 	if d.m.Query != "pdf of" || !strings.Contains(d.m.Note, "none") {
-		t.Errorf("Shift+R: query %q, note %q", d.m.Query, d.m.Note)
+		t.Errorf("Shift+V: query %q, note %q", d.m.Query, d.m.Note)
 	}
 	d.press(key.NameEscape, 0)
 	if d.hidden != 1 {
@@ -283,10 +298,10 @@ func TestKeysOfTheList(t *testing.T) {
 	if d.m.Mode != popup.Details {
 		t.Errorf("Shift+D from the preview: mode %d", d.m.Mode)
 	}
-	// Tab does not switch the view from here.
+	// The list is still there beside the panel, and Tab switches its view.
 	d.press(key.NameTab, 0)
-	if !d.m.Columns {
-		t.Error("Tab switched the view from the details")
+	if d.m.Columns || d.m.Mode != popup.Details {
+		t.Errorf("Tab beside the details: columns %v, mode %d", d.m.Columns, d.m.Mode)
 	}
 }
 
@@ -386,16 +401,35 @@ func TestEveryViewDraws(t *testing.T) {
 		d.shift("P")
 		d.press(key.NameEscape, 0)
 	}
-	// The secret, masked in the list and whole after Shift+R.
+	// The secret, eight stars in the list and whole after Shift+V, until
+	// the selection moves.
 	d.size = image.Pt(900, 560)
 	d.press(key.NameEnd, key.ModCtrl)
 	e, _ := d.m.Current()
-	if d.m.Line(e) != "ghp_…4a" {
+	if d.m.Line(e) != "********" {
 		t.Errorf("the secret shows as %q", d.m.Line(e))
 	}
-	d.shift("R")
+	d.shift("V")
 	if d.m.Line(e) != token || d.u.search.Text() != "" {
-		t.Errorf("after Shift+R: %q, search %q", d.m.Line(e), d.u.search.Text())
+		t.Errorf("after Shift+V: %q, search %q", d.m.Line(e), d.u.search.Text())
+	}
+	d.press(key.NameUpArrow, 0)
+	d.press(key.NameDownArrow, 0)
+	if d.m.Line(e) != "********" {
+		t.Errorf("after the selection moved away and back: %q", d.m.Line(e))
+	}
+	// The help and the settings, in both palettes.
+	for _, dark := range []bool{true, false} {
+		d.u.Theme.SetDark(dark)
+		d.typ("/?")
+		if d.m.Mode != popup.Help {
+			t.Fatalf("/? typed: mode %d", d.m.Mode)
+		}
+		d.frame()
+		d.press(key.NameEscape, 0)
+		d.shift("S")
+		d.frame()
+		d.press(key.NameEscape, 0)
 	}
 }
 
@@ -545,16 +579,16 @@ func TestOnlyTheCommandsLetterIsTakenOut(t *testing.T) {
 	d.press(key.NameEscape, 0)
 	d.press(key.NameEscape, 0)
 
-	// Shift+R with the search selected: the R replaces it for a moment, and
+	// Shift+V with the search selected: the V replaces it for a moment, and
 	// then the search is as it was, selected.
 	d.typ("apple")
 	d.u.search.SetCaret(5, 0)
-	d.shift("R")
+	d.shift("V")
 	if start, end := d.u.search.Selection(); d.u.search.Text() != "apple" || d.m.Query != "apple" || start != 5 || end != 0 {
-		t.Errorf("Shift+R over a selection: field %q, query %q, selection %d to %d", d.u.search.Text(), d.m.Query, start, end)
+		t.Errorf("Shift+V over a selection: field %q, query %q, selection %d to %d", d.u.search.Text(), d.m.Query, start, end)
 	}
 	if len(d.m.Entries) != 1 || !strings.Contains(d.m.Note, "none") {
-		t.Errorf("Shift+R over a selection: %d entries, note %q", len(d.m.Entries), d.m.Note)
+		t.Errorf("Shift+V over a selection: %d entries, note %q", len(d.m.Entries), d.m.Note)
 	}
 
 	// The command keeps its entry: its letter never reaches the search, so
@@ -624,7 +658,7 @@ func TestDetailsStartAtTheirTop(t *testing.T) {
 	}
 }
 
-func TestSecretPictureIsShownWhenRevealed(t *testing.T) {
+func TestSecretPictureIsShownWhenViewed(t *testing.T) {
 	d := newDesk(t)
 	d.add(store.New{Kind: store.Picture, PNG: []byte("not a picture"), Width: 40, Height: 30, Title: "Bank", Tags: []string{"secret"}})
 	d.open()
@@ -634,15 +668,15 @@ func TestSecretPictureIsShownWhenRevealed(t *testing.T) {
 	if _, read := d.u.pics.held[e.ID]; d.m.Mode != popup.Preview || read {
 		t.Fatalf("the preview of a secret picture: mode %d, file read %v", d.m.Mode, read)
 	}
-	d.shift("R")
+	d.shift("V")
 	d.frame()
 	if _, read := d.u.pics.held[e.ID]; !read || d.m.Note != "" {
-		t.Errorf("after Shift+R: file read %v, note %q", read, d.m.Note)
+		t.Errorf("after Shift+V: file read %v, note %q", read, d.m.Note)
 	}
 }
 
 // The preview asks for a window as large as what it shows.
-func TestPreviewWantsTheSizeOfItsContent(t *testing.T) {
+func TestPanelWantsTheSizeOfItsContent(t *testing.T) {
 	d := newDesk(t)
 	d.add(store.New{Kind: store.Picture, PNG: []byte("not a picture"), Width: 700, Height: 300, Title: "Shot"})                      // 1
 	d.add(store.New{Kind: store.Picture, PNG: []byte("not a picture"), Width: 4000, Height: 1000, Title: "Wide"})                    // 2
@@ -651,13 +685,13 @@ func TestPreviewWantsTheSizeOfItsContent(t *testing.T) {
 	d.add(store.New{Content: "a short line"})                                                                                        // 5
 	d.open()
 	d.frame()
-	if d.u.PreviewWant != (image.Point{}) {
-		t.Errorf("the list wants a preview of %v", d.u.PreviewWant)
+	if d.u.PanelWant != (image.Point{}) {
+		t.Errorf("the list wants a preview of %v", d.u.PanelWant)
 	}
 	max := image.Pt(1600, 900)
-	d.u.PreviewMax = max
+	d.u.PanelMax = max
 	d.shift("P")
-	short := d.u.PreviewWant
+	short := d.u.PanelWant
 	if short.X != 600 || short.Y < 70 || short.Y > 100 {
 		t.Errorf("a short line wants %v", short)
 	}
@@ -665,12 +699,12 @@ func TestPreviewWantsTheSizeOfItsContent(t *testing.T) {
 	d.beside.size = short
 	d.frame()
 	d.frame()
-	if d.u.PreviewWant != short {
-		t.Errorf("in its window the short line wants %v, not %v", d.u.PreviewWant, short)
+	if d.u.PanelWant != short {
+		t.Errorf("in its window the short line wants %v, not %v", d.u.PanelWant, short)
 	}
 	d.press(key.NameDownArrow, 0)
 	d.frame()
-	code := d.u.PreviewWant
+	code := d.u.PanelWant
 	if code.X < 600 || code.X >= 800 || code.Y <= short.Y || code.Y > 220 {
 		t.Errorf("five lines of code want %v", code)
 	}
@@ -678,35 +712,35 @@ func TestPreviewWantsTheSizeOfItsContent(t *testing.T) {
 	d.beside.size = code
 	d.frame()
 	d.frame()
-	if len(d.u.text.lines) != 5 || d.u.PreviewWant != code {
-		t.Errorf("the code in its window: %d lines, wants %v", len(d.u.text.lines), d.u.PreviewWant)
+	if len(d.u.text.lines) != 5 || d.u.PanelWant != code {
+		t.Errorf("the code in its window: %d lines, wants %v", len(d.u.text.lines), d.u.PanelWant)
 	}
 	d.press(key.NameDownArrow, 0)
 	d.frame()
 	// One very long line of writing wraps at a width that reads well; it
 	// does not ask for the whole width of the screen.
-	if got := d.u.PreviewWant; got.X < 880 || got.X > 880+60 || got.Y != max.Y {
+	if got := d.u.PanelWant; got.X < 880 || got.X > 880+60 || got.Y != max.Y {
 		t.Errorf("a long text wants %v", got)
 	}
 	d.press(key.NameDownArrow, 0)
 	d.frame()
-	if got := d.u.PreviewWant; got.X != 1600 || got.Y < 400+40 || got.Y > 400+70 {
+	if got := d.u.PanelWant; got.X != 1600 || got.Y < 400+40 || got.Y > 400+70 {
 		t.Errorf("a picture of 4000×1000 wants %v", got)
 	}
 	d.press(key.NameDownArrow, 0)
 	d.frame()
-	if got := d.u.PreviewWant; got.X != 700+16 || got.Y < 300+16+40 || got.Y > 300+16+60 {
+	if got := d.u.PanelWant; got.X != 700+16 || got.Y < 300+16+40 || got.Y > 300+16+60 {
 		t.Errorf("a picture of 700×300 wants %v", got)
 	}
 	d.press(key.NameEscape, 0)
 	d.frame()
-	if d.u.PreviewWant != (image.Point{}) {
-		t.Errorf("back on the list it wants %v", d.u.PreviewWant)
+	if d.u.PanelWant != (image.Point{}) {
+		t.Errorf("back on the list it wants %v", d.u.PanelWant)
 	}
 }
 
 // A secret picture next to the one in the preview is not read ahead: its
-// file is opened only once Shift+R has shown it.
+// file is opened only while Shift+V shows it.
 func TestSecretNeighbourIsNotReadAhead(t *testing.T) {
 	d := newDesk(t)
 	// Each its own picture: a copy of a tagged one would take its tags.
@@ -731,26 +765,30 @@ func TestSecretNeighbourIsNotReadAhead(t *testing.T) {
 	d.press(key.NameDownArrow, 0)
 	d.frame()
 	if got := held(); slices.Contains(got, 2) {
-		t.Errorf("with the secret picture in the preview, not revealed, read: %v", got)
+		t.Errorf("with the secret picture in the preview, hidden, read: %v", got)
 	}
 	d.press(key.NameDownArrow, 0)
 	d.frame()
 	if got := held(); !slices.Equal(got, []int64{1}) {
 		t.Errorf("with the older picture in the preview, read: %v", got)
 	}
-	// Revealed, it is read like any other: itself, and as a neighbour.
+	// Viewed, it is read like any other. Once the selection moves on it is
+	// hidden again, and no neighbour that is read ahead.
 	d.press(key.NameUpArrow, 0)
-	d.shift("R")
+	d.shift("V")
 	d.frame()
+	if got := held(); !slices.Contains(got, 2) {
+		t.Errorf("after Shift+V on the secret picture, read: %v", got)
+	}
 	d.press(key.NameUpArrow, 0)
 	d.frame()
-	if got := held(); !slices.Equal(got, []int64{2, 3}) {
-		t.Errorf("after Shift+R, with the newer picture in the preview, read: %v", got)
+	if got := held(); !slices.Equal(got, []int64{3}) {
+		t.Errorf("with the newer picture in the preview again, read: %v", got)
 	}
 }
 
-// A command's letter that never came as typed text is forgotten when the
-// list is left: back on the list, the same letter typed is a letter.
+// A command's letter that never came as typed text is forgotten with the
+// next key: the same letter typed after it is a letter.
 func TestALetterExpectedIsForgottenOffTheList(t *testing.T) {
 	d := newDesk(t)
 	d.add(store.New{Content: "pdf of the offer"})
@@ -826,5 +864,371 @@ func TestShiftEnterAsksForAPicturesText(t *testing.T) {
 	d.press(key.NameReturn, key.ModShift)
 	if len(d.written) != 3 || !d.m.Stale() {
 		t.Errorf("Shift+Enter on a stale list: %v, stale %v", d.written, d.m.Stale())
+	}
+}
+
+func TestArrowsOpenSwapAndCloseThePanel(t *testing.T) {
+	d := newDesk(t)
+	d.add(store.New{Content: "Rechnung eins"})
+	d.add(store.New{Content: "Rechnung zwei"})
+	d.open()
+	d.u.PanelMax = image.Pt(1600, 1000)
+	modes := func(keys ...key.Name) (seen []popup.Mode) {
+		for _, k := range keys {
+			d.press(k, 0)
+			seen = append(seen, d.m.Mode)
+		}
+		return seen
+	}
+	l, r := key.Name(key.NameLeftArrow), key.Name(key.NameRightArrow)
+	if got := modes(l, r, r, l, l, r, r); !reflect.DeepEqual(got, []popup.Mode{popup.Details, popup.List, popup.Preview, popup.List, popup.Details, popup.List, popup.Preview}) {
+		t.Fatalf("the arrows lead through %v", got)
+	}
+	// Two of them in one moment, as a quick double tap sends them: from the
+	// preview straight to the details, and back.
+	d.router.Queue(key.Event{Name: l, State: key.Press}, key.Event{Name: l, State: key.Press})
+	d.frame()
+	if d.m.Mode != popup.Details {
+		t.Errorf("←← from the preview: mode %d", d.m.Mode)
+	}
+	d.frame()
+	details := d.u.PanelWant
+	if details.X != 600 || details.Y < 100 || details.Y > 400 {
+		t.Errorf("the details want a panel of %v", details)
+	}
+	d.router.Queue(key.Event{Name: r, State: key.Press}, key.Event{Name: r, State: key.Press})
+	d.frame()
+	d.frame()
+	if d.m.Mode != popup.Preview || d.u.PanelWant == details || d.u.PanelWant == (image.Point{}) {
+		t.Errorf("→→ from the details: mode %d, the panel wants %v", d.m.Mode, d.u.PanelWant)
+	}
+	// The arrows are the panel's while a search is typed: the caret stays
+	// at the end of the search, and typing goes on behind it; the panel
+	// shows what the search finds.
+	d.press(l, 0)
+	d.typ("rech")
+	d.press(l, 0)
+	d.typ("nung e")
+	if e, _ := d.m.Current(); d.u.search.Text() != "rechnung e" || d.m.Mode != popup.Details || e.ID != 1 {
+		t.Errorf("typed around ←: search %q, mode %d, entry %d", d.u.search.Text(), d.m.Mode, e.ID)
+	}
+	if start, end := d.u.search.Selection(); start != 10 || end != 10 {
+		t.Errorf("the search's caret is at %d to %d", start, end)
+	}
+	// Up and down flip through the entries in the panel.
+	d.u.search.SetText("")
+	d.m.SetQuery("")
+	d.frame()
+	d.press(key.NameDownArrow, 0)
+	if e, _ := d.m.Current(); e.ID != 1 || d.m.Mode != popup.Details {
+		t.Errorf("↓ in the details: entry %d, mode %d", e.ID, d.m.Mode)
+	}
+	// Esc closes the panel first, then the popup.
+	d.press(key.NameEscape, 0)
+	if d.m.Mode != popup.List || d.hidden != 0 || d.u.PanelWant != (image.Point{}) {
+		t.Errorf("Esc from the details: mode %d, hidden %d", d.m.Mode, d.hidden)
+	}
+}
+
+func TestSpaceAndInsertMark(t *testing.T) {
+	d := newDesk(t)
+	for _, c := range []string{"alpha one", "alpha two", "beta", "alpha three"} {
+		d.add(store.New{Content: c})
+	}
+	d.open() // 4 3 2 1
+	// space is the key and the space it types.
+	space := func() {
+		d.router.Queue(key.Event{Name: key.NameSpace, State: key.Press})
+		d.insert(" ")
+		d.frame()
+		d.frame()
+	}
+	// In an empty search field Space marks, and goes on to the next entry.
+	space()
+	space()
+	if got := d.m.Chosen(); !reflect.DeepEqual(got, []int64{4, 3}) || d.u.search.Text() != "" || d.m.Selected != 2 {
+		t.Fatalf("Space twice on the list: marked %v, search %q, at %d", got, d.u.search.Text(), d.m.Selected)
+	}
+	// Enter pastes the marked ones in the order they were marked in.
+	d.press(key.NameUpArrow, 0)
+	d.press(key.NameUpArrow, 0)
+	space() // 4 comes off
+	d.press(key.NameDownArrow, 0)
+	d.press(key.NameDownArrow, 0)
+	space() // 1
+	d.press(key.NameHome, key.ModCtrl)
+	space() // 4 again, now the last
+	d.press(key.NameReturn, 0)
+	if !reflect.DeepEqual(d.pasted, []int64{3, 1, 4}) {
+		t.Errorf("Enter with marks pasted %v", d.pasted)
+	}
+	d.press(key.NameReturn, key.ModShift)
+	d.press(key.NameReturn, key.ModCtrl)
+	if !reflect.DeepEqual(d.written, []int64{3, 1, 4}) || !reflect.DeepEqual(d.oneLine, []int64{3, 1, 4}) {
+		t.Errorf("Shift+Enter asked for %v, Ctrl+Enter for %v", d.written, d.oneLine)
+	}
+	// Behind a letter, Space is the space before the next word.
+	d.open()
+	d.typ("alpha")
+	space()
+	if d.u.search.Text() != "alpha " || d.m.MarkedCount() != 0 || d.m.Selected != 0 {
+		t.Fatalf("Space behind a word: search %q, %d marked", d.u.search.Text(), d.m.MarkedCount())
+	}
+	d.typ("tw")
+	if d.u.search.Text() != "alpha tw" || !reflect.DeepEqual(d.ids(), []int64{2}) {
+		t.Errorf("the next word: search %q, list %v", d.u.search.Text(), d.ids())
+	}
+	// After a key that moved in the list, Space marks; the search is as it was.
+	d.press(key.NameDownArrow, 0)
+	space()
+	if got := d.m.Chosen(); !reflect.DeepEqual(got, []int64{2}) || d.u.search.Text() != "alpha tw" {
+		t.Errorf("Space after ↓: marked %v, search %q", got, d.u.search.Text())
+	}
+	space()
+	if d.m.MarkedCount() != 0 || d.u.search.Text() != "alpha tw" {
+		t.Errorf("Space again, on the same last entry: %d marked, search %q", d.m.MarkedCount(), d.u.search.Text())
+	}
+	// Behind a space it marks too: a second Space after a word. The list
+	// stays as it is for the space, and so does the selection.
+	d.open()
+	d.typ("alpha")
+	d.press(key.NameDownArrow, 0)
+	d.typ("x")
+	d.router.Queue(key.EditEvent{Range: key.Range{Start: 5, End: 6}}, key.SelectionEvent{Start: 5, End: 5}) // Backspace
+	d.frame()
+	d.press(key.NameDownArrow, 0)
+	d.typ(" ")
+	if d.u.search.Text() != "alpha " || d.m.Selected != 1 {
+		t.Fatalf("a space behind the word: %q, selection at %d", d.u.search.Text(), d.m.Selected)
+	}
+	space()
+	if got := d.m.Chosen(); !reflect.DeepEqual(got, []int64{2}) || d.u.search.Text() != "alpha " {
+		t.Errorf("Space behind a space: marked %v, search %q", got, d.u.search.Text())
+	}
+	// The space comes a frame after its key: it is still taken out.
+	d.router.Queue(key.Event{Name: key.NameSpace, State: key.Press})
+	d.frame()
+	d.insert(" ")
+	d.frame()
+	d.frame()
+	if got := d.m.Chosen(); !reflect.DeepEqual(got, []int64{2, 1}) || d.u.search.Text() != "alpha " {
+		t.Errorf("a space that came a frame late: marked %v, search %q", got, d.u.search.Text())
+	}
+	// Insert marks wherever the search stands: nclipd hands it over.
+	d.open()
+	d.typ("beta")
+	d.u.Insert()
+	d.frame()
+	if got := d.m.Chosen(); !reflect.DeepEqual(got, []int64{3}) || d.u.search.Text() != "beta" {
+		t.Errorf("Insert: marked %v, search %q", got, d.u.search.Text())
+	}
+	// In the tag line a space is a space, and Insert does nothing.
+	d.shift("T")
+	d.router.Queue(key.Event{Name: key.NameSpace, State: key.Press})
+	d.typ("a b")
+	d.u.Insert()
+	if d.m.Tag != "a b" || d.m.MarkedCount() != 1 {
+		t.Errorf("in the tag line: %q, %d marked", d.m.Tag, d.m.MarkedCount())
+	}
+}
+
+func TestDelAndTheTrashKeys(t *testing.T) {
+	d := newDesk(t)
+	for _, c := range []string{"one", "two", "three"} {
+		d.add(store.New{Content: c})
+	}
+	d.open()
+	d.press(key.NameDeleteForward, 0)
+	if !reflect.DeepEqual(d.ids(), []int64{2, 1}) || d.m.Done == "" {
+		t.Fatalf("Del: %v, %q", d.ids(), d.m.Done)
+	}
+	// Del is the trash's also while a search stands in the field.
+	d.typ("tw")
+	d.press(key.NameDeleteForward, 0)
+	if len(d.ids()) != 0 || d.u.search.Text() != "tw" {
+		t.Errorf("Del with a search: %v, search %q", d.ids(), d.u.search.Text())
+	}
+	d.u.search.SetText("")
+	d.m.SetQuery("")
+	d.typ("/t")
+	if !d.m.Trash() || !reflect.DeepEqual(d.ids(), []int64{3, 2}) {
+		t.Fatalf("/t: %v", d.ids())
+	}
+	d.frame()
+	// Shift+R restores, and its letter does not get into the search.
+	d.shift("R")
+	if !reflect.DeepEqual(d.ids(), []int64{2}) || d.u.search.Text() != "/t" {
+		t.Errorf("Shift+R in the trash: %v, search %q", d.ids(), d.u.search.Text())
+	}
+	d.press(key.NameDeleteForward, 0)
+	if _, err := d.s.Get(2); err == nil || len(d.ids()) != 0 {
+		t.Errorf("Del in the trash: %v, entry 2: %v", d.ids(), err)
+	}
+	d.frame() // the empty trash draws
+	// In the tag line Del is the line's: it deletes behind the caret, and
+	// the arrows move the caret.
+	d.u.search.SetText("")
+	d.m.SetQuery("")
+	d.frame()
+	d.shift("T")
+	d.typ("abc")
+	d.press(key.NameLeftArrow, 0)
+	d.press(key.NameLeftArrow, 0)
+	d.press(key.NameDeleteForward, 0)
+	d.press(key.NameRightArrow, 0)
+	d.typ("x")
+	if d.m.Tag != "acx" || d.m.Mode != popup.Tagging || !reflect.DeepEqual(d.ids(), []int64{3, 1}) {
+		t.Errorf("Del and the arrows in the tag line: %q, mode %d, list %v", d.m.Tag, d.m.Mode, d.ids())
+	}
+}
+
+func TestHelpGoesWithAnyKey(t *testing.T) {
+	d := newDesk(t)
+	d.add(store.New{Content: "invoice"})
+	d.add(store.New{Content: "other"})
+	d.open()
+	d.typ("inv /?")
+	if d.m.Mode != popup.Help || d.u.search.Text() != "inv" || !reflect.DeepEqual(d.ids(), []int64{1}) {
+		t.Fatalf("/? typed: mode %d, search %q, list %v", d.m.Mode, d.u.search.Text(), d.ids())
+	}
+	// Esc goes back to the list, and not out of the popup.
+	d.press(key.NameEscape, 0)
+	if d.m.Mode != popup.List || d.hidden != 0 {
+		t.Fatalf("Esc on the help: mode %d, hidden %d", d.m.Mode, d.hidden)
+	}
+	// Any other key does, and does nothing else: Enter pastes nothing, Del
+	// throws nothing away, a letter is not typed, F5 is a key too.
+	for name, back := range map[string]func(){
+		"Enter": func() { d.press(key.NameReturn, 0) },
+		"Del":   func() { d.press(key.NameDeleteForward, 0) },
+		"↓":     func() { d.press(key.NameDownArrow, 0) },
+		"F5":    func() { d.press(key.NameF5, 0) },
+		"x": func() {
+			d.router.Queue(key.Event{Name: "X", State: key.Press})
+			d.typ("x")
+		},
+		"Shift+P": func() { d.shift("P") },
+	} {
+		d.typ(" /?")
+		d.frame()
+		if d.m.Mode != popup.Help {
+			t.Fatalf("before %s: mode %d, search %q", name, d.m.Mode, d.u.search.Text())
+		}
+		back()
+		if d.m.Mode != popup.List || d.u.search.Text() != "inv" || len(d.pasted) != 0 || !reflect.DeepEqual(d.ids(), []int64{1}) || d.m.Selected != 0 {
+			t.Errorf("%s on the help: mode %d, search %q, pasted %v, list %v", name, d.m.Mode, d.u.search.Text(), d.pasted, d.ids())
+		}
+	}
+	// Shift alone is held for the ? and is no key that puts it away.
+	d.typ(" /?")
+	d.frame()
+	d.press(key.NameShift, key.ModShift)
+	if d.m.Mode != popup.Help {
+		t.Error("Shift alone put the help away")
+	}
+}
+
+func TestSettingsKeys(t *testing.T) {
+	d := newDesk(t)
+	d.add(store.New{Content: "a note"})
+	dir := t.TempDir()
+	os.WriteFile(app.ConfigFile(dir), []byte(`{"personas": ["wojtek-work", "wojtek-private"]}`), 0o600)
+	d.m.Setup = &popup.Setup{
+		Config:       func() app.Config { return app.LoadConfig(dir) },
+		Save:         func(c app.Config) error { return app.SaveConfig(dir, c) },
+		Autostart:    func() bool { return false },
+		SetAutostart: func(bool) error { return nil },
+		Words:        func() ([]string, error) { return strings.Fields(strings.Repeat("abandon ", 23) + "art"), nil },
+		Show:         func(string) error { return nil },
+		Pictures:     filepath.Join(dir, "images"), File: app.ConfigFile(dir),
+	}
+	cfg := func() app.Config { return app.LoadConfig(dir) }
+	d.open(cfg().Personas...)
+	d.typ("note")
+	d.shift("S")
+	if d.m.Mode != popup.Settings || d.u.search.Text() != "note" {
+		t.Fatalf("Shift+S: mode %d, search %q", d.m.Mode, d.u.search.Text())
+	}
+	// What is typed on the page goes nowhere, and no key of the list counts.
+	d.typ("x")
+	d.press(key.NameDeleteForward, 0) // on a persona: it is removed from the switch
+	if !reflect.DeepEqual(cfg().Personas, []string{"wojtek-private"}) || len(d.ids()) != 1 || d.u.search.Text() != "note" {
+		t.Fatalf("Del on a persona: %v, list %v, search %q", cfg().Personas, d.ids(), d.u.search.Text())
+	}
+	// A new persona, by the keyboard alone: down to its row, Enter, the
+	// name, Enter.
+	d.press(key.NameDownArrow, 0)
+	d.press(key.NameReturn, 0)
+	d.frame()
+	d.typ("Wojtek-Club")
+	d.press(key.NameReturn, 0)
+	d.frame()
+	if !reflect.DeepEqual(cfg().Personas, []string{"wojtek-private", "wojtek-club"}) || d.m.Set.Editing {
+		t.Fatalf("a new persona: %v, editing %v, note %q", cfg().Personas, d.m.Set.Editing, d.m.Note)
+	}
+	// Ctrl+↑ moves it up; Enter makes it the default; Shift+R renames it,
+	// and the R of the key is not in the line.
+	d.press(key.NameUpArrow, key.ModCtrl)
+	d.press(key.NameReturn, 0)
+	if c := cfg(); !reflect.DeepEqual(c.Personas, []string{"wojtek-club", "wojtek-private"}) || c.Active != "wojtek-club" {
+		t.Errorf("after Ctrl+↑ and Enter: %+v", c)
+	}
+	d.router.Queue(key.Event{Name: "R", Modifiers: key.ModShift, State: key.Press})
+	d.frame()
+	d.frame()
+	if !d.m.Set.Editing || d.u.value.Text() != "wojtek-club" {
+		t.Fatalf("Shift+R: editing %v, line %q", d.m.Set.Editing, d.u.value.Text())
+	}
+	d.typ("-2")
+	d.press(key.NameLeftArrow, 0)
+	d.press(key.NameLeftArrow, 0)
+	d.press(key.NameDeleteForward, 0)
+	d.press(key.NameReturn, 0)
+	d.frame()
+	if c := cfg(); !reflect.DeepEqual(c.Personas, []string{"wojtek-club2", "wojtek-private"}) || c.Active != "wojtek-club2" || d.m.Mode != popup.Settings {
+		t.Errorf("after renaming: %+v, mode %d", c, d.m.Mode)
+	}
+	// Esc in the line cancels it, on the page leaves for the list, where
+	// the search is as it was and typing goes on in it.
+	d.press(key.NameEnd, key.ModCtrl)
+	d.press(key.NameHome, key.ModCtrl)
+	d.router.Queue(key.Event{Name: "R", Modifiers: key.ModShift, State: key.Press})
+	d.frame()
+	d.typ("gone")
+	d.press(key.NameEscape, 0)
+	d.press(key.NameEscape, 0)
+	d.frame()
+	d.typ("s")
+	if d.m.Mode != popup.List || d.hidden != 0 || d.u.search.Text() != "notes" || cfg().Personas[0] != "wojtek-club2" {
+		t.Errorf("back on the list: mode %d, hidden %d, search %q, %v", d.m.Mode, d.hidden, d.u.search.Text(), cfg().Personas)
+	}
+	// The recovery words draw, in a small window too.
+	d.shift("S")
+	for d.m.Set.Row().Is != popup.SetWords {
+		d.press(key.NameDownArrow, 0)
+	}
+	d.press(key.NameReturn, 0)
+	d.frame()
+	d.size = image.Pt(300, 200)
+	d.frame()
+	if len(d.m.Set.Words) != 24 {
+		t.Errorf("the recovery words: %v", d.m.Set.Words)
+	}
+}
+
+func TestPinnedAndMarkedRowsDraw(t *testing.T) {
+	d := newDesk(t)
+	d.add(store.New{Content: "pinned", Tags: []string{"pin"}})
+	d.add(store.New{Content: "newer"})
+	d.open()
+	if !reflect.DeepEqual(d.ids(), []int64{1, 2}) || d.m.Pins() != 1 {
+		t.Fatalf("the list: %v", d.ids())
+	}
+	d.u.Insert()
+	for _, dark := range []bool{true, false} {
+		d.u.Theme.SetDark(dark)
+		d.frame()
+		d.press(key.NameTab, 0)
+		d.frame()
 	}
 }

@@ -44,10 +44,10 @@ const previewProse = unit.Dp(880)
 
 // preview shows the selected entry whole: a text with its syntax coloured, a
 // picture at its full size, or as large as fits. A secret picture is not
-// shown until it is revealed.
+// shown until Shift+V shows it.
 //
 // It also says how large the window should be for what it shows, as
-// PreviewWant: a short line wants a small window.
+// PanelWant: a short line wants a small window.
 func (u *UI) preview(gtx C) D {
 	e, ok := u.M.Current()
 	if !ok {
@@ -57,19 +57,19 @@ func (u *UI) preview(gtx C) D {
 	// What the window has around the preview, and the room the preview may
 	// ask for.
 	around := u.window.Sub(gtx.Constraints.Max)
-	room := u.PreviewMax.Sub(around)
+	room := u.PanelMax.Sub(around)
 	want := func(content image.Point) {
-		if u.PreviewMax == (image.Point{}) {
+		if u.PanelMax == (image.Point{}) {
 			return
 		}
 		w := max(content.X+around.X, gtx.Dp(previewLeast))
-		u.PreviewWant = image.Pt(min(w, u.PreviewMax.X), min(content.Y+around.Y, u.PreviewMax.Y))
+		u.PanelWant = image.Pt(min(w, u.PanelMax.X), min(content.Y+around.Y, u.PanelMax.Y))
 	}
 	if e.Kind == store.Picture {
 		edge := 2 * gtx.Dp(8)
 		if u.M.Hidden(e) {
 			return layout.Center.Layout(gtx, func(gtx C) D {
-				d := t.label(gtx, "A secret picture. Shift+R shows it.", sizeText, t.Pal.Muted, face, 1)
+				d := t.label(gtx, "A secret picture. Shift+V shows it.", sizeText, t.Pal.Muted, face, 1)
 				want(d.Size.Add(image.Pt(edge, 6*d.Size.Y)))
 				return d
 			})
@@ -106,7 +106,7 @@ func (u *UI) preview(gtx C) D {
 			s.lines, s.columns = Wrap(s.raw, columns), columns
 		}
 		padding := image.Pt(gtx.Dp(inset.Left+inset.Right), gtx.Dp(inset.Top+inset.Bottom))
-		if within := room.Sub(padding); u.PreviewMax != (image.Point{}) {
+		if within := room.Sub(padding); u.PanelMax != (image.Point{}) {
 			if !s.code {
 				within.X = min(within.X, gtx.Dp(previewProse))
 			}
@@ -283,7 +283,7 @@ func read(file string) (image.Image, error) {
 func (u *UI) picture(gtx C, e store.Entry) D {
 	t, m := u.Theme, u.M
 	// This one, and the ones the arrows lead to. Not a secret one among
-	// them: its file is read when Shift+R has shown it.
+	// them: its file is read while Shift+V shows it.
 	ids := []int64{e.ID}
 	pic := u.pics.get(e, m.Store.Path(e), u.Invalidate)
 	for _, i := range []int{m.Selected - 1, m.Selected + 1} {

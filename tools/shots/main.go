@@ -29,6 +29,8 @@ import (
 	"gioui.org/op"
 	"gioui.org/unit"
 
+	"github.com/wjk22/neo-clipboard/internal/app"
+	"github.com/wjk22/neo-clipboard/internal/bip39"
 	"github.com/wjk22/neo-clipboard/internal/popup"
 	"github.com/wjk22/neo-clipboard/internal/store"
 	"github.com/wjk22/neo-clipboard/internal/ui"
@@ -36,11 +38,11 @@ import (
 
 const scale = 1.5
 
-// The list's window, and the largest the preview's may be: the popup's
+// The list's window, and the largest the panel's may be: the popup's
 // size and 88 % of a screen of 1920×1080 at 150 %.
 var (
-	listSize   = image.Pt(1350, 840)
-	previewMax = image.Pt(1689, 908)
+	listSize = image.Pt(1350, 840)
+	panelMax = image.Pt(1689, 908)
 )
 
 func main() {
@@ -65,9 +67,20 @@ func main() {
 	fill(s, now)
 
 	m := &popup.Model{Store: s, Now: func() time.Time { return now }}
+	config := app.Config{Personas: []string{"wojtek-work", "wojtek-private"}, Active: "wojtek-work", Hotkey: "Ctrl+`", Ignore: []string{"keepassxc"}}
+	m.Setup = &popup.Setup{
+		Config:       func() app.Config { return config },
+		Save:         func(c app.Config) error { config = c; return nil },
+		Autostart:    func() bool { return true },
+		SetAutostart: func(bool) error { return nil },
+		Words:        func() ([]string, error) { return bip39.Encode(make([]byte, 32)) },
+		Show:         func(string) error { return nil },
+		Pictures:     `C:\Users\wjk\AppData\Local\nclip\images`,
+		File:         `C:\Users\wjk\AppData\Local\nclip\config.json`,
+	}
 	theme := &ui.Theme{Shaper: ui.NewShaper()}
 	u := ui.New(m, theme)
-	u.PreviewMax = previewMax
+	u.PanelMax = panelMax
 	size := listSize
 	w, err := headless.NewWindow(size.X, size.Y)
 	if err != nil {
@@ -114,20 +127,20 @@ func main() {
 	shot := func(name string) {
 		time.Sleep(150 * time.Millisecond) // a picture may still be read
 		frame()
-		if m.Behind() != popup.Preview {
+		if !m.Panel() {
 			save(name, w, size)
 			return
 		}
-		// As nclipd does it: the preview has a window of its own, as large
-		// as it asks for.
+		// As nclipd does it: the panel has a window of its own, as large as
+		// it asks for.
 		preview := func(fits image.Point) {
 			ops.Reset()
-			u.LayoutPreview(layout.Context{Ops: &ops, Metric: unit.Metric{PxPerDp: scale, PxPerSp: scale},
+			u.LayoutPanel(layout.Context{Ops: &ops, Metric: unit.Metric{PxPerDp: scale, PxPerSp: scale},
 				Constraints: layout.Exact(fits), Source: beside.Source(), Now: now})
 			beside.Frame(&ops)
 		}
 		preview(size)
-		fits := u.PreviewWant
+		fits := u.PanelWant
 		preview(fits)
 		time.Sleep(150 * time.Millisecond)
 		preview(fits)
@@ -168,7 +181,8 @@ func main() {
 		press(key.NameDownArrow, 0)
 		press(key.NameDownArrow, 0)
 		shot(look + "-5-preview-writing")
-		press("D", key.ModShift)
+		press(key.NameLeftArrow, 0)
+		press(key.NameLeftArrow, 0)
 		shot(look + "-6-details")
 		press(key.NameEscape, 0)
 		press("T", key.ModShift)
@@ -200,7 +214,70 @@ func main() {
 		shot(look + "-12-found-secret")
 		press("P", key.ModShift)
 		shot(look + "-13-preview-short")
+		press("V", key.ModShift)
+		shot(look + "-14-preview-secret-viewed")
 		press(key.NameEscape, 0)
+		shot(look + "-15-secret-viewed")
+		// Marks, on a list that begins with what is pinned.
+		m.Open([]string{"wojtek-work", "wojtek-private"})
+		u.Opened()
+		frame()
+		press(key.NameDownArrow, 0)
+		u.Insert()
+		frame()
+		press(key.NameDownArrow, 0)
+		u.Insert()
+		frame()
+		shot(look + "-16-marks-plain")
+		press(key.NameTab, 0)
+		shot(look + "-17-marks-columns")
+		press("T", key.ModShift)
+		shot(look + "-18-marks-tag-line")
+		press(key.NameEscape, 0)
+		press(key.NameDeleteForward, 0)
+		shot(look + "-19-thrown-away")
+		typ("/t")
+		shot(look + "-20-trash")
+		press("R", key.ModShift)
+		press("R", key.ModShift)
+		shot(look + "-21-trash-empty")
+		m.Open([]string{"wojtek-work", "wojtek-private"})
+		u.Opened()
+		frame()
+		typ("/?")
+		shot(look + "-22-help")
+		press(key.NameEscape, 0)
+		press("S", key.ModShift)
+		shot(look + "-23-settings")
+		press(key.NameDownArrow, 0)
+		press(key.NameDownArrow, 0)
+		press(key.NameReturn, 0)
+		shot(look + "-24-settings-line")
+		press(key.NameEscape, 0)
+		for m.Set.Row().Is != popup.SetWords {
+			press(key.NameDownArrow, 0)
+		}
+		press(key.NameReturn, 0)
+		shot(look + "-25-settings-words")
+		press(key.NameEscape, 0)
+		press(key.NameEscape, 0)
+		// A small popup, as on a small screen.
+		size = image.Pt(900, 560)
+		w.Release()
+		if w, err = headless.NewWindow(size.X, size.Y); err != nil {
+			log.Fatal(err)
+		}
+		typ("/?")
+		shot(look + "-26-help-small")
+		press(key.NameEscape, 0)
+		press("S", key.ModShift)
+		shot(look + "-27-settings-small")
+		press(key.NameEscape, 0)
+		size = listSize
+		w.Release()
+		if w, err = headless.NewWindow(size.X, size.Y); err != nil {
+			log.Fatal(err)
+		}
 	}
 }
 
@@ -223,6 +300,7 @@ func fill(s *store.Store, now time.Time) {
 	for i := 0; i < 30; i++ {
 		add(store.New{Content: fmt.Sprintf("older entry %d, one of many", i), App: "firefox", Title: "Mozilla Firefox"})
 	}
+	add(store.New{Content: "Müller GmbH · IBAN DE00 0000 0000 0000 0000 00", App: "outlook", Title: "Re: Rechnung - Outlook", Tags: []string{"pin", "bank"}})
 	add(store.New{Content: "ghp_" + "16C7e42F292c6912E7710c838347Ae178B4a", App: "firefox", Title: "Personal access tokens"})
 	add(store.New{Content: "personal-vault-key-0042-ffee", App: "keepassxc", Title: "Personal vault - KeePassXC", Tags: []string{"secret"}})
 	add(store.New{Kind: store.File, Content: "C:\\Users\\wjk\\Downloads\\offer.pdf\nC:\\Users\\wjk\\Downloads\\Müller Angebot.docx\nC:\\Users\\wjk\\Downloads\\notes.txt", App: "explorer", Title: "Downloads"})

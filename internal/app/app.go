@@ -3,12 +3,15 @@
 package app
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -54,6 +57,12 @@ type Config struct {
 	// "Win+Shift+C", "Ctrl+F12". The ` stands for the key left of the 1,
 	// whatever the keyboard layout prints on it.
 	Hotkey string `json:"hotkey"`
+	// Ignore are programs whose copies are not recorded, by the names their
+	// #app: tags would have: "keepassxc".
+	Ignore []string `json:"ignore"`
+	// KeepDays is how many days an entry stays in the history; 0 keeps
+	// everything. A pinned entry stays whatever its age.
+	KeepDays int `json:"keep_days"`
 }
 
 // DefaultHotkey opens the popup when config.json names no other.
@@ -87,11 +96,64 @@ func LoadConfig(dir string) Config {
 	if c.Hotkey = strings.TrimSpace(c.Hotkey); c.Hotkey == "" {
 		c.Hotkey = DefaultHotkey
 	}
+	c.Ignore = Programs(strings.Join(c.Ignore, " "))
+	c.KeepDays = max(0, c.KeepDays)
 	return c
 }
 
+// Programs reads a list of programs as people write it, with commas or
+// spaces between them, into the names their #app: tags have: lower case,
+// without the tag's sign and without .exe.
+func Programs(list string) []string {
+	names := []string{}
+	for _, n := range strings.FieldsFunc(strings.ToLower(list), func(r rune) bool { return r == ',' || r == ';' || unicode.IsSpace(r) }) {
+		n = strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(n, "#"), "app:"), ".exe")
+		if n != "" && !slices.Contains(names, n) {
+			names = append(names, n)
+		}
+	}
+	return names
+}
+
+// ConfigFile is where config.json is.
+func ConfigFile(dir string) string { return filepath.Join(dir, configName) }
+
+// SaveConfig writes the configuration, in the order of its parts above.
+// What else someone wrote into config.json stays in it.
+func SaveConfig(dir string, c Config) error {
+	file := ConfigFile(dir)
+	all := map[string]json.RawMessage{}
+	if raw, err := os.ReadFile(file); err == nil {
+		json.Unmarshal(raw, &all)
+	}
+	known, _ := json.Marshal(c)
+	var parts map[string]json.RawMessage
+	json.Unmarshal(known, &parts)
+	raw := []byte("{")
+	write := func(name string, value json.RawMessage) {
+		if len(raw) > 1 {
+			raw = append(raw, ',')
+		}
+		quoted, _ := json.Marshal(name)
+		raw = append(append(append(raw, quoted...), ':'), value...)
+	}
+	for _, name := range []string{"personas", "active", "hotkey", "ignore", "keep_days"} {
+		write(name, parts[name])
+		delete(all, name)
+	}
+	for _, name := range slices.Sorted(maps.Keys(all)) {
+		write(name, all[name])
+	}
+	var out bytes.Buffer
+	if err := json.Indent(&out, append(raw, '}'), "", "  "); err != nil {
+		return err
+	}
+	out.WriteByte('\n')
+	return replaceFile(file, out.Bytes())
+}
+
 // SetActive makes a persona the one new copies belong to. Everything else
-// in config.json stays as it is.
+// in config.json stays as it is, letter for letter.
 func SetActive(dir, persona string) error {
 	file := filepath.Join(dir, configName)
 	all := map[string]json.RawMessage{}
@@ -182,15 +244,18 @@ func replaceFile(file string, content []byte) error {
 	return os.Rename(tmp, file)
 }
 
-// WriteDefaultConfig puts a config.json with the one default persona into
-// the folder if there is none, so there is something to edit.
+// WriteDefaultConfig puts a config.json with the one default persona and
+// every setting as it stands into the folder if there is none, so there is
+// something to edit.
 func WriteDefaultConfig(dir string) error {
 	file := filepath.Join(dir, configName)
 	if _, err := os.Stat(file); err == nil {
 		return nil
 	}
-	raw, _ := json.MarshalIndent(LoadConfig(dir), "", "  ")
-	return os.WriteFile(file, append(raw, '\n'), 0o600)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	return SaveConfig(dir, LoadConfig(dir))
 }
 
 // CleanName brings a copier's name into its stored form: lower case, no @,

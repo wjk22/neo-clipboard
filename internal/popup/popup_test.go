@@ -1,14 +1,18 @@
 package popup
 
 import (
+	"errors"
 	"fmt"
 	"image"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/wjk22/neo-clipboard/internal/app"
 	"github.com/wjk22/neo-clipboard/internal/store"
 )
 
@@ -256,29 +260,58 @@ func TestSecrets(t *testing.T) {
 	m.Open(nil)
 	m.Move(1)
 	e, _ := m.Current()
-	if m.Line(e) != "ghp_…4a" || m.Text(e) != "ghp_…4a" {
+	// Eight stars, whatever the secret: nothing of it shows.
+	if m.Line(e) != "********" || m.Text(e) != "********" {
 		t.Errorf("a secret shows as %q", m.Line(e))
 	}
-	m.Command('R')
+	m.Command('V')
 	if m.Line(e) != token || m.Text(e) != token {
-		t.Errorf("revealed: %q", m.Line(e))
+		t.Errorf("viewed: %q", m.Line(e))
 	}
-	m.Command('P') // revealed in the preview too, for this use of the popup
+	m.Command('P') // in the panel too
 	if m.Text(e) != token {
-		t.Error("the preview masks a revealed secret")
+		t.Error("the preview hides a secret that is viewed")
 	}
-	m.Command('R')
-	if m.Text(e) != "ghp_…4a" {
-		t.Error("a second R should hide it again")
+	m.Command('V')
+	if m.Text(e) != "********" {
+		t.Error("a second V should hide it again")
 	}
-	m.Command('R')
+	// It is shown until the selection moves: back on it, it is hidden.
+	m.Command('V')
+	m.Move(-1)
+	if m.Line(e) != "********" {
+		t.Error("shown after the selection moved on")
+	}
+	m.Move(1)
+	if m.Line(e) != "********" {
+		t.Error("shown again when the selection came back")
+	}
+	// A list that is read anew with the same entry selected leaves it shown;
+	// another search hides it.
+	m.Command('V')
+	m.refresh()
+	if m.Line(e) != token {
+		t.Error("hidden by a list read anew around it")
+	}
+	m.SetQuery("#type:secret")
+	m.SetQuery("")
+	if m.Line(e) != "********" {
+		t.Error("shown after another search")
+	}
+	m.Move(1)
+	m.Command('V')
 	m.Open(nil)
-	if m.Line(e) != "ghp_…4a" {
-		t.Error("revealed for longer than one use of the popup")
+	if m.Line(e) != "********" {
+		t.Error("shown for longer than one use of the popup")
 	}
-	m.Command('R')
+	m.Command('V')
 	if !strings.Contains(m.Note, "none") {
-		t.Errorf("R on an ordinary entry: %q", m.Note)
+		t.Errorf("V on an ordinary entry: %q", m.Note)
+	}
+	// Shift+R was the key for it once: it says which key is.
+	m.Command('R')
+	if !strings.Contains(m.Note, "Shift+V") {
+		t.Errorf("R on the list: %q", m.Note)
 	}
 	// What is pasted is the entry itself, never the masked form.
 	m.Move(1)
@@ -378,7 +411,7 @@ func TestTagging(t *testing.T) {
 	m.Command('T')
 	m.SetTag("secret")
 	m.ApplyTag()
-	if e, _ := m.Current(); m.Line(e) != "the …ag" {
+	if e, _ := m.Current(); m.Line(e) != "********" {
 		t.Errorf("after #secret: %q", m.Line(e))
 	}
 	// And taking #secret out of the line shows it again.
@@ -560,6 +593,12 @@ func TestMarks(t *testing.T) {
 }
 
 // The preview's window: beside the popup, and where it was moved to.
+// beside is where a panel goes that is on no side yet.
+func beside(p Place, list, work image.Rectangle, want image.Point, dpi int) image.Rectangle {
+	r, _ := p.Beside(list, work, want, dpi, AnySide)
+	return r
+}
+
 func TestPreviewPlace(t *testing.T) {
 	work := image.Rect(0, 0, 2560, 1400) // one screen, its taskbar below
 	const dpi = 96
@@ -569,44 +608,44 @@ func TestPreviewPlace(t *testing.T) {
 	}
 	// On the right of the popup, their upper edges in line.
 	list := image.Rect(300, 200, 1260, 878)
-	if got := p.Beside(list, work, image.Pt(900, 400), dpi); got != image.Rect(1268, 200, 2168, 600) {
+	if got := beside(p, list, work, image.Pt(900, 400), dpi); got != image.Rect(1268, 200, 2168, 600) {
 		t.Errorf("with room on the right: %v", got)
 	}
 	// No room on the right: on the left.
 	list = image.Rect(1500, 200, 2460, 878)
-	if got := p.Beside(list, work, image.Pt(900, 400), dpi); got != image.Rect(592, 200, 1492, 600) {
+	if got := beside(p, list, work, image.Pt(900, 400), dpi); got != image.Rect(592, 200, 1492, 600) {
 		t.Errorf("with room on the left only: %v", got)
 	}
 	// Room on neither side: over the popup, inside the screen, and no
 	// larger than the largest it gets.
 	list = image.Rect(800, 200, 1760, 878)
-	if got := p.Beside(list, work, image.Pt(900, 400), dpi); got != image.Rect(1660, 200, 2560, 600) {
+	if got := beside(p, list, work, image.Pt(900, 400), dpi); got != image.Rect(1660, 200, 2560, 600) {
 		t.Errorf("with room on neither side: %v", got)
 	}
-	if got := p.Beside(list, work, image.Pt(9000, 9000), dpi); got != image.Rect(308, 168, 2560, 1400) {
+	if got := beside(p, list, work, image.Pt(9000, 9000), dpi); got != image.Rect(308, 168, 2560, 1400) {
 		t.Errorf("a preview that wants everything: %v", got)
 	}
 	// A high preview beside a popup that is far down is moved up into the screen.
 	list = image.Rect(300, 700, 1260, 1378)
-	if got := p.Beside(list, work, image.Pt(900, 1000), dpi); got != image.Rect(1268, 400, 2168, 1400) {
+	if got := beside(p, list, work, image.Pt(900, 1000), dpi); got != image.Rect(1268, 400, 2168, 1400) {
 		t.Errorf("a high preview: %v", got)
 	}
 
 	// Moved by hand, it keeps that place counted from the popup's corner,
 	// wherever the popup comes up; its size is still that of its content.
 	list = image.Rect(300, 200, 1260, 878)
-	placed := p.Beside(list, work, image.Pt(900, 400), dpi)
+	placed := beside(p, list, work, image.Pt(900, 400), dpi)
 	p = p.Left(list, placed, placed.Add(image.Pt(-500, 300)), dpi)
 	if !p.Moved || p.Offset != image.Pt(468, 300) || p.Size != (image.Point{}) {
 		t.Fatalf("after a move: %+v", p)
 	}
 	list = image.Rect(1000, 100, 1960, 778)
-	if got := p.Beside(list, work, image.Pt(600, 100), dpi); got != image.Rect(1468, 400, 2068, 500) {
+	if got := beside(p, list, work, image.Pt(600, 100), dpi); got != image.Rect(1468, 400, 2068, 500) {
 		t.Errorf("at its place beside a popup elsewhere: %v", got)
 	}
 	// Where that would leave the screen, it is brought inward.
 	list = image.Rect(1600, 900, 2560, 1400)
-	out := p.Beside(list, work, image.Pt(900, 400), dpi)
+	out := beside(p, list, work, image.Pt(900, 400), dpi)
 	if got := Inward(out, work); out != image.Rect(2068, 1200, 2968, 1600) || got != image.Rect(1660, 1000, 2560, 1400) {
 		t.Errorf("at the screen's corner: %v, brought inward %v", out, got)
 	}
@@ -617,15 +656,15 @@ func TestPreviewPlace(t *testing.T) {
 
 	// Made another size by hand, it gets no larger than that from then on.
 	list = image.Rect(300, 200, 1260, 878)
-	placed = p.Beside(list, work, image.Pt(900, 400), dpi)
+	placed = beside(p, list, work, image.Pt(900, 400), dpi)
 	p = p.Left(list, placed, image.Rectangle{Min: placed.Min, Max: placed.Min.Add(image.Pt(700, 500))}, dpi)
 	if p.Size != image.Pt(700, 500) || p.Offset != image.Pt(468, 300) || p.Most(work, dpi) != image.Pt(700, 500) {
 		t.Fatalf("after a resize: %+v", p)
 	}
-	if got := p.Beside(list, work, image.Pt(9000, 9000), dpi); got.Size() != image.Pt(700, 500) {
+	if got := beside(p, list, work, image.Pt(9000, 9000), dpi); got.Size() != image.Pt(700, 500) {
 		t.Errorf("a large content after the resize: %v", got)
 	}
-	if got := p.Beside(list, work, image.Pt(600, 100), dpi); got.Size() != image.Pt(600, 100) {
+	if got := beside(p, list, work, image.Pt(600, 100), dpi); got.Size() != image.Pt(600, 100) {
 		t.Errorf("a small content after the resize: %v", got)
 	}
 	// What is remembered holds on a screen with another scaling: there the
@@ -633,19 +672,52 @@ func TestPreviewPlace(t *testing.T) {
 	// and the largest size.
 	work2 := image.Rect(0, 0, 5120, 2800)
 	list = image.Rect(600, 400, 2520, 1756)
-	if got := p.Beside(list, work2, image.Pt(9000, 9000), 192); got != image.Rect(1536, 1000, 2936, 2000) {
+	if got := beside(p, list, work2, image.Pt(9000, 9000), 192); got != image.Rect(1536, 1000, 2936, 2000) {
 		t.Errorf("on a screen with twice the scaling: %v", got)
 	}
 	moved := (Place{}).Left(list, image.Rect(2536, 400, 3536, 900), image.Rect(2636, 500, 3736, 1100), 192)
 	if !moved.Moved || moved.Offset != image.Pt(1018, 50) || moved.Size != image.Pt(550, 300) {
 		t.Errorf("moved and made another size on that screen: %+v", moved)
 	}
-	if got := (Place{}).Beside(list, work2, image.Pt(900, 400), 192); got != image.Rect(2536, 400, 3436, 800) {
+	if got := beside((Place{}), list, work2, image.Pt(900, 400), 192); got != image.Rect(2536, 400, 3436, 800) {
 		t.Errorf("the gap on that screen: %v", got)
 	}
 	// Found where it was put, nothing changes.
 	if got := (Place{}).Left(list, placed, placed, dpi); got != (Place{}) {
 		t.Errorf("left where it was put: %+v", got)
+	}
+
+	// The side the panel first came up on is the side it stays on while the
+	// popup is up. The details are small and have room on the right; the
+	// preview that follows is wide and would have room on the left only: it
+	// stays on the right and reaches over the popup.
+	p = Place{}
+	list = image.Rect(1000, 200, 1960, 878)
+	small, side := p.Beside(list, work, image.Pt(580, 300), dpi, AnySide)
+	if small != image.Rect(1968, 200, 2548, 500) || side != RightSide {
+		t.Fatalf("the details on the right: %v %v", small, side)
+	}
+	if got := beside(p, list, work, image.Pt(900, 400), dpi); got != image.Rect(92, 200, 992, 600) {
+		t.Errorf("a wide preview that is on no side yet: %v", got)
+	}
+	wide, side := p.Beside(list, work, image.Pt(900, 400), dpi, side)
+	if wide != image.Rect(1660, 200, 2560, 600) || side != RightSide {
+		t.Errorf("a wide preview after the details: %v %v", wide, side)
+	}
+	// And the other way round: first on the left, it stays on the left.
+	first, side := p.Beside(list, work, image.Pt(900, 400), dpi, AnySide)
+	if first != image.Rect(92, 200, 992, 600) || side != LeftSide {
+		t.Fatalf("a wide preview on the left: %v %v", first, side)
+	}
+	if got, side := p.Beside(list, work, image.Pt(580, 300), dpi, side); got != image.Rect(412, 200, 992, 500) || side != LeftSide {
+		t.Errorf("the details after it: %v %v", got, side)
+	}
+	if got, side := p.Beside(list, work, image.Pt(1200, 300), dpi, LeftSide); got != image.Rect(0, 200, 1200, 500) || side != LeftSide {
+		t.Errorf("a preview wider than the room on the left: %v %v", got, side)
+	}
+	// Moved by hand it is on no side: it is where it was put.
+	if _, side := (Place{Moved: true, Offset: image.Pt(10, 10)}).Beside(list, work, image.Pt(580, 300), dpi, RightSide); side != AnySide {
+		t.Errorf("the side of a moved panel: %v", side)
 	}
 }
 
@@ -668,26 +740,27 @@ func TestStaleListAndHiddenSecrets(t *testing.T) {
 	}
 
 	// The picture's line is its window and size, where the search found
-	// "pers"; a hidden picture can be revealed like any secret.
+	// "pers"; a hidden picture can be viewed like any secret.
 	pic := m.Entries[0]
 	if line := m.Line(pic); !reflect.DeepEqual(m.MarksIn(pic, line), []Mark{{0, 4}}) || !m.Hidden(pic) {
 		t.Errorf("the secret picture's line %q: marks %v, hidden %v", line, m.MarksIn(pic, line), m.Hidden(pic))
 	}
-	m.Command('R')
+	m.Command('V')
 	if m.Hidden(pic) || m.Note != "" {
-		t.Errorf("Shift+R on a secret picture: hidden %v, note %q", m.Hidden(pic), m.Note)
+		t.Errorf("Shift+V on a secret picture: hidden %v, note %q", m.Hidden(pic), m.Note)
 	}
 
-	// The masked text starts with what the search asked for, by chance: it
-	// is not marked. Revealed, it is text like any other.
+	// A hidden text is eight stars, with nothing marked in them. Viewed,
+	// it is text like any other. The picture is hidden again: the selection
+	// moved on.
 	m.Move(1)
 	text := m.Entries[1]
-	if line := m.Line(text); line != "pers…ee" || m.MarksIn(text, line) != nil || m.MarksIn(text, m.Text(text)) != nil {
-		t.Errorf("the masked secret %q is marked: %v", line, m.MarksIn(text, line))
+	if line := m.Line(text); line != "********" || m.MarksIn(text, line) != nil || m.MarksIn(text, m.Text(text)) != nil || !m.Hidden(pic) {
+		t.Errorf("the hidden secret %q is marked: %v; the picture hidden: %v", line, m.MarksIn(text, line), m.Hidden(pic))
 	}
-	m.Command('R')
+	m.Command('V')
 	if line := m.Line(text); !reflect.DeepEqual(m.MarksIn(text, line), []Mark{{0, 4}}) {
-		t.Errorf("the revealed secret %q: marks %v", line, m.MarksIn(text, line))
+		t.Errorf("the viewed secret %q: marks %v", line, m.MarksIn(text, line))
 	}
 
 	// Secret files: their paths are the secret, also in the details.
@@ -698,13 +771,13 @@ func TestStaleListAndHiddenSecrets(t *testing.T) {
 			t.Errorf("the details of secret files show %q", d.Value)
 		}
 	}
-	m.Command('R')
+	m.Command('V')
 	shown := false
 	for _, d := range m.Details(files) {
 		shown = shown || strings.Contains(d.Value, "id_ed25519")
 	}
 	if !shown {
-		t.Error("the details of revealed secret files don't show their paths")
+		t.Error("the details of viewed secret files don't show their paths")
 	}
 }
 
@@ -757,17 +830,17 @@ func TestWhatIsWrittenInAPicture(t *testing.T) {
 		t.Errorf("an unread picture: %q", got)
 	}
 
-	// A secret picture's text is masked, in one piece and without marks,
-	// until R reveals it.
+	// A secret picture's text is eight stars, without marks, until V shows
+	// it.
 	m.SetQuery("0x" + store.Number(login.ID))
 	e, _ = m.Current()
-	if !e.Secret() || m.Written(e) != "Logi…!x" || m.WrittenMarks(e, "Logi…!x") != nil {
+	if !e.Secret() || m.Written(e) != "********" || m.WrittenMarks(e, "********") != nil {
 		t.Fatalf("a secret picture's text: %q", m.Written(e))
 	}
-	if got := text(e); !reflect.DeepEqual(got, []string{"Text|Logi…!x|false"}) {
+	if got := text(e); !reflect.DeepEqual(got, []string{"Text|********|false"}) {
 		t.Errorf("its details: %q", got)
 	}
-	m.Command('R')
+	m.Command('V')
 	if got := text(e); m.Written(e) != e.Text || !reflect.DeepEqual(got, []string{"Text|Login|true", "|password: " + "Sommer2026!x" + "|true"}) {
 		t.Errorf("revealed: %q, %q", m.Written(e), got)
 	}
@@ -857,5 +930,638 @@ func TestNoEntryLeftToShow(t *testing.T) {
 		if m.Mode != List || len(m.Entries) != 0 {
 			t.Errorf("%c with nothing to show: mode %v, %d entries", letter, m.Mode, len(m.Entries))
 		}
+	}
+}
+
+func TestArrowsAndThePanel(t *testing.T) {
+	m, s := open(t)
+	add(t, s, store.New{Content: "one"})
+	add(t, s, store.New{Content: "two"})
+	m.Open(nil)
+	// ← opens the details and → closes them; → opens the preview and ←
+	// closes it. So two steps lead from one to the other, over the list.
+	steps := func(keys string) (modes []Mode) {
+		for _, k := range keys {
+			if k == '←' {
+				m.Left()
+			} else {
+				m.Right()
+			}
+			modes = append(modes, m.Mode)
+		}
+		return modes
+	}
+	if got := steps("←→→←←→"); !reflect.DeepEqual(got, []Mode{Details, List, Preview, List, Details, List}) {
+		t.Errorf("the arrows lead through %v", got)
+	}
+	if steps("←←")[1] != Details || m.Panel() != true {
+		t.Error("← in the details should stay there")
+	}
+	if steps("→→→")[2] != Preview {
+		t.Error("→ in the preview should stay there")
+	}
+	// The arrows up and down flip through the entries in both, and the
+	// letters still switch.
+	m.Move(1)
+	if e, _ := m.Current(); e.ID != 1 || m.Mode != Preview {
+		t.Errorf("flipping in the preview: entry %d, mode %d", e.ID, m.Mode)
+	}
+	m.Command('D')
+	if m.Mode != Details {
+		t.Error("Shift+D from the preview")
+	}
+	// The search goes on while the panel is up, and the panel shows what
+	// is found; with nothing found there is nothing to show.
+	m.SetQuery("two")
+	if e, _ := m.Current(); e.ID != 2 || m.Mode != Details || !m.Panel() {
+		t.Errorf("searching beside the details: entry %d, mode %d", e.ID, m.Mode)
+	}
+	m.SetQuery("three")
+	if m.Mode != List || m.Panel() {
+		t.Errorf("nothing found: mode %d", m.Mode)
+	}
+	m.Left()
+	if m.Mode != List {
+		t.Error("the details of nothing")
+	}
+	// Under the tag line the panel stays.
+	m.SetQuery("")
+	m.Right()
+	m.Command('T')
+	if m.Mode != Tagging || !m.Panel() || m.Behind() != Preview {
+		t.Errorf("the tag line over the preview: mode %d, behind %d", m.Mode, m.Behind())
+	}
+}
+
+func TestMarkedEntries(t *testing.T) {
+	m, s := open(t)
+	for _, c := range []string{"one", "two", "three", "four"} {
+		add(t, s, store.New{Content: c, Tags: []string{"all", c}})
+	}
+	m.Open(nil) // 4 3 2 1
+	if got := m.Chosen(); !reflect.DeepEqual(got, []int64{4}) {
+		t.Errorf("without marks the selected entry is chosen: %v", got)
+	}
+	// A mark goes on to the next entry; a second one on the same takes it
+	// off. The order is the order of marking.
+	m.Move(2)
+	m.ToggleMark() // 2
+	m.Move(-3)
+	m.ToggleMark() // 4
+	m.ToggleMark() // 3
+	if got := m.Chosen(); !reflect.DeepEqual(got, []int64{2, 4, 3}) || m.Selected != 2 || m.MarkedCount() != 3 {
+		t.Fatalf("marked %v, selection at %d", got, m.Selected)
+	}
+	if m.Marked(2) != 1 || m.Marked(4) != 2 || m.Marked(1) != 0 {
+		t.Errorf("the order of the marks: %d %d %d", m.Marked(2), m.Marked(4), m.Marked(1))
+	}
+	m.Move(-1)
+	m.ToggleMark()
+	if got := m.Chosen(); !reflect.DeepEqual(got, []int64{2, 4}) {
+		t.Errorf("after one mark came off: %v", got)
+	}
+	// Marks hold while the search changes.
+	m.SetQuery("one")
+	m.ToggleMark()
+	m.SetQuery("")
+	if got := m.Chosen(); !reflect.DeepEqual(got, []int64{2, 4, 1}) {
+		t.Errorf("marked across searches: %v", got)
+	}
+
+	// The tag line is for all of them: it shows the tags any of them has,
+	// and only what is changed in it is changed, on each.
+	m.Command('T')
+	if m.Mode != Tagging || m.Tag != "#all #four #one #two " || !reflect.DeepEqual(m.Tagged(), []int64{2, 4, 1}) {
+		t.Fatalf("the tag line of three entries: %q for %v", m.Tag, m.Tagged())
+	}
+	m.SetTag("#all #four #two #new")
+	m.ApplyTag()
+	if m.Mode != List || m.Note != "" {
+		t.Fatalf("after saving: mode %d, note %q", m.Mode, m.Note)
+	}
+	for id, want := range map[int64][]string{
+		1: {"all", "new", "type:text"},         // #one came off, #new on
+		2: {"all", "new", "two", "type:text"},  // keeps #two, which stayed in the line
+		4: {"all", "four", "new", "type:text"}, // and does not get #two
+		3: {"all", "three", "type:text"},       // not marked
+	} {
+		if e, _ := s.Get(id); !reflect.DeepEqual(e.Tags, want) {
+			t.Errorf("entry %d has %v, want %v", id, e.Tags, want)
+		}
+	}
+	if m.MarkedCount() != 3 {
+		t.Error("tagging took the marks off")
+	}
+	// A new use of the popup starts without marks.
+	m.Open(nil)
+	if m.MarkedCount() != 0 {
+		t.Error("marks from the last use")
+	}
+}
+
+func TestTrashInThePopup(t *testing.T) {
+	m, s := open(t)
+	for _, c := range []string{"one", "two", "three", "four", "five"} {
+		add(t, s, store.New{Content: c})
+	}
+	m.Open(nil) // 5 4 3 2 1
+	// Del moves the selected entry to the trash, without asking; the
+	// selection stays at its place.
+	m.Move(1)
+	m.Delete()
+	if !reflect.DeepEqual(numbers(m), []int64{5, 3, 2, 1}) || m.Selected != 1 || !strings.Contains(m.Done, "00004") || m.Note != "" {
+		t.Fatalf("after Del: %v, at %d, %q %q", numbers(m), m.Selected, m.Done, m.Note)
+	}
+	if e, _ := s.Get(4); !e.Trashed {
+		t.Error("the entry is not in the trash")
+	}
+	// With marks, all of them go.
+	m.ToggleMark() // 3
+	m.Move(1)
+	m.ToggleMark() // 1
+	m.Delete()
+	if !reflect.DeepEqual(numbers(m), []int64{5, 2}) || m.MarkedCount() != 0 || !strings.Contains(m.Done, "2 entries") {
+		t.Fatalf("after Del on two marked: %v, %q", numbers(m), m.Done)
+	}
+	// No search finds them, and the tag is nobody's to see.
+	m.SetQuery("three")
+	if len(m.Entries) != 0 {
+		t.Errorf("a search finds what is in the trash: %v", numbers(m))
+	}
+	m.SetQuery("#trash")
+	if len(m.Entries) != 0 {
+		t.Errorf("#trash finds %v", numbers(m))
+	}
+
+	// /t shows the trash, alone or with a search in it.
+	m.SetQuery("/t")
+	if !m.Trash() || !reflect.DeepEqual(numbers(m), []int64{4, 3, 1}) || m.Note != "" {
+		t.Fatalf("/t: trash %v, %v, %q", m.Trash(), numbers(m), m.Note)
+	}
+	m.SetQuery("/t thr")
+	if !reflect.DeepEqual(numbers(m), []int64{3}) {
+		t.Errorf("a search in the trash: %v", numbers(m))
+	}
+	e, _ := m.Current()
+	for _, d := range m.Details(e) {
+		if strings.Contains(d.Value, "trash") {
+			t.Errorf("the details show %q", d.Value)
+		}
+	}
+	m.Command('T')
+	if m.Tag != "" {
+		t.Errorf("the tag line in the trash opened with %q", m.Tag)
+	}
+	m.SetTag("trash")
+	m.ApplyTag()
+	if m.Mode != Tagging || m.Note == "" {
+		t.Errorf("#trash was given by its name: mode %d, note %q", m.Mode, m.Note)
+	}
+	m.Escape()
+	// Shift+R brings it back.
+	m.Command('R')
+	if len(m.Entries) != 0 || !strings.Contains(m.Done, "restored") {
+		t.Errorf("after Shift+R: %v, %q", numbers(m), m.Done)
+	}
+	if e, _ := s.Get(3); e.Trashed {
+		t.Error("the entry is still in the trash")
+	}
+	// Del there deletes for good, the marked ones together.
+	m.SetQuery("/t")
+	m.ToggleMark()
+	m.ToggleMark()
+	m.Delete()
+	if len(m.Entries) != 0 || !strings.Contains(m.Done, "for good") {
+		t.Errorf("after Del in the trash: %v, %q", numbers(m), m.Done)
+	}
+	for _, id := range []int64{4, 1} {
+		if _, err := s.Get(id); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("entry %d after Del in the trash: %v", id, err)
+		}
+	}
+	// What is marked in the history is not marked in the trash, where Del
+	// deletes for good.
+	m.SetQuery("")
+	m.ToggleMark()
+	m.SetQuery("/t")
+	if m.MarkedCount() != 0 {
+		t.Error("marks were taken into the trash")
+	}
+	m.SetQuery("")
+	if !reflect.DeepEqual(numbers(m), []int64{5, 3, 2}) || m.Trash() {
+		t.Errorf("back in the history: %v", numbers(m))
+	}
+	// An entry that went meanwhile is passed over.
+	s.Delete(5)
+	m.Delete()
+	if m.Note == "" || !reflect.DeepEqual(numbers(m), []int64{3, 2}) {
+		t.Errorf("Del on an entry that is gone: %q, %v", m.Note, numbers(m))
+	}
+}
+
+func TestPinsInThePopup(t *testing.T) {
+	m, s := open(t)
+	for i := 1; i <= 6; i++ {
+		tags := []string{}
+		if i%2 == 0 {
+			tags = append(tags, "even")
+		}
+		add(t, s, store.New{Content: fmt.Sprintf("entry %d", i), Tags: tags})
+	}
+	pin := func(id int64) {
+		t.Helper()
+		if _, err := s.Tag(id, []string{"pin"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pin(2)
+	pin(5)
+	m.Open(nil)
+	// The pinned on top, the most recently pinned first, then the rest.
+	if !reflect.DeepEqual(numbers(m), []int64{5, 2, 6, 4, 3, 1}) || m.Pins() != 2 {
+		t.Fatalf("the list: %v, %d pins", numbers(m), m.Pins())
+	}
+	// In a search the pinned matches come first.
+	m.SetQuery("#even")
+	if !reflect.DeepEqual(numbers(m), []int64{2, 6, 4}) || m.Pins() != 1 {
+		t.Errorf("#even: %v, %d pins", numbers(m), m.Pins())
+	}
+	// Pinning from the tag line moves the entry up at once, and the
+	// selection stays on it; taking the tag off unpins.
+	m.SetQuery("")
+	m.Move(4) // entry 3
+	m.Command('T')
+	m.SetTag("#pin")
+	m.ApplyTag()
+	if e, _ := m.Current(); !reflect.DeepEqual(numbers(m), []int64{3, 5, 2, 6, 4, 1}) || e.ID != 3 || m.Pins() != 3 {
+		t.Fatalf("after pinning 3: %v, selected %d", numbers(m), e.ID)
+	}
+	m.Move(1) // entry 5
+	m.Command('T')
+	if m.Tag != "#pin " {
+		t.Fatalf("the tag line of a pinned entry: %q", m.Tag)
+	}
+	m.SetTag("")
+	m.ApplyTag()
+	if e, _ := m.Current(); !reflect.DeepEqual(numbers(m), []int64{3, 2, 6, 5, 4, 1}) || e.ID != 5 || m.Pins() != 2 {
+		t.Errorf("after unpinning 5: %v, selected %d", numbers(m), e.ID)
+	}
+	// A pinned entry that goes to the trash is no pin there: the trash is
+	// in the order of the history.
+	m.Move(-3)
+	m.Delete() // entry 3
+	if !reflect.DeepEqual(numbers(m), []int64{2, 6, 5, 4, 1}) || m.Pins() != 1 {
+		t.Errorf("after the pinned 3 went to the trash: %v, %d pins", numbers(m), m.Pins())
+	}
+	m.Move(3)
+	m.Delete() // entry 4
+	m.SetQuery("/t")
+	if !reflect.DeepEqual(numbers(m), []int64{4, 3}) || m.Pins() != 0 {
+		t.Errorf("the trash: %v, %d pins", numbers(m), m.Pins())
+	}
+}
+
+func TestPinsAndALongHistory(t *testing.T) {
+	m, s := open(t)
+	for i := 1; i <= 450; i++ {
+		add(t, s, store.New{Content: fmt.Sprintf("entry %d", i)})
+	}
+	for _, id := range []int64{7, 300} {
+		if _, err := s.Tag(id, []string{"pin"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.Open(nil)
+	if len(m.Entries) != 202 || m.Entries[0].ID != 300 || m.Entries[1].ID != 7 || m.Entries[2].ID != 450 || !m.More() {
+		t.Fatalf("the first page: %d entries, %d %d %d", len(m.Entries), m.Entries[0].ID, m.Entries[1].ID, m.Entries[2].ID)
+	}
+	// Reading on, every entry comes once, the pinned ones not a second time.
+	m.Move(1000)
+	m.Move(1000)
+	m.Move(1000)
+	seen := map[int64]int{}
+	for _, e := range m.Entries {
+		seen[e.ID]++
+	}
+	if len(m.Entries) != 450 || len(seen) != 450 || m.More() {
+		t.Errorf("read to the end: %d entries, %d different", len(m.Entries), len(seen))
+	}
+}
+
+func TestHelp(t *testing.T) {
+	m, s := open(t)
+	add(t, s, store.New{Content: "invoice one"})
+	add(t, s, store.New{Content: "something else"})
+	m.Open(nil)
+	// /? brings up the help and is not kept; the search is as it was.
+	m.SetQuery("/")
+	if m.Mode != List || m.Note != "" || len(m.Entries) != 2 {
+		t.Fatalf("after /: mode %d, note %q, %v", m.Mode, m.Note, numbers(m))
+	}
+	m.SetQuery("/?")
+	if m.Mode != Help || m.Query != "" || len(m.Entries) != 2 {
+		t.Fatalf("after /?: mode %d, query %q", m.Mode, m.Query)
+	}
+	if m.Escape() || m.Mode != List {
+		t.Error("Esc from the help should go back to the list")
+	}
+	m.SetQuery("invoice /?")
+	if m.Mode != Help || m.Query != "invoice" || !reflect.DeepEqual(numbers(m), []int64{1}) {
+		t.Errorf("/? behind a search: mode %d, query %q, %v", m.Mode, m.Query, numbers(m))
+	}
+	m.Escape()
+	// A word that only has it in it is a word.
+	m.SetQuery("what/?")
+	if m.Mode != List {
+		t.Error("a word with /? in it brought up the help")
+	}
+	// The help says what the task asks of it.
+	all := ""
+	for _, l := range append(append([][2]string{}, HelpKeys...), HelpSearch...) {
+		all += l[0] + " " + l[1] + "\n"
+	}
+	for _, want := range []string{"Enter", "Ctrl+Enter", "←", "→", "Space", "Insert", "Shift+T", "#pin", "Del", "Shift+R", "Shift+V", "Shift+S", "#bank", "@wojtek", "@!today", "0x3f", `\#`, "/t", "/?"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("the help does not mention %s", want)
+		}
+	}
+}
+
+// setup is a computer for the settings page: a config file in a folder, an
+// autostart switch, and what was opened.
+type setup struct {
+	dir    string
+	auto   bool
+	opened []string
+	hotkey error // what saving another hotkey fails with
+}
+
+func newSetup(t *testing.T, m *Model) *setup {
+	c := &setup{dir: t.TempDir()}
+	os.WriteFile(app.ConfigFile(c.dir), []byte(`{"personas": ["wojtek-work", "wojtek-private"], "active": "wojtek-work", "theme": "kept"}`), 0o600)
+	m.Setup = &Setup{
+		Config: func() app.Config { return app.LoadConfig(c.dir) },
+		Save: func(cfg app.Config) error {
+			if cfg.Hotkey != app.LoadConfig(c.dir).Hotkey && c.hotkey != nil {
+				return c.hotkey
+			}
+			return app.SaveConfig(c.dir, cfg)
+		},
+		Autostart:    func() bool { return c.auto },
+		SetAutostart: func(on bool) error { c.auto = on; return nil },
+		Words:        func() ([]string, error) { return strings.Fields(strings.Repeat("abandon ", 23) + "art"), nil },
+		Show:         func(path string) error { c.opened = append(c.opened, path); return nil },
+		Pictures:     filepath.Join(c.dir, "images"),
+		File:         app.ConfigFile(c.dir),
+	}
+	return c
+}
+
+func TestSettings(t *testing.T) {
+	m, s := open(t)
+	add(t, s, store.New{Content: "at work", Copier: "wojtek-work"})
+	add(t, s, store.New{Content: "at home", Copier: "wojtek-private"})
+	// Without anything to set there is no page.
+	m.Open(nil)
+	m.Command('S')
+	if m.Mode != List || m.Note == "" {
+		t.Errorf("settings without a setup: mode %d, note %q", m.Mode, m.Note)
+	}
+	c := newSetup(t, m)
+	cfg := func() app.Config { return app.LoadConfig(c.dir) }
+	m.Open(cfg().Personas)
+	m.Command('S')
+	if m.Mode != Settings {
+		t.Fatal("Shift+S didn't open the settings")
+	}
+	row := func(is Setting) Row {
+		t.Helper()
+		for i, r := range m.Set.Rows {
+			if r.Is == is {
+				m.Set.Selected = i
+				return r
+			}
+		}
+		t.Fatalf("no row %d", is)
+		return Row{}
+	}
+	names := func() (out []string) {
+		for _, r := range m.Set.Rows {
+			if r.Is == SetPersona {
+				out = append(out, r.Name+"|"+r.Value)
+			}
+		}
+		return out
+	}
+	if got := names(); len(got) != 2 || got[0] != "@wojtek-work|default: new copies are this persona's" || got[1] != "@wojtek-private|" {
+		t.Fatalf("the personas: %q", got)
+	}
+
+	// Enter on a persona makes it the default.
+	m.SettingsMove(1)
+	m.SettingsEnter()
+	if cfg().Active != "wojtek-private" || m.Active != "wojtek-private" || !strings.HasPrefix(names()[1], "@wojtek-private|default") {
+		t.Errorf("after Enter on the second persona: config %q, model %q, %q", cfg().Active, m.Active, names())
+	}
+	// A new one: Enter on its row opens the line, Enter saves the name.
+	row(SetNewPersona)
+	m.SettingsEnter()
+	if !m.Set.Editing || m.Set.Edit != "" {
+		t.Fatalf("the line for a new persona: %+v", m.Set)
+	}
+	m.SetEdit("two words")
+	m.SettingsEnter()
+	if !m.Set.Editing || m.Note == "" {
+		t.Errorf("a name of two words: editing %v, note %q", m.Set.Editing, m.Note)
+	}
+	m.SetEdit("Wojtek-Work")
+	m.SettingsEnter()
+	if !m.Set.Editing || !strings.Contains(m.Note, "already") {
+		t.Errorf("a name that is taken: editing %v, note %q", m.Set.Editing, m.Note)
+	}
+	m.SetEdit("@Wojtek-Club")
+	m.SettingsEnter()
+	if m.Set.Editing || m.Note != "" || !reflect.DeepEqual(cfg().Personas, []string{"wojtek-work", "wojtek-private", "wojtek-club"}) || m.Set.Row().Persona != "wojtek-club" {
+		t.Fatalf("after a new persona: %v, note %q, selected %+v", cfg().Personas, m.Note, m.Set.Row())
+	}
+	if !reflect.DeepEqual(m.Personas, cfg().Personas) {
+		t.Errorf("the popup's personas: %v", m.Personas)
+	}
+	// Esc in the line cancels, and leaves the page up.
+	m.SettingsCommand('R')
+	m.SetEdit("something")
+	if m.Escape() || m.Mode != Settings || m.Set.Editing || len(cfg().Personas) != 3 {
+		t.Errorf("Esc in the line: mode %d, editing %v", m.Mode, m.Set.Editing)
+	}
+	// Its place in the order Shift+Tab goes through: up twice, down once.
+	m.SettingsOrder(-1)
+	m.SettingsOrder(-1)
+	m.SettingsOrder(-1) // at the top already
+	m.SettingsOrder(1)
+	if !reflect.DeepEqual(cfg().Personas, []string{"wojtek-work", "wojtek-club", "wojtek-private"}) || m.Set.Row().Persona != "wojtek-club" {
+		t.Errorf("after reordering: %v, selected %q", cfg().Personas, m.Set.Row().Persona)
+	}
+	// Renamed, its copies go along: they are that persona's.
+	m.Set.Selected = 0
+	m.SettingsCommand('R')
+	if !m.Set.Editing || m.Set.Edit != "wojtek-work" {
+		t.Fatalf("the line for another name: %+v", m.Set)
+	}
+	m.SetEdit("wojtek-office")
+	m.SettingsEnter()
+	if !reflect.DeepEqual(cfg().Personas, []string{"wojtek-office", "wojtek-club", "wojtek-private"}) || m.Note != "" {
+		t.Fatalf("after renaming: %v, %q", cfg().Personas, m.Note)
+	}
+	if e, _ := s.Get(1); e.Copier != "wojtek-office" {
+		t.Errorf("the renamed persona's copy is @%s's", e.Copier)
+	}
+	// Removed, it is out of the switch, and its copies keep its name. The
+	// default goes on to the first that is left.
+	row(SetPersona)
+	m.Set.Selected = 2 // wojtek-private, the default
+	m.SettingsDelete()
+	if !reflect.DeepEqual(cfg().Personas, []string{"wojtek-office", "wojtek-club"}) || cfg().Active != "wojtek-office" {
+		t.Errorf("after removing the default: %v, default %q", cfg().Personas, cfg().Active)
+	}
+	if e, _ := s.Get(2); e.Copier != "wojtek-private" {
+		t.Errorf("the removed persona's copy is @%s's", e.Copier)
+	}
+	m.Set.Selected = 0
+	m.SettingsDelete()
+	m.SettingsDelete()
+	if len(cfg().Personas) != 1 || m.Note == "" {
+		t.Errorf("the last persona: %v, note %q", cfg().Personas, m.Note)
+	}
+
+	// The hotkey: what the watcher refuses stays as it was, and says why.
+	if r := row(SetHotkey); r.Value != "Ctrl+`" {
+		t.Errorf("the hotkey's row: %+v", r)
+	}
+	m.SettingsEnter()
+	c.hotkey = errors.New("that is not a hotkey")
+	m.SetEdit("V")
+	m.SettingsEnter()
+	if !m.Set.Editing || m.Note != "that is not a hotkey" || cfg().Hotkey != "Ctrl+`" {
+		t.Errorf("a hotkey that is none: editing %v, note %q, config %q", m.Set.Editing, m.Note, cfg().Hotkey)
+	}
+	c.hotkey = nil
+	m.SetEdit(" Ctrl+Alt+V ")
+	m.SettingsEnter()
+	if m.Set.Editing || cfg().Hotkey != "Ctrl+Alt+V" || row(SetHotkey).Value != "Ctrl+Alt+V" {
+		t.Errorf("another hotkey: editing %v, config %q", m.Set.Editing, cfg().Hotkey)
+	}
+	// One that turned out to be taken is set back from outside.
+	back := cfg()
+	back.Hotkey = "Ctrl+`"
+	app.SaveConfig(c.dir, back)
+	m.SettingsChanged("Ctrl+Alt+V is not free.")
+	if row(SetHotkey).Value != "Ctrl+`" || m.Note != "Ctrl+Alt+V is not free." {
+		t.Errorf("a hotkey taken back: %+v, %q", row(SetHotkey), m.Note)
+	}
+
+	// Start with Windows is a switch.
+	if r := row(SetAutostart); r.Value != "off" {
+		t.Errorf("autostart: %+v", r)
+	}
+	m.SettingsEnter()
+	if !c.auto || row(SetAutostart).Value != "on" {
+		t.Errorf("autostart after Enter: %v, %+v", c.auto, row(SetAutostart))
+	}
+	// Apps to ignore, as people write them.
+	row(SetIgnore)
+	m.SettingsEnter()
+	m.SetEdit("KeePassXC.exe, #app:1password  keepassxc")
+	m.SettingsEnter()
+	if !reflect.DeepEqual(cfg().Ignore, []string{"keepassxc", "1password"}) || row(SetIgnore).Value != "keepassxc, 1password" {
+		t.Errorf("apps to ignore: %v, %+v", cfg().Ignore, row(SetIgnore))
+	}
+	m.SettingsEnter()
+	m.SetEdit("")
+	m.SettingsEnter()
+	if len(cfg().Ignore) != 0 || row(SetIgnore).Value != "none" {
+		t.Errorf("no apps to ignore: %v", cfg().Ignore)
+	}
+	// How long the history is kept: forever, or days.
+	if r := row(SetKeep); r.Value != "forever" {
+		t.Errorf("keeping: %+v", r)
+	}
+	m.SettingsEnter()
+	m.SetEdit("soon")
+	m.SettingsEnter()
+	if !m.Set.Editing || m.Note == "" || cfg().KeepDays != 0 {
+		t.Errorf("days that are none: editing %v, note %q", m.Set.Editing, m.Note)
+	}
+	m.SetEdit("90 days")
+	m.SettingsEnter()
+	if cfg().KeepDays != 90 || row(SetKeep).Value != "90 days" {
+		t.Errorf("ninety days: %d, %+v", cfg().KeepDays, row(SetKeep))
+	}
+	m.SettingsEnter()
+	if m.Set.Edit != "90" {
+		t.Errorf("the line opens with %q", m.Set.Edit)
+	}
+	m.SetEdit("")
+	m.SettingsEnter()
+	if cfg().KeepDays != 0 {
+		t.Errorf("forever again: %d", cfg().KeepDays)
+	}
+	// The recovery words show on Enter, and Esc puts them away before it
+	// leaves the page.
+	row(SetWords)
+	m.SettingsEnter()
+	if len(m.Set.Words) != 24 || row(SetWords).Value != "Hide" {
+		t.Fatalf("the recovery words: %v", m.Set.Words)
+	}
+	if m.Escape() || m.Mode != Settings || m.Set.Words != nil {
+		t.Errorf("Esc with the words shown: mode %d, words %v", m.Mode, m.Set.Words)
+	}
+	m.SettingsEnter()
+	m.SettingsEnter()
+	if m.Set.Words != nil {
+		t.Error("a second Enter should put the words away")
+	}
+	// The pictures' folder and the config file open.
+	row(SetPictures)
+	m.SettingsEnter()
+	row(SetFile)
+	m.SettingsEnter()
+	if !reflect.DeepEqual(c.opened, []string{filepath.Join(c.dir, "images"), app.ConfigFile(c.dir)}) {
+		t.Errorf("opened: %v", c.opened)
+	}
+	// What else was in the file is still there, and it reads as a person
+	// would write it.
+	raw, _ := os.ReadFile(app.ConfigFile(c.dir))
+	if !strings.Contains(string(raw), `"theme": "kept"`) || !strings.Contains(string(raw), "\"personas\": [\n    \"wojtek-club\"\n  ],\n  \"active\": \"wojtek-club\",\n  \"hotkey\"") {
+		t.Errorf("config.json:\n%s", raw)
+	}
+	// Esc leaves the page for the list, a second one the popup; the words
+	// are forgotten with the page.
+	row(SetWords)
+	m.SettingsEnter()
+	m.Escape()
+	if m.Escape() || m.Mode != List {
+		t.Errorf("Esc on the page: mode %d", m.Mode)
+	}
+	m.Command('S')
+	if m.Set.Words != nil {
+		t.Error("the recovery words were kept for the next visit")
+	}
+	// A persona that is listed and then removed is no longer listed.
+	m.Escape()
+	m.Open(cfg().Personas)
+	m.CyclePersona()
+	if m.Persona != "wojtek-club" {
+		t.Fatalf("listing %q", m.Persona)
+	}
+	m.Command('S')
+	row(SetNewPersona)
+	m.SettingsEnter()
+	m.SetEdit("other")
+	m.SettingsEnter()
+	m.Set.Selected = 0
+	m.SettingsDelete()
+	m.Escape()
+	if m.Persona != "" || len(m.Entries) != 2 {
+		t.Errorf("after the listed persona was removed: %q, %v", m.Persona, numbers(m))
 	}
 }

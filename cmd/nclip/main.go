@@ -38,6 +38,7 @@ func main() {
 		Decode:          platform.DecodeInput,
 		ForegroundTitle: platform.ForegroundTitle,
 		ReadText:        platform.ReadText,
+		Edit:            platform.EditFile,
 		StartWatcher: func() {
 			if path := cli.WatcherBeside(); path != "" {
 				platform.Start(path)

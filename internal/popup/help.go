@@ -1,0 +1,39 @@
+package popup
+
+// The help that /? brings up over the list: the keys, and how to search.
+// Each line is what is pressed or typed, and what it does. An empty line
+// sets a group apart.
+var (
+	HelpKeys = [][2]string{
+		{"Enter", "paste the entry, or the marked entries in the order they were marked in"},
+		{"Shift+Enter", "paste the text of it: what is written in a picture, a rich copy without its formatting"},
+		{"Ctrl+Enter", "paste the text of it on one line"},
+		{"", ""},
+		{"↑ ↓", "previous and next entry; PgUp, PgDn, Ctrl+Home, Ctrl+End move further"},
+		{"←", "open the details, close the preview"},
+		{"→", "open the preview, close the details"},
+		{"Shift+D  Shift+P", "details and preview, on and off"},
+		{"", ""},
+		{"Space  Insert", "mark the entry; right behind a search word, Space is a space"},
+		{"Shift+T", "tags of the entry or of all marked ones; #pin keeps an entry on top"},
+		{"Del", "move to the trash; in the trash, delete for good"},
+		{"Shift+V", "view a secret, shown as ******** otherwise, until the selection moves"},
+		{"Shift+R", "in the trash: restore"},
+		{"", ""},
+		{"Tab", "plain lines or two columns"},
+		{"Shift+Tab", "next persona"},
+		{"Shift+S", "settings"},
+		{"Esc", "back, close"},
+	}
+	HelpSearch = [][2]string{
+		{"invoice mai", "words, all of them: each starts a word of the content, a picture's text, the title or a tag"},
+		{"#bank", "a tag: #pin  #secret  #type:picture  #app:excel  #format:json"},
+		{"@wojtek", "who copied it; finds wojtek and every wojtek-… persona"},
+		{"@!today", "when: @!yesterday  @!now-2h  @!now-7d  @!2026-12  @!2026-12-02"},
+		{"0x3f", "the entry with this number"},
+		{`\#bank  \@!today`, "the same, as a shell wants them on the command line"},
+		{"", ""},
+		{"/t", "the trash: what Del moved there"},
+		{"/?", "this help"},
+	}
+)

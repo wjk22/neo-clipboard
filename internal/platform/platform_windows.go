@@ -15,6 +15,7 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 )
 
 var (
@@ -525,3 +526,48 @@ func ForegroundTitle() string {
 	}
 	return ""
 }
+
+// The value under which Windows starts nclipd when the user signs in. The
+// installer sets it; the settings switch it on and off.
+const (
+	runKey  = `Software\Microsoft\Windows\CurrentVersion\Run`
+	runName = "nclip"
+)
+
+// Autostart reports whether Windows starts nclipd when the user signs in.
+func Autostart() bool {
+	k, err := registry.OpenKey(registry.CURRENT_USER, runKey, registry.QUERY_VALUE)
+	if err != nil {
+		return false
+	}
+	defer k.Close()
+	command, _, err := k.GetStringValue(runName)
+	return err == nil && strings.TrimSpace(command) != ""
+}
+
+// SetAutostart has Windows start this program when the user signs in, or
+// no longer start any nclipd then.
+func SetAutostart(on bool) error {
+	k, _, err := registry.CreateKey(registry.CURRENT_USER, runKey, registry.SET_VALUE)
+	if err != nil {
+		return err
+	}
+	defer k.Close()
+	if !on {
+		if err := k.DeleteValue(runName); err != nil && !errors.Is(err, registry.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	return k.SetStringValue(runName, `"`+self+`"`)
+}
+
+// OpenFolder shows a folder in the Explorer.
+func OpenFolder(path string) error { return exec.Command("explorer.exe", path).Start() }
+
+// EditFile opens a text file in Notepad, which every Windows has.
+func EditFile(path string) error { return exec.Command("notepad.exe", path).Start() }

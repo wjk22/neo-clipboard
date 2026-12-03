@@ -1,5 +1,6 @@
 // Package cli is the nclip command: list, search, print an entry whole,
-// store from a pipe, tag, untag, delete, and the recovery words.
+// store from a pipe, tag, untag, delete, the trash, the config file and the
+// recovery words.
 package cli
 
 import (
@@ -41,6 +42,7 @@ type Env struct {
 	ForegroundTitle func() string
 	StartWatcher    func()                           // start nclipd if it is installed beside nclip
 	ReadText        func(png []byte) (string, error) // read what is written in a picture
+	Edit            func(path string) error          // open a text file for the user to edit
 }
 
 const usage = `nclip finds what you copied.
@@ -57,11 +59,24 @@ const usage = `nclip finds what you copied.
   nclip untag <number> #tag … take tags off an entry; #secret comes off too,
                               #app: and #type: stay
   nclip delete <number> …     delete entries for good
+  nclip -t                    what is in the trash, where Del in the popup
+                              moves an entry; -t with a query, a number or
+                              a command looks there instead of the history
+  nclip -gc                   empty the trash: delete what is in it for good,
+                              picture files too; -gc 7 only what has been
+                              there for more than 7 days
+  nclip config                open config.json, the settings as a file:
+                              personas, hotkey, apps to ignore, days to keep
   nclip recovery              show the 24 recovery words of the history's key
+  nclip recovery > words.txt  save them to a file (in Windows PowerShell 5:
+                              nclip recovery -o words.txt). The file is the
+                              key in plain text: store it safely, delete it
   nclip recovery --copy       put them on the clipboard instead, kept out of
                               clipboard histories
-  nclip restore               open the history on a new computer or Windows
-                              login with the 24 recovery words
+  nclip restore < words.txt   open the history on a new computer or Windows
+                              login with the 24 recovery words, from the file
+                              (in PowerShell: nclip restore -i words.txt)
+  nclip restore               the same, and it asks for the words
 
 A query is made of
   words        each starts a word in the content, in what is written in a
@@ -86,17 +101,20 @@ Options
   -b             an entry's bytes as they are, for a file or a pipe:
                  nclip -b 0x2d > picture.png, nclip -l -b > shot.png
   -o <file>      write the entry to a file instead of printing it
+  -i <file>      restore: read the recovery words from this file
+  -t             the trash instead of the history
   --text         of a picture, what is written in it, into a pipe too
   --image        of a picture, the picture; with -l or last the newest one
-  --reveal       show a secret in full; a secret picture needs it
+  --reveal       show a secret in full instead of ********; a secret
+                 picture needs it
   --as <name>    say who you are for this call; AIs set NCLIP_AS instead
   --             everything after it is a search word: nclip -- get
-  --version, --help
+  --version, --help (also -h and /?)
 
 The history is in %LOCALAPPDATA%\nclip: history.db (encrypted) and images\.
 
 nclipd records what you copy. It has an icon in the tray, and Ctrl+` + "`" + ` in any
-program brings up its popup: type to search, Enter pastes.
+program brings up its popup: type to search, Enter pastes, /? shows its keys.
 `
 
 // Exit codes.
@@ -113,6 +131,10 @@ type options struct {
 	last    bool // -l: one entry whole, the newest
 	bytes   bool // -b: its bytes as they are
 	out     string
+	in      string // -i: the file restore reads the words from
+	trash   bool   // -t: the trash instead of the history
+	gc      bool   // -gc: empty the trash
+	gcDays  int    // of what has been in it for more than so many days; 0 for all of it
 	reveal  bool
 	image   bool
 	text    bool
@@ -160,6 +182,25 @@ func parseOptions(args []string) (options, error) {
 			}
 		case name == "-o":
 			o.out, err = value(&i, "-o")
+		case name == "-i":
+			o.in, err = value(&i, "-i")
+		case arg == "-t":
+			o.trash = true
+		case name == "-gc":
+			// The days are the option's if a number follows: nclip -gc 7.
+			o.gc = true
+			days := ""
+			if strings.Contains(arg, "=") {
+				days, err = value(&i, "-gc")
+			} else if i+1 < len(args) && args[i+1] != "" && strings.Trim(args[i+1], "0123456789") == "" {
+				i++
+				days = args[i]
+			}
+			if days != "" {
+				if o.gcDays, err = strconv.Atoi(days); err != nil {
+					err = fmt.Errorf("-gc takes a number of days, not %q", days)
+				}
+			}
 		case arg == "-l":
 			o.last = true
 		case arg == "-b":
@@ -236,12 +277,24 @@ func Run(env Env) int {
 		return r.recovery()
 	case "restore":
 		return r.restore()
+	case "config":
+		return r.config()
+	}
+	if r.o.in != "" {
+		return r.misuse(errors.New("-i names the file restore reads the recovery words from: nclip restore -i words.txt"))
+	}
+	if r.ai && (r.o.trash || r.o.gc) {
+		// For an AI there is no trash: what is in it does not exist.
+		return r.fail(errors.New("the trash is not for AIs"))
 	}
 	s, err := app.OpenStore(r.Home)
 	if err != nil {
 		return r.fail(err)
 	}
 	defer s.Close()
+	if r.o.gc {
+		return r.empty(s)
+	}
 	switch command {
 	case "get":
 		return r.get(s)
@@ -398,7 +451,7 @@ func (r *run) search(s *store.Store) int {
 	case r.o.bytes:
 		return r.misuse(errors.New("-b gives one entry; say which: nclip -b 0x2d, or nclip -l -b for the newest"))
 	}
-	found, err := s.Find(store.Filter{Query: q, HideSecret: r.ai, HideUnread: r.ai, Limit: r.o.limit})
+	found, err := s.Find(store.Filter{Query: q, HideSecret: r.ai, HideUnread: r.ai, Trash: r.o.trash, Limit: r.o.limit})
 	if err != nil {
 		return r.fail(err)
 	}
@@ -416,7 +469,7 @@ func (r *run) search(s *store.Store) int {
 // was read, so the pictures on the way down to the one asked for are read
 // first; see settled.
 func (r *run) newest(s *store.Store, q query.Query, nth int) (store.Entry, error) {
-	f := store.Filter{Query: q, HideSecret: r.ai, Limit: nth}
+	f := store.Filter{Query: q, HideSecret: r.ai, Trash: r.o.trash, Limit: nth}
 	if r.o.image || r.o.text {
 		f.Kind = store.Picture
 	}
@@ -429,8 +482,12 @@ func (r *run) newest(s *store.Store, q query.Query, nth int) (store.Entry, error
 		case len(found) >= nth:
 		case !q.Empty() || nth > 1:
 			return store.Entry{}, errors.New("nothing found")
+		case f.Kind == store.Picture && f.Trash:
+			return store.Entry{}, errors.New("there is no picture in the trash")
 		case f.Kind == store.Picture:
 			return store.Entry{}, errors.New("there is no picture in the history")
+		case f.Trash:
+			return store.Entry{}, errors.New("the trash is empty")
 		default:
 			return store.Entry{}, errors.New("the history is empty")
 		}
@@ -452,7 +509,8 @@ func (r *run) newest(s *store.Store, q query.Query, nth int) (store.Entry, error
 // entry reads an entry number as get, tag and delete take it: hex digits,
 // with or without 0x, or "last" for the newest (the newest picture with
 // --image or --text). An AI gets no secret entry, and a picture only once
-// it was read; see settled.
+// it was read; see settled. An entry in the trash is given with -t only,
+// and to an AI it is not there.
 func (r *run) entry(s *store.Store, word string) (store.Entry, error) {
 	if word == "last" {
 		return r.newest(s, query.Query{}, 1)
@@ -463,11 +521,17 @@ func (r *run) entry(s *store.Store, word string) (store.Entry, error) {
 		return store.Entry{}, fmt.Errorf("%q is not an entry number; numbers look like a3f2", word)
 	}
 	e, err := s.Get(id)
-	if errors.Is(err, store.ErrNotFound) {
+	if errors.Is(err, store.ErrNotFound) || err == nil && e.Trashed && r.ai {
 		return store.Entry{}, fmt.Errorf("there is no entry %s", store.Number(id))
 	}
 	if err != nil {
 		return store.Entry{}, err
+	}
+	switch {
+	case e.Trashed && !r.o.trash:
+		return store.Entry{}, fmt.Errorf("entry %s is in the trash; with -t it is found there, and Shift+R in the popup's trash (/t) restores it", store.Number(id))
+	case !e.Trashed && r.o.trash:
+		return store.Entry{}, fmt.Errorf("entry %s is not in the trash", store.Number(id))
 	}
 	if e, err = r.settled(s, e); err != nil {
 		return store.Entry{}, err
@@ -511,8 +575,8 @@ func (r *run) get(s *store.Store) int {
 	return r.whole(s, e)
 }
 
-// whole prints one entry whole. A text is printed as it is, a secret masked
-// unless --reveal asks for all of it. A picture depends on where it goes:
+// whole prints one entry whole. A text is printed as it is, a secret as
+// eight stars unless --reveal asks for it. A picture depends on where it goes:
 // into a file or a pipe it is the PNG, and on a terminal, which can't show
 // one, what is written in it, or its line of the list if nothing is.
 func (r *run) whole(s *store.Store, e store.Entry) int {
@@ -522,7 +586,7 @@ func (r *run) whole(s *store.Store, e store.Entry) int {
 	case e.Kind != store.Picture:
 		text := e.Content
 		if e.Secret() && !r.o.reveal {
-			text = secret.Mask(text)
+			text = secret.Mask
 		}
 		return r.print(text)
 	case r.o.text:
@@ -530,8 +594,8 @@ func (r *run) whole(s *store.Store, e store.Entry) int {
 	case r.OutTerminal && r.o.out == "" && !r.o.image:
 		return r.written(s, e, true)
 	case e.Secret() && !r.o.reveal:
-		// A picture can't be shown as four characters and two: a secret one
-		// is given whole or not at all.
+		// A picture can't be shown as stars: a secret one is given whole or
+		// not at all.
 		return r.fail(fmt.Errorf("entry %s is a secret picture; --reveal gives it", store.Number(e.ID)))
 	case r.OutTerminal && r.o.out == "":
 		// --image at a terminal, which can't show one: say where it is.
@@ -594,8 +658,8 @@ func (r *run) print(text string) int {
 // line of the list instead, and it stays a line when the picture can't be
 // read just now. A picture the watcher has not looked at yet is read now,
 // and its text stored, before anything of it is given out: what is read can
-// be a secret, and then an AI gets none of it, and a person the first four
-// and last two characters unless --reveal asks for all.
+// be a secret, and then an AI gets none of it, and a person eight stars
+// unless --reveal asks for it.
 func (r *run) written(s *store.Store, e store.Entry, shown bool) int {
 	if !e.Read {
 		read, err := app.ReadPicture(s, e, r.ReadText)
@@ -612,7 +676,7 @@ func (r *run) written(s *store.Store, e store.Entry, shown bool) int {
 		r.list([]store.Entry{e}, r.o.verbose)
 		return ok
 	case e.Secret() && !r.o.reveal && text != "":
-		text = secret.Mask(text)
+		text = secret.Mask
 	}
 	return r.print(text)
 }
@@ -664,12 +728,61 @@ func (r *run) delete(s *store.Store) int {
 	return code
 }
 
+// empty is nclip -gc: what is in the trash is deleted for good, all of it
+// or what has been there for more than a number of days.
+func (r *run) empty(s *store.Store) int {
+	if len(r.o.words) > 0 {
+		return r.misuse(errors.New("-gc empties the trash and takes nothing but a number of days: nclip -gc 7"))
+	}
+	var before time.Time
+	if r.o.gcDays > 0 {
+		before = r.Now().AddDate(0, 0, -r.o.gcDays)
+	}
+	n, err := s.Empty(before)
+	if err != nil {
+		return r.fail(err)
+	}
+	what := "entries"
+	if n == 1 {
+		what = "entry"
+	}
+	switch {
+	case n > 0:
+		fmt.Fprintf(r.Stdout, "deleted %d %s from the trash\n", n, what)
+	case r.o.gcDays > 0:
+		fmt.Fprintf(r.Stdout, "nothing has been in the trash for more than %d days\n", r.o.gcDays)
+	default:
+		fmt.Fprintln(r.Stdout, "the trash is empty")
+	}
+	return ok
+}
+
+// config is nclip config: it says where config.json is, and opens it for a
+// person to edit. An AI is told where it is.
+func (r *run) config() int {
+	if len(r.o.words) != 1 {
+		return r.misuse(errors.New("config takes no words: it opens config.json"))
+	}
+	if err := app.WriteDefaultConfig(r.Home); err != nil {
+		return r.fail(err)
+	}
+	file := app.ConfigFile(r.Home)
+	fmt.Fprintln(r.Stdout, file)
+	if r.ai || r.Edit == nil {
+		return ok
+	}
+	if err := r.Edit(file); err != nil {
+		return r.fail(fmt.Errorf("it did not open: %w", err))
+	}
+	return ok
+}
+
 func (r *run) recovery() int {
 	if r.ai {
 		return r.fail(errors.New("the recovery words are not for AIs"))
 	}
 	if len(r.o.words) != 1 {
-		return r.misuse(errors.New("recovery takes no words; --copy puts them on the clipboard"))
+		return r.misuse(errors.New("recovery takes no words; --copy puts them on the clipboard, -o writes them to a file"))
 	}
 	key, err := app.Key(r.Home)
 	if errors.Is(err, os.ErrNotExist) {
@@ -694,10 +807,35 @@ func (r *run) recovery() int {
 		fmt.Fprintln(r.Stdout, "The 24 recovery words are on the clipboard. They stay out of nclip's history and out of Windows' clipboard history.")
 		return ok
 	}
+	var lines strings.Builder
 	for i := 0; i < len(words); i += 6 {
-		fmt.Fprintln(r.Stdout, strings.Join(words[i:i+6], " "))
+		fmt.Fprintln(&lines, strings.Join(words[i:i+6], " "))
 	}
+	if r.o.out != "" {
+		// For the user alone: the file is the key.
+		if err := os.WriteFile(r.o.out, []byte(lines.String()), 0o600); err != nil {
+			return r.fail(err)
+		}
+		fmt.Fprintf(r.Stdout, "The 24 recovery words are in %s. That file is the history's key in plain text: put it where it is safe, then delete it.\n", r.o.out)
+		return ok
+	}
+	fmt.Fprint(r.Stdout, lines.String())
 	return ok
+}
+
+// recoveryWords reads the 24 words out of what a file or a pipe holds, as
+// forgiving as it can be: the words are plain letters, so everything else
+// only stands between them. That takes any mix of spaces and line ends,
+// upper and lower case, a byte order mark, and UTF-16 as Windows PowerShell
+// writes it with >, where every other byte is a zero.
+func recoveryWords(raw []byte) []string {
+	letters := make([]byte, 0, len(raw))
+	for _, b := range raw {
+		if b != 0 {
+			letters = append(letters, b)
+		}
+	}
+	return strings.FieldsFunc(strings.ToLower(string(letters)), func(c rune) bool { return c < 'a' || c > 'z' })
 }
 
 func (r *run) restore() int {
@@ -705,23 +843,37 @@ func (r *run) restore() int {
 		return r.fail(errors.New("the recovery words are not for AIs"))
 	}
 	if len(r.o.words) != 1 {
-		return r.misuse(errors.New("restore reads the words when it runs, so they don't end up in the shell's history: nclip restore"))
-	}
-	if !r.StdinPiped {
-		fmt.Fprintln(r.Stderr, "The 24 recovery words, on one line or several, then Enter:")
+		return r.misuse(errors.New("restore reads the words from a file or when it runs, so they don't end up in the shell's history: nclip restore < words.txt, nclip restore -i words.txt, or nclip restore"))
 	}
 	var words []string
-	lines := bufio.NewScanner(r.Stdin)
-	for len(words) < 24 && lines.Scan() {
-		line := strings.Fields(lines.Text())
-		if len(line) == 0 && !r.StdinPiped && len(words) > 0 {
-			break // an empty line at the terminal ends the input
+	switch {
+	case r.o.in != "":
+		raw, err := os.ReadFile(r.o.in)
+		if err != nil {
+			return r.fail(err)
 		}
-		words = append(words, line...)
+		words = recoveryWords(raw)
+	case r.StdinPiped:
+		// The words and not much more: a file that is none is not read whole.
+		raw, err := io.ReadAll(io.LimitReader(r.Stdin, 1<<20))
+		if err != nil {
+			return r.fail(err)
+		}
+		words = recoveryWords(raw)
+	default:
+		fmt.Fprintln(r.Stderr, "The 24 recovery words, on one line or several, then Enter:")
+		lines := bufio.NewScanner(r.Stdin)
+		for len(words) < 24 && lines.Scan() {
+			line := recoveryWords(lines.Bytes())
+			if len(line) == 0 && len(words) > 0 {
+				break // an empty line at the terminal ends the input
+			}
+			words = append(words, line...)
+		}
 	}
 	key, err := bip39.Decode(words)
 	if err != nil {
-		return r.fail(err)
+		return r.fail(fmt.Errorf("%w; nothing was changed", err))
 	}
 	hasHistory, err := app.Restore(r.Home, key)
 	if err != nil {
@@ -797,7 +949,7 @@ func (r *run) summary(e store.Entry) string {
 	case r.ai:
 		return "(hidden from AIs)"
 	}
-	return secret.Mask(e.Content)
+	return secret.Mask
 }
 
 // fit cuts a line to a width, counted in characters.

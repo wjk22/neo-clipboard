@@ -40,3 +40,8 @@ func DecodeInput(b []byte) string {
 }
 
 func ReadText([]byte) (string, error) { return "", ErrUnsupported }
+
+func Autostart() bool         { return false }
+func SetAutostart(bool) error { return ErrUnsupported }
+func OpenFolder(string) error { return ErrUnsupported }
+func EditFile(string) error   { return ErrUnsupported }

@@ -52,6 +52,7 @@ var (
 	pEnumDisplayMonitors          = user32.NewProc("EnumDisplayMonitors")
 	pGetClipboardSequenceNumber   = user32.NewProc("GetClipboardSequenceNumber")
 	pGetAsyncKeyState             = user32.NewProc("GetAsyncKeyState")
+	pCallWindowProcW              = user32.NewProc("CallWindowProcW")
 	pShellNotifyIconW             = shell32.NewProc("Shell_NotifyIconW")
 	pDwmSetWindowAttribute        = dwmapi.NewProc("DwmSetWindowAttribute")
 	pGetDpiForMonitor             = shcore.NewProc("GetDpiForMonitor")
@@ -68,6 +69,7 @@ const (
 	wmTray    = wmApp + 1 // the tray icon was clicked
 	wmRefresh = wmApp + 2 // the tray icon is to show something else
 	wmQuit    = wmApp + 3 // Quit was called
+	wmRehot   = wmApp + 4 // another hotkey is to open the popup
 
 	timerSettle = 1 // the clipboard has been quiet for a moment
 	timerTray   = 2 // try again to put the icon into the tray
@@ -138,6 +140,42 @@ type Desk struct {
 	inTray  bool
 	icons   [2]uintptr // recording, paused
 	created uint32     // the message that says the taskbar is new
+	next    Hotkey     // the hotkey SetHotkey asked for
+	changed func(error)
+}
+
+// SetHotkey makes another hotkey open the popup. It may be called from
+// anywhere; the hotkey is changed on Run's thread a moment later, and then
+// changed is called with how that went. If the new hotkey is not free, the
+// one before stays.
+func (d *Desk) SetHotkey(h Hotkey, changed func(error)) {
+	d.mu.Lock()
+	d.next, d.changed = h, changed
+	d.mu.Unlock()
+	if hwnd := d.hwnd.Load(); hwnd != 0 {
+		pPostMessageW.Call(hwnd, wmRehot, 0, 0)
+	}
+}
+
+// rehot is SetHotkey on Run's thread.
+func (d *Desk) rehot(hwnd uintptr) {
+	d.mu.Lock()
+	next, changed := d.next, d.changed
+	d.changed = nil
+	d.mu.Unlock()
+	if changed == nil {
+		return
+	}
+	before := d.Hotkey
+	pUnregisterHotKey.Call(hwnd, 1)
+	d.Hotkey = next
+	err := d.register(hwnd)
+	if err != nil {
+		if d.Hotkey = before; before.Key != "" {
+			d.register(hwnd)
+		}
+	}
+	changed(err)
 }
 
 // SetTray sets what the tray icon says when pointed at, and whether it
@@ -242,6 +280,9 @@ func (d *Desk) Run() error {
 		case wmRefresh:
 			d.tray(hwnd)
 			return 0
+		case wmRehot:
+			d.rehot(hwnd)
+			return 0
 		case wmQuit:
 			pDestroyWindow.Call(hwnd)
 			return 0
@@ -292,11 +333,14 @@ func (d *Desk) Run() error {
 		return err
 	}
 	if d.Hotkey.Key != "" {
-		if err := d.register(hwnd); err != nil && d.Trouble != nil {
-			d.Trouble(err.Error())
+		if err := d.register(hwnd); err != nil {
+			d.Hotkey = Hotkey{} // none is this program's
+			if d.Trouble != nil {
+				d.Trouble(err.Error())
+			}
 		}
-		defer pUnregisterHotKey.Call(hwnd, 1)
 	}
+	defer pUnregisterHotKey.Call(hwnd, 1)
 	// Remember which window is in front, to know where to paste when the
 	// popup is opened from the tray: by then the taskbar is in front.
 	if front, _, _ := pGetForegroundWindow.Call(); pasteTarget(front) {
@@ -352,7 +396,7 @@ func (d *Desk) register(hwnd uintptr) error {
 		vk = 0x70 + uintptr(functionKey(h.Key[1:])) - 1
 	}
 	if ok, _, err := pRegisterHotKey.Call(hwnd, 1, mods, vk); ok == 0 {
-		return errors.New("the hotkey is not free, another program has it (" + err.Error() + "); the icon in the tray opens the popup, and \"hotkey\" in config.json sets another")
+		return errors.New("the hotkey is not free, another program has it (" + err.Error() + "); the icon in the tray opens the popup, and Settings there sets another")
 	}
 	return nil
 }
@@ -494,6 +538,32 @@ func PreparePopup(hwnd uintptr) {
 	pSetWindowLongPtrW.Call(hwnd, style, st&^0x00030000 /* not WS_MAXIMIZEBOX, not WS_MINIMIZEBOX */)
 	round := uint32(2) // DWMWCP_ROUND
 	pDwmSetWindowAttribute.Call(hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, uintptr(unsafe.Pointer(&round)), 4)
+}
+
+// OnInsert has do called when the Insert key is pressed in a window, alone,
+// without Shift, Ctrl or Alt. Gio hands its windows' keys on, but not this
+// one. It is called on the window's thread, as do is, which therefore must
+// not wait for anything.
+func OnInsert(hwnd uintptr, do func()) {
+	const wndProc = ^uintptr(3) // GWLP_WNDPROC, -4
+	var before uintptr
+	proc := windows.NewCallback(func(hwnd, message, wParam, lParam uintptr) uintptr {
+		if message == 0x0100 /* WM_KEYDOWN */ && wParam == 0x2D /* VK_INSERT */ {
+			held := false
+			for _, vk := range []uintptr{0x10, 0x11, 0x12} { // Shift, Ctrl, Alt
+				state, _, _ := pGetAsyncKeyState.Call(vk)
+				held = held || state&0x8000 != 0
+			}
+			if !held {
+				do()
+				return 0
+			}
+		}
+		r, _, _ := pCallWindowProcW.Call(before, hwnd, message, wParam, lParam)
+		return r
+	})
+	before, _, _ = pGetWindowLongPtrW.Call(hwnd, wndProc)
+	pSetWindowLongPtrW.Call(hwnd, wndProc, proc)
 }
 
 // pixels runs f on a thread that counts in real pixels on every screen,
