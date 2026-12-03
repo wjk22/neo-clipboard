@@ -1,5 +1,5 @@
-// Package cli is the nclip command: list, search, store from a pipe, get,
-// tag, delete, and the recovery words.
+// Package cli is the nclip command: list, search, print an entry whole,
+// store from a pipe, tag, untag, delete, and the recovery words.
 package cli
 
 import (
@@ -45,14 +45,17 @@ type Env struct {
 
 const usage = `nclip finds what you copied.
 
-  nclip                       the newest entries
+  nclip                       what you copied, newest first, one line each
   nclip <query>               search
+  nclip -l                    the newest entry, whole; -l 2 is the one before
+                              it, -l invoice the newest that matches
+  nclip 0x2a                  entry 0002a, whole
   <command> | nclip [#tag …]  store what comes through the pipe, with these
                               tags, and put it on the clipboard
-  nclip get <number>          print an entry; "last" is the newest
-  nclip get --image last      the newest picture
-  nclip get --text last       what is written in the newest picture
+  nclip get <number>          an entry, whole; "last" is the newest
   nclip tag <number> #tag …   add tags to an entry
+  nclip untag <number> #tag … take tags off an entry; #secret comes off too,
+                              #app: and #type: stay
   nclip delete <number> …     delete entries for good
   nclip recovery              show the 24 recovery words of the history's key
   nclip recovery --copy       put them on the clipboard instead, kept out of
@@ -71,12 +74,21 @@ and every part must hold. Shells have their own use for # @ and !, so write a
 backslash in front: nclip \#invoice \@!now-7d. In zsh and bash the ! needs
 one too: \@\!now-7d. All of it works the same in cmd and PowerShell.
 
+An entry printed whole is a text as it is. A picture is what is written in
+it when it goes to the terminal, and the PNG when it goes into a file or a
+pipe: nclip 0x2d > picture.png.
+
 Options
   -n <count>     how many entries to show (20)
-  -l             a second line per entry: who copied it, its tags, its window
-  -o <file>      get: write the entry to a file instead of printing it
-  --text         get: of a picture, what is written in it, as text
-  --reveal       get: show a secret in full; a secret picture needs it
+  -v             each entry with its number, type, date and time
+  -vv            and a second line: who copied it, its tags, its window
+  -l             print one entry whole: the newest, or the newest found
+  -b             an entry's bytes as they are, for a file or a pipe:
+                 nclip -b 0x2d > picture.png, nclip -l -b > shot.png
+  -o <file>      write the entry to a file instead of printing it
+  --text         of a picture, what is written in it, into a pipe too
+  --image        of a picture, the picture; with -l or last the newest one
+  --reveal       show a secret in full; a secret picture needs it
   --as <name>    say who you are for this call; AIs set NCLIP_AS instead
   --             everything after it is a search word: nclip -- get
   --version, --help
@@ -97,7 +109,9 @@ const (
 type options struct {
 	as      string
 	limit   int
-	long    bool
+	verbose int  // 1 for -v, 2 for -vv
+	last    bool // -l: one entry whole, the newest
+	bytes   bool // -b: its bytes as they are
 	out     string
 	reveal  bool
 	image   bool
@@ -147,7 +161,13 @@ func parseOptions(args []string) (options, error) {
 		case name == "-o":
 			o.out, err = value(&i, "-o")
 		case arg == "-l":
-			o.long = true
+			o.last = true
+		case arg == "-b":
+			o.bytes = true
+		case arg == "-v":
+			o.verbose++
+		case arg == "-vv":
+			o.verbose += 2
 		case arg == "--reveal":
 			o.reveal = true
 		case arg == "--image":
@@ -225,8 +245,8 @@ func Run(env Env) int {
 	switch command {
 	case "get":
 		return r.get(s)
-	case "tag":
-		return r.tag(s)
+	case "tag", "untag":
+		return r.tag(s, command == "untag")
 	case "delete":
 		return r.delete(s)
 	}
@@ -252,7 +272,8 @@ func (r *run) misuse(err error) int {
 // make it a search, and so does an empty pipe: programs that start nclip
 // without a terminal hand it an empty input.
 func (r *run) storePiped(s *store.Store) (stored bool, code int) {
-	if !r.StdinPiped || r.o.literal {
+	// -l and -b ask for an entry: such a call never stores, and never waits.
+	if !r.StdinPiped || r.o.literal || r.o.last || r.o.bytes {
 		return false, 0
 	}
 	var tags []string
@@ -284,6 +305,9 @@ func (r *run) storePiped(s *store.Store) (stored bool, code int) {
 	if strings.TrimSpace(text) == "" {
 		return true, r.fail(errors.New("nothing but blank space came through the pipe"))
 	}
+	if len(text) > store.MaxText {
+		return true, r.fail(fmt.Errorf("nothing was stored: %w", store.ErrTooLong))
+	}
 	e, err := s.Add(store.New{
 		At: r.Now(), Kind: store.Classify(text, false), Copier: r.copier,
 		App: "nclip", Title: r.ForegroundTitle(), Content: text, Tags: tags,
@@ -291,7 +315,7 @@ func (r *run) storePiped(s *store.Store) (stored bool, code int) {
 	if err != nil {
 		return true, r.fail(err)
 	}
-	r.list([]store.Entry{e})
+	r.list([]store.Entry{e}, max(1, r.o.verbose)) // with the number it got
 	// A secret goes onto the clipboard as a password manager would put it:
 	// kept out of Windows' clipboard history and other clipboard managers.
 	if err := r.SetClipboard(text, e.Secret()); err != nil {
@@ -339,10 +363,40 @@ func (r *run) readPipe() ([]byte, error) {
 	}
 }
 
+// search lists what a query finds. Two calls give one entry whole instead:
+// with -l the newest that is found, and a query that is one entry number
+// and nothing else, as in nclip 0x2a, that entry.
 func (r *run) search(s *store.Store) int {
-	q, err := query.Parse(r.o.words, r.Now())
+	words, nth := r.o.words, 1
+	if r.o.last && !r.o.literal && len(words) > 0 {
+		// -l 2 is the one before the newest. To search for a number
+		// instead: nclip -l -- 2.
+		if n, err := strconv.Atoi(words[0]); err == nil && n >= 1 {
+			words, nth = words[1:], n
+		}
+	}
+	q, err := query.Parse(words, r.Now())
 	if err != nil {
 		return r.misuse(err)
+	}
+	if r.o.image && r.o.text {
+		return r.misuse(errors.New("a picture comes as the picture with --image or as what is written in it with --text, not both"))
+	}
+	switch {
+	case r.o.last:
+		e, err := r.newest(s, q, nth)
+		if err != nil {
+			return r.fail(err)
+		}
+		return r.whole(s, e)
+	case len(q.Numbers) == 1 && len(q.Words)+len(q.Tags)+len(q.Copiers)+len(q.Spans) == 0:
+		e, err := r.entry(s, strconv.FormatInt(q.Numbers[0], 16))
+		if err != nil {
+			return r.fail(err)
+		}
+		return r.whole(s, e)
+	case r.o.bytes:
+		return r.misuse(errors.New("-b gives one entry; say which: nclip -b 0x2d, or nclip -l -b for the newest"))
 	}
 	found, err := s.Find(store.Filter{Query: q, HideSecret: r.ai, HideUnread: r.ai, Limit: r.o.limit})
 	if err != nil {
@@ -352,8 +406,47 @@ func (r *run) search(s *store.Store) int {
 		fmt.Fprintln(r.Stderr, "nclip: nothing found")
 		return failed
 	}
-	r.list(found)
+	r.list(found, r.o.verbose)
 	return ok
+}
+
+// newest is the newest entry a query finds, or with nth the one that many
+// from the top: 2 is the one before the newest. With --image or --text it
+// is the newest picture. An AI gets no secret, and a picture only once it
+// was read, so the pictures on the way down to the one asked for are read
+// first; see settled.
+func (r *run) newest(s *store.Store, q query.Query, nth int) (store.Entry, error) {
+	f := store.Filter{Query: q, HideSecret: r.ai, Limit: nth}
+	if r.o.image || r.o.text {
+		f.Kind = store.Picture
+	}
+	for {
+		found, err := s.Find(f)
+		if err != nil {
+			return store.Entry{}, err
+		}
+		switch {
+		case len(found) >= nth:
+		case !q.Empty() || nth > 1:
+			return store.Entry{}, errors.New("nothing found")
+		case f.Kind == store.Picture:
+			return store.Entry{}, errors.New("there is no picture in the history")
+		default:
+			return store.Entry{}, errors.New("the history is empty")
+		}
+		turned := false
+		for i := range found {
+			if found[i], err = r.settled(s, found[i]); err != nil {
+				return store.Entry{}, err
+			}
+			turned = turned || r.ai && found[i].Secret()
+		}
+		if !turned {
+			return found[nth-1], nil
+		}
+		// Read just now, one of them turned out to be a secret: for an AI
+		// it is not there, and the count starts over without it.
+	}
 }
 
 // entry reads an entry number as get, tag and delete take it: hex digits,
@@ -362,28 +455,7 @@ func (r *run) search(s *store.Store) int {
 // it was read; see settled.
 func (r *run) entry(s *store.Store, word string) (store.Entry, error) {
 	if word == "last" {
-		f := store.Filter{HideSecret: r.ai, Limit: 1}
-		if r.o.image || r.o.text {
-			f.Kind = store.Picture
-		}
-		for {
-			found, err := s.Find(f)
-			if err != nil {
-				return store.Entry{}, err
-			}
-			if len(found) == 0 {
-				if r.o.image || r.o.text {
-					return store.Entry{}, errors.New("there is no picture in the history")
-				}
-				return store.Entry{}, errors.New("the history is empty")
-			}
-			e, err := r.settled(s, found[0])
-			if err != nil || !r.ai || !e.Secret() {
-				return e, err
-			}
-			// Read just now, it turned out to be a secret: for an AI it is
-			// not there, and the newest is the one before it.
-		}
+		return r.newest(s, query.Query{}, 1)
 	}
 	digits := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(word, `\`), "0x"), "0X")
 	id, err := strconv.ParseInt(digits, 16, 64)
@@ -436,71 +508,102 @@ func (r *run) get(s *store.Store) int {
 	if err != nil {
 		return r.fail(err)
 	}
-	if e.Kind == store.Picture && r.o.text {
-		return r.written(s, e)
-	}
-	if e.Kind == store.Picture {
-		// A picture can't be shown as four characters and two: a secret one
-		// is given whole or not at all.
-		if e.Secret() && !r.o.reveal {
-			return r.fail(fmt.Errorf("entry %s is a secret picture; get --reveal gives it", store.Number(e.ID)))
-		}
-		file := s.Path(e)
-		switch {
-		case r.o.out != "":
-			raw, err := os.ReadFile(file)
-			if err == nil {
-				err = os.WriteFile(r.o.out, raw, 0o644)
-			}
-			if err != nil {
-				return r.fail(err)
-			}
-		case r.OutTerminal:
-			// A terminal can't show a picture; say where it is.
-			fmt.Fprintln(r.Stdout, file)
-		default:
-			raw, err := os.ReadFile(file)
-			if err != nil {
-				return r.fail(err)
-			}
-			r.Stdout.Write(raw)
-		}
-		return ok
-	}
-	text := e.Content
-	if e.Secret() && !r.o.reveal {
-		text = secret.Mask(text)
-	}
-	return r.print(text)
+	return r.whole(s, e)
 }
 
-// print gives a text out: into the file -o names, or as it is.
-func (r *run) print(text string) int {
+// whole prints one entry whole. A text is printed as it is, a secret masked
+// unless --reveal asks for all of it. A picture depends on where it goes:
+// into a file or a pipe it is the PNG, and on a terminal, which can't show
+// one, what is written in it, or its line of the list if nothing is.
+func (r *run) whole(s *store.Store, e store.Entry) int {
+	switch {
+	case r.o.bytes:
+		return r.original(s, e)
+	case e.Kind != store.Picture:
+		text := e.Content
+		if e.Secret() && !r.o.reveal {
+			text = secret.Mask(text)
+		}
+		return r.print(text)
+	case r.o.text:
+		return r.written(s, e, false)
+	case r.OutTerminal && r.o.out == "" && !r.o.image:
+		return r.written(s, e, true)
+	case e.Secret() && !r.o.reveal:
+		// A picture can't be shown as four characters and two: a secret one
+		// is given whole or not at all.
+		return r.fail(fmt.Errorf("entry %s is a secret picture; --reveal gives it", store.Number(e.ID)))
+	case r.OutTerminal && r.o.out == "":
+		// --image at a terminal, which can't show one: say where it is.
+		fmt.Fprintln(r.Stdout, s.Path(e))
+		return ok
+	}
+	raw, err := os.ReadFile(s.Path(e))
+	if err != nil {
+		return r.fail(err)
+	}
+	return r.write(raw)
+}
+
+// original is -b: the entry's bytes as they are, a text's or a picture's
+// file's, with nothing added, masked or left out. They go into a file or a
+// pipe; a terminal gets one line that says so, and nothing else.
+func (r *run) original(s *store.Store, e store.Entry) int {
+	switch {
+	case r.o.text || r.o.image:
+		return r.misuse(errors.New("-b gives the entry as it is; leave out --text and --image"))
+	case r.OutTerminal && r.o.out == "":
+		return r.fail(fmt.Errorf("-b gives the bytes of entry %s as they are, and they are not for a terminal; send them into a file: add > file, or -o file", store.Number(e.ID)))
+	case e.Secret() && !r.o.reveal:
+		return r.fail(fmt.Errorf("entry %s is secret; --reveal gives it", store.Number(e.ID)))
+	case e.Kind != store.Picture:
+		return r.write([]byte(e.Content))
+	}
+	raw, err := os.ReadFile(s.Path(e))
+	if err != nil {
+		return r.fail(err)
+	}
+	return r.write(raw)
+}
+
+// write gives bytes out as they are: into the file -o names, or to the output.
+func (r *run) write(raw []byte) int {
 	if r.o.out != "" {
-		if err := os.WriteFile(r.o.out, []byte(text), 0o644); err != nil {
+		if err := os.WriteFile(r.o.out, raw, 0o644); err != nil {
 			return r.fail(err)
 		}
 		return ok
 	}
-	if r.OutTerminal && !strings.HasSuffix(text, "\n") {
-		text += "\n"
+	if _, err := r.Stdout.Write(raw); err != nil {
+		return r.fail(err)
 	}
-	io.WriteString(r.Stdout, text)
 	return ok
 }
 
-// written is get --text for a picture: what is written in it, and nothing
-// for a picture without text. A picture the watcher has not looked at yet is
-// read now, and its text stored, before anything of it is given out: what
-// is read can be a secret, and then an AI gets none of it, and a person the
-// first four and last two characters unless --reveal asks for all.
-func (r *run) written(s *store.Store, e store.Entry) int {
+// print gives a text out: into the file -o names, or to the output, where a
+// terminal gets a line end after it.
+func (r *run) print(text string) int {
+	if r.o.out == "" && r.OutTerminal && !strings.HasSuffix(text, "\n") {
+		text += "\n"
+	}
+	return r.write([]byte(text))
+}
+
+// written prints what is written in a picture, and nothing for a picture
+// without text; shown, as a terminal is given a picture, such a picture's
+// line of the list instead, and it stays a line when the picture can't be
+// read just now. A picture the watcher has not looked at yet is read now,
+// and its text stored, before anything of it is given out: what is read can
+// be a secret, and then an AI gets none of it, and a person the first four
+// and last two characters unless --reveal asks for all.
+func (r *run) written(s *store.Store, e store.Entry, shown bool) int {
 	if !e.Read {
 		read, err := app.ReadPicture(s, e, r.ReadText)
 		switch {
-		case errors.Is(err, app.ErrNoReader):
+		case errors.Is(err, app.ErrNoReader) && !shown:
 			fmt.Fprintln(r.Stderr, "nclip:", err)
-		case err != nil:
+		case errors.Is(err, app.ErrNoReader):
+		case err != nil && !shown:
 			return r.fail(fmt.Errorf("entry %s was not read: %w", store.Number(e.ID), err))
 		}
 		e = read
@@ -509,14 +612,21 @@ func (r *run) written(s *store.Store, e store.Entry) int {
 	switch {
 	case e.Secret() && r.ai:
 		return r.fail(fmt.Errorf("entry %s is secret", store.Number(e.ID)))
+	case shown && text == "":
+		r.list([]store.Entry{e}, r.o.verbose)
+		return ok
 	case e.Secret() && !r.o.reveal && text != "":
 		text = secret.Mask(text)
 	}
 	return r.print(text)
 }
 
-func (r *run) tag(s *store.Store) int {
+// tag is nclip tag and, with off, nclip untag.
+func (r *run) tag(s *store.Store, off bool) int {
 	if len(r.o.words) < 3 {
+		if off {
+			return r.misuse(errors.New(`untag takes an entry number and tags: nclip untag a3f2 \#invoice`))
+		}
 		return r.misuse(errors.New(`tag takes an entry number and tags: nclip tag a3f2 \#invoice`))
 	}
 	e, err := r.entry(s, r.o.words[1])
@@ -527,13 +637,15 @@ func (r *run) tag(s *store.Store) int {
 	for _, w := range r.o.words[2:] {
 		tags = append(tags, strings.TrimPrefix(w, `\`))
 	}
-	if e, err = s.Tag(e.ID, tags); err != nil {
+	if off {
+		e, err = s.Untag(e.ID, tags)
+	} else {
+		e, err = s.Tag(e.ID, tags)
+	}
+	if err != nil {
 		return r.fail(err)
 	}
-	long := r.o.long
-	r.o.long = true // show the tags it has now
-	r.list([]store.Entry{e})
-	r.o.long = long
+	r.list([]store.Entry{e}, 2) // with the tags it has now
 	return ok
 }
 
@@ -633,9 +745,14 @@ var kindColor = map[string]string{
 	store.Picture: "35", store.Link: "34", store.File: "33", store.Secret: "31",
 }
 
-// list prints entries one line each: number, kind, date and time, and the
-// start of the content. A text of three lines or more shows its line count.
-func (r *run) list(entries []store.Entry) {
+// list prints entries one line each: the start of the content, and nothing
+// else, so the list reads as what was copied and a line can be searched and
+// cut by other programs. On a terminal that reads colours, a line has the
+// colour of its type. With verbose 1 the line begins with the number, the
+// type, the date and the time; a text of three lines or more shows its line
+// count. With verbose 2 a second line says who copied it, its tags and the
+// window it came from.
+func (r *run) list(entries []store.Entry, verbose int) {
 	kinds := make([]string, len(entries))
 	pad := 0
 	for i, e := range entries {
@@ -655,11 +772,15 @@ func (r *run) list(entries []store.Entry) {
 	out := bufio.NewWriter(r.Stdout)
 	defer out.Flush()
 	for i, e := range entries {
+		if verbose == 0 {
+			fmt.Fprintln(out, paint(kindColor[e.Kind], fit(r.summary(e), width)))
+			continue
+		}
 		number, when := store.Number(e.ID), e.At.Local().Format("2006-01-02 15:04")
 		room := width - len(number) - 2 - pad - 2 - len(when) - 2
 		fmt.Fprintf(out, "%s  %s%s  %s  %s\n", paint("2", number), paint(kindColor[e.Kind], kinds[i]),
 			strings.Repeat(" ", pad-len(kinds[i])), paint("2", when), fit(r.summary(e), room))
-		if r.o.long {
+		if verbose >= 2 {
 			detail := "@" + e.Copier
 			for _, t := range e.Tags {
 				detail += " #" + t

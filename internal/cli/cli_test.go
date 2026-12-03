@@ -133,7 +133,7 @@ func TestPipeStoresWithTagsAndSetsTheClipboard(t *testing.T) {
 	if w.clip != "error: disk full" || w.private || w.sets != 1 {
 		t.Errorf("clipboard %q, private %v, set %d times", w.clip, w.private, w.sets)
 	}
-	out = w.ok(call{}, "-l", "#error")
+	out = w.ok(call{}, "-vv", "#error")
 	if !strings.Contains(out, "#app:nclip #buildlog #error #type:text · Windows PowerShell") {
 		t.Errorf("stored as %q", out)
 	}
@@ -142,25 +142,39 @@ func TestPipeStoresWithTagsAndSetsTheClipboard(t *testing.T) {
 	if w.clip != "one\ntwo\nthree\n" {
 		t.Errorf("clipboard %q", w.clip)
 	}
-	if out := w.ok(call{}); !strings.HasPrefix(out, "00002  text:3  2026-12-02 18:23  one two three\n00001  text    2026-12-02 18:21  error: disk full\n") {
+	if out := w.ok(call{}, "-v"); !strings.HasPrefix(out, "00002  text:3  2026-12-02 18:23  one two three\n00001  text    2026-12-02 18:21  error: disk full\n") {
 		t.Errorf("list %q", out)
+	}
+	if out := w.ok(call{}); out != "one two three\nerror: disk full\n" {
+		t.Errorf("the clips alone: %q", out)
 	}
 	// Blank input with tags is refused; an empty pipe is no input at all.
 	if code, _, _ := w.run(pipe(" \r\n"), "#x"); code != 1 || w.sets != 2 {
 		t.Errorf("blank input: exit %d", code)
 	}
-	if out := w.ok(pipe(""), "#error"); !strings.HasPrefix(out, "00001") || w.sets != 2 {
+	if out := w.ok(pipe(""), "-v", "#error"); !strings.HasPrefix(out, "00001") || w.sets != 2 {
 		t.Errorf("an empty pipe with a tag should search: %q", out)
 	}
-	if out := w.ok(pipe("")); !strings.HasPrefix(out, "00002") {
+	if out := w.ok(pipe(""), "-v"); !strings.HasPrefix(out, "00002") {
 		t.Errorf("an empty pipe should list: %q", out)
 	}
 	// Words that are not tags make it a search, whatever is in the pipe.
-	if out := w.ok(pipe("ignored"), "disk"); !strings.HasPrefix(out, "00001") || w.sets != 2 {
+	if out := w.ok(pipe("ignored"), "-v", "disk"); !strings.HasPrefix(out, "00001") || w.sets != 2 {
 		t.Errorf("a word with a full pipe should search: %q", out)
 	}
 	if code, _, errOut := w.run(pipe("x"), "#app:evil"); code != 1 || !strings.Contains(errOut, "nclip sets #app:") {
 		t.Errorf("a reserved tag: exit %d, %q", code, errOut)
+	}
+	// A text over 1 MB is not stored, and the clipboard is left alone.
+	if code, out, errOut := w.run(pipe(strings.Repeat("0123456789abcdef", 1<<16) + "!")); code != 1 || out != "" || !strings.Contains(errOut, "over 1 MB") || w.sets != 2 {
+		t.Errorf("a text over 1 MB: exit %d, %q, %q, clipboard set %d times", code, out, errOut, w.sets)
+	}
+	if out := w.ok(pipe(strings.Repeat("0123456789abcdef", 1<<16))); !strings.HasPrefix(out, "00003  text  ") || w.sets != 3 {
+		t.Errorf("a text of 1 MB: %q, clipboard set %d times", out, w.sets)
+	}
+	// -l and -b ask for an entry: with them nothing is stored, whatever is in the pipe.
+	if out := w.ok(pipe("not stored"), "-l", "#error"); out != "error: disk full" || w.sets != 3 {
+		t.Errorf("-l with a full pipe: %q, clipboard set %d times", out, w.sets)
 	}
 }
 
@@ -180,19 +194,36 @@ func TestListAndSearch(t *testing.T) {
 00002  text:5   2026-12-02 18:22  package main import ( "fmt" )
 00001  text     2026-12-02 18:21  git remote set-url origin git@github-neo-clipboard:wjk22/neo-clipboard.git
 `
-	if out := w.ok(call{}); out != want {
+	if out := w.ok(call{}, "-v"); out != want {
 		t.Errorf("list:\n%s\nwant:\n%s", out, want)
 	}
-	if out := w.ok(call{}, "-n", "2"); strings.Count(out, "\n") != 2 || !strings.HasPrefix(out, "00006") {
+	// Without -v the clips alone: the start of each, and nothing before it.
+	clips := `ghp_…4a
+C:\Users\wjk\Downloads\offer.pdf (+1 more)
+https://www.facebook.com/DirkParkour
+Tasks – Roundtable — Mozilla Firefox · 1280×400
+package main import ( "fmt" )
+git remote set-url origin git@github-neo-clipboard:wjk22/neo-clipboard.git
+`
+	if out := w.ok(call{}); out != clips {
+		t.Errorf("the clips alone:\n%s\nwant:\n%s", out, clips)
+	}
+	if out := w.ok(call{}, "-n", "2", "-v"); strings.Count(out, "\n") != 2 || !strings.HasPrefix(out, "00006") {
 		t.Errorf("-n 2: %q", out)
 	}
-	if out := w.ok(call{}, "-l", "0x3"); out != "00003  picture  2026-12-02 18:23  Tasks – Roundtable — Mozilla Firefox · 1280×400\n"+
-		"       @"+app.LoadConfig(w.home).Active+" #app:firefox #type:picture · Tasks – Roundtable — Mozilla Firefox\n" {
-		t.Errorf("-l: %q", out)
+	// -vv, also as -v -v: a second line with who copied it, its tags and its window.
+	for _, vv := range [][]string{{"-vv"}, {"-v", "-v"}} {
+		if out := w.ok(call{}, append(vv, "0x3", "@!today")...); out != "00003  picture  2026-12-02 18:23  Tasks – Roundtable — Mozilla Firefox · 1280×400\n"+
+			"       @"+app.LoadConfig(w.home).Active+" #app:firefox #type:picture · Tasks – Roundtable — Mozilla Firefox\n" {
+			t.Errorf("%v: %q", vv, out)
+		}
 	}
 	// A terminal's width cuts the line (59 of its 60 columns are used); a pipe gets 120 columns.
-	if out := w.ok(call{terminal: true, width: 60}, "0x1"); out != "00001  text  2026-12-02 18:21  git remote set-url origin g…\n" {
+	if out := w.ok(call{terminal: true, width: 60}, "-v", "remote"); out != "00001  text  2026-12-02 18:21  git remote set-url origin g…\n" {
 		t.Errorf("at 60 columns: %q", out)
+	}
+	if out := w.ok(call{terminal: true, width: 30}, "remote"); out != "git remote set-url origin gi…\n" {
+		t.Errorf("the clip alone at 30 columns: %q", out)
 	}
 	for query, first := range map[string]string{
 		"remote":                            "00001",
@@ -201,11 +232,11 @@ func TestListAndSearch(t *testing.T) {
 		`#app:explorer`:                     "00005",
 		`\@!today`:                          "00006",
 		`\@\!now-1h`:                        "00006",
-		"0x2":                               "00002",
+		"0x2 @!today":                       "00002",
 		"@" + app.LoadConfig(w.home).Active: "00006",
 		"facebook #app:firefox @!today":     "00004",
 	} {
-		if out := w.ok(call{}, query); !strings.HasPrefix(out, first) {
+		if out := w.ok(call{}, "-v", query); !strings.HasPrefix(out, first) {
 			t.Errorf("%s: %q", query, out)
 		}
 	}
@@ -220,17 +251,28 @@ func TestListAndSearch(t *testing.T) {
 	}
 	// A command word is searched for after "--".
 	w.copy(store.New{Content: "how to get there"})
-	if out := w.ok(call{}, "--", "get"); !strings.HasPrefix(out, "00007") {
+	if out := w.ok(call{}, "-v", "--", "get"); !strings.HasPrefix(out, "00007") {
 		t.Errorf("-- get: %q", out)
 	}
 	// Colour only when the terminal takes it.
 	var buf bytes.Buffer
-	Run(Env{Args: []string{"0x4"}, Stdout: &buf, Stderr: &buf, Stdin: strings.NewReader(""), OutTerminal: true, Color: true, Width: 100, Home: w.home,
-		Getenv: func(string) string { return "" }, Now: func() time.Time { return w.now }})
-	if !strings.Contains(buf.String(), "\x1b[34mlink\x1b[0m") {
-		t.Errorf("no colour on a terminal: %q", buf.String())
+	coloured := func(args ...string) string {
+		buf.Reset()
+		Run(Env{Args: args, Stdout: &buf, Stderr: &buf, Stdin: strings.NewReader(""), OutTerminal: true, Color: true, Width: 100, Home: w.home,
+			Getenv: func(string) string { return "" }, Now: func() time.Time { return w.now }})
+		return buf.String()
 	}
-	if out := w.ok(call{}, "0x4"); strings.Contains(out, "\x1b") {
+	if out := coloured("-v", "facebook"); !strings.Contains(out, "\x1b[34mlink\x1b[0m") {
+		t.Errorf("no colour on a terminal: %q", out)
+	}
+	// The clip alone has the colour of its type, and a plain text has none.
+	if out := coloured("facebook"); out != "\x1b[34mhttps://www.facebook.com/DirkParkour\x1b[0m\n" {
+		t.Errorf("a link alone on a terminal: %q", out)
+	}
+	if out := coloured("remote"); strings.Contains(out, "\x1b") {
+		t.Errorf("a text alone on a terminal: %q", out)
+	}
+	if out := w.ok(call{}, "-v", "facebook") + w.ok(call{}, "facebook"); strings.Contains(out, "\x1b") {
 		t.Errorf("colour codes in a pipe: %q", out)
 	}
 }
@@ -252,15 +294,20 @@ func TestGetTagDelete(t *testing.T) {
 	if out := w.ok(call{}, "get", "last"); out != "newest" {
 		t.Errorf("get last: %q", out)
 	}
-	// A picture: its bytes into a pipe or file, its path on a terminal.
+	// A picture: its bytes into a pipe or file. A terminal gets what is
+	// written in it, or its line when nothing is, as here; and with --image
+	// where its file is.
 	if out := w.ok(call{}, "get", "2"); out != "\x89PNG picture bytes" {
 		t.Errorf("get picture: %q", out)
 	}
 	if out := w.ok(call{}, "get", "--image", "last"); out != "\x89PNG picture bytes" {
 		t.Errorf("get --image last: %q", out)
 	}
-	if out := w.ok(call{terminal: true}, "get", "2"); strings.TrimSpace(out) != filepath.Join(w.home, filepath.FromSlash(pic.File)) {
+	if out := w.ok(call{terminal: true}, "get", "2"); out != "4×2\n" {
 		t.Errorf("get picture at a terminal: %q", out)
+	}
+	if out := w.ok(call{terminal: true}, "get", "--image", "2"); strings.TrimSpace(out) != filepath.Join(w.home, filepath.FromSlash(pic.File)) {
+		t.Errorf("get --image at a terminal: %q", out)
 	}
 	file := filepath.Join(t.TempDir(), "err.png")
 	if out := w.ok(call{terminal: true}, "get", "--image", "last", "-o", file); out != "" {
@@ -274,15 +321,18 @@ func TestGetTagDelete(t *testing.T) {
 		t.Errorf("-o for a text wrote %q", raw)
 	}
 	for args, want := range map[string]string{
-		"get":           "one entry number",
-		"get 1 2":       "one entry number",
-		"get zz":        "not an entry number",
-		"get 63":        "no entry 00063",
-		"get --image 1": "not a picture",
-		"tag 1":         "tag takes",
-		"tag 63 #x":     "no entry 00063",
-		"delete":        "delete takes",
-		"delete 63":     "no entry 00063",
+		"get":                "one entry number",
+		"get 1 2":            "one entry number",
+		"get zz":             "not an entry number",
+		"get 63":             "no entry 00063",
+		"get --image 1":      "not a picture",
+		"tag 1":              "tag takes",
+		"tag 63 #x":          "no entry 00063",
+		"untag 1":            "untag takes",
+		"untag 63 #x":        "no entry 00063",
+		"untag 1 #type:text": "can't be taken off",
+		"delete":             "delete takes",
+		"delete 63":          "no entry 00063",
 	} {
 		if code, _, errOut := w.run(call{}, strings.Fields(args)...); code == 0 || !strings.Contains(errOut, want) {
 			t.Errorf("nclip %s: exit %d, %q", args, code, errOut)
@@ -293,8 +343,16 @@ func TestGetTagDelete(t *testing.T) {
 	if !strings.Contains(out, "#invoice #type:text #urgent") {
 		t.Errorf("tag printed %q", out)
 	}
-	if out := w.ok(call{}, "#invoice"); !strings.HasPrefix(out, "00001") {
+	if out := w.ok(call{}, "-v", "#invoice"); !strings.HasPrefix(out, "00001") {
 		t.Errorf("#invoice finds %q", out)
+	}
+	// A tag comes off again, and the entry is no longer found by it.
+	out = w.ok(call{}, "untag", "1", `\#Invoice`)
+	if !strings.Contains(out, " #type:text #urgent") || strings.Contains(out, "invoice") {
+		t.Errorf("untag printed %q", out)
+	}
+	if code, _, _ := w.run(call{}, "#invoice"); code != 1 {
+		t.Errorf("#invoice still finds something: exit %d", code)
 	}
 
 	if out := w.ok(call{}, "delete", "2", "0x3"); out != "deleted 00002\ndeleted 00003\n" {
@@ -329,7 +387,7 @@ func TestWhoCopied(t *testing.T) {
 		"@private":        "00003",
 		"@doc":            "00004",
 	} {
-		out := w.ok(call{}, query)
+		out := w.ok(call{}, "-v", query)
 		var got []string
 		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
 			got = append(got, line[:5])
@@ -338,7 +396,7 @@ func TestWhoCopied(t *testing.T) {
 			t.Errorf("%s found %v, want %s", query, got, want)
 		}
 	}
-	if out := w.ok(call{}, "-l", "0x2"); !strings.Contains(out, "@kowalski #app:nclip") {
+	if out := w.ok(call{}, "-vv", "@kowalski"); !strings.Contains(out, "@kowalski #app:nclip") {
 		t.Errorf("entry 2: %q", out)
 	}
 	if code, _, errOut := w.run(call{}, "--as", "two words"); code != 2 || !strings.Contains(errOut, "not a name") {
@@ -355,11 +413,11 @@ func ptr(s string) *string { return &s }
 func TestPipeWithTagsInOneArgument(t *testing.T) {
 	w := newWorld(t)
 	w.ok(pipe("quoted"), "#one #two", `\#three`)
-	if out := w.ok(call{}, "-l", "#one", "#two", "#three"); !strings.Contains(out, "quoted") || w.clip != "quoted" || w.sets != 1 {
+	if out := w.ok(call{}, "-vv", "#one", "#two", "#three"); !strings.Contains(out, "quoted") || w.clip != "quoted" || w.sets != 1 {
 		t.Errorf("stored as %q, clipboard %q, set %d times", out, w.clip, w.sets)
 	}
 	// A word among them still makes it a search.
-	if code, out, _ := w.run(pipe("not stored"), "#one quoted"); code != 0 || !strings.Contains(out, "00001") || w.sets != 1 {
+	if code, out, _ := w.run(pipe("not stored"), "-v", "#one quoted"); code != 0 || !strings.Contains(out, "00001") || w.sets != 1 {
 		t.Errorf("a word among the tags: exit %d, %q, clipboard set %d times", code, out, w.sets)
 	}
 }
@@ -398,7 +456,10 @@ func TestSecretsForPeopleAndAIs(t *testing.T) {
 	w.ok(call{}, "tag", "4", "#secret")
 
 	// A person sees secrets masked, and whole with --reveal.
-	out := w.ok(call{})
+	if out := w.ok(call{}); out != "Bank · 9×9\nthe invoice\n••••••\nghp_…4a\n" {
+		t.Errorf("a person's clips: %q", out)
+	}
+	out := w.ok(call{}, "-v")
 	if !strings.Contains(out, "00001  secret   2026-12-02 18:21  ghp_…4a\n") || !strings.Contains(out, "00002  secret   2026-12-02 18:22  ••••••\n") || strings.Contains(out, token) {
 		t.Errorf("a person's list: %q", out)
 	}
@@ -423,24 +484,34 @@ func TestSecretsForPeopleAndAIs(t *testing.T) {
 	if out := w.ok(call{}, "get", "--reveal", "4"); out != "bank" {
 		t.Errorf("get --reveal on a secret picture: %q", out)
 	}
-	if out := w.ok(call{terminal: true}, "get", "--reveal", "4"); !strings.HasSuffix(strings.TrimSpace(out), ".png") {
-		t.Errorf("get --reveal on a secret picture, on a terminal: %q", out)
+	if out := w.ok(call{terminal: true}, "get", "--reveal", "--image", "4"); !strings.HasSuffix(strings.TrimSpace(out), ".png") {
+		t.Errorf("get --reveal --image on a secret picture, on a terminal: %q", out)
+	}
+	// -b gives a secret as it is with --reveal, and not at all without.
+	for _, number := range []string{"0x1", "0x4"} {
+		if code, out, errOut := w.run(call{}, "-b", number); code != 1 || out != "" || !strings.Contains(errOut, "--reveal gives it") {
+			t.Errorf("-b %s on a secret: exit %d, %q, %q", number, code, out, errOut)
+		}
+	}
+	if out := w.ok(call{}, "-b", "--reveal", "0x1") + "|" + w.ok(call{}, "-b", "--reveal", "0x4"); out != token+"|bank" {
+		t.Errorf("-b --reveal on secrets: %q", out)
 	}
 
 	// For an AI they are not there: not in the list, not in a search, not by
 	// number, not with --reveal, and not as "last".
 	ai := call{as: "kowalski"}
-	if out := w.ok(ai); out != "00003  text  2026-12-02 18:23  the invoice\n" {
+	if out := w.ok(ai, "-v") + w.ok(ai); out != "00003  text  2026-12-02 18:23  the invoice\nthe invoice\n" {
 		t.Errorf("an AI's list: %q", out)
 	}
-	for _, query := range []string{"#secret", "#type:secret", "bitwarden", "tokens", "0x1", "#type:picture", "bank"} {
+	for _, query := range []string{"#secret", "#type:secret", "bitwarden", "tokens", "0x1 0x2 0x4", "#type:picture", "bank"} {
 		if code, out, _ := w.run(ai, query); code != 1 || out != "" {
 			t.Errorf("an AI searching %s: exit %d, %q", query, code, out)
 		}
 	}
 	for _, args := range [][]string{{"get", "1"}, {"get", "--reveal", "1"}, {"get", "2"}, {"get", "4"}, {"get", "4", "-o", filepath.Join(t.TempDir(), "x.png")},
 		{"get", "--text", "4"}, {"get", "--text", "--reveal", "4"}, {"get", "--text", "1"},
-		{"tag", "1", "#mine"}, {"delete", "1"}, {"delete", "4"}} {
+		{"0x1"}, {"--reveal", "0x2"}, {"0x4"}, {"-b", "0x1"}, {"-b", "--reveal", "0x4"},
+		{"tag", "1", "#mine"}, {"untag", "1", "#secret"}, {"untag", "4", "#secret"}, {"delete", "1"}, {"delete", "4"}} {
 		code, out, errOut := w.run(ai, args...)
 		if code != 1 || out != "" || !strings.Contains(errOut, "is secret") || strings.Contains(errOut, "ghp_") {
 			t.Errorf("an AI running %v: exit %d, %q, %q", args, code, out, errOut)
@@ -452,11 +523,24 @@ func TestSecretsForPeopleAndAIs(t *testing.T) {
 	if code, out, errOut := w.run(ai, "get", "--text", "last"); code != 1 || out != "" || !strings.Contains(errOut, "no picture") || w.reads != 0 {
 		t.Errorf("an AI's newest picture's text: exit %d, %q, %q, %d read", code, out, errOut, w.reads)
 	}
-	if out := w.ok(ai, "get", "last"); out != "the invoice" {
-		t.Errorf("an AI's get last: %q", out)
+	if out := w.ok(ai, "get", "last") + "|" + w.ok(ai, "-l") + "|" + w.ok(ai, "-l", "-b"); out != "the invoice|the invoice|the invoice" {
+		t.Errorf("an AI's newest entry: %q", out)
 	}
-	if out := w.ok(call{}); strings.Count(out, "\n") != 4 {
+	// The one before the newest: for a person a secret, masked; for an AI
+	// there is none, and a search with -l finds no secret either.
+	if out := w.ok(call{}, "-l", "3"); out != "••••••" {
+		t.Errorf("a person's -l 3: %q", out)
+	}
+	for _, args := range [][]string{{"-l", "2"}, {"-l", "tokens"}, {"-l", "#secret"}, {"-l", "--image"}} {
+		if code, out, _ := w.run(ai, args...); code != 1 || out != "" {
+			t.Errorf("an AI running %v: exit %d, %q", args, code, out)
+		}
+	}
+	if out := w.ok(call{}, "-v"); strings.Count(out, "\n") != 4 || strings.Count(out, "#") != 0 {
 		t.Errorf("an AI's delete went through: %q", out)
+	}
+	if out := w.ok(call{}, "-vv"); strings.Count(out, "#secret") != 3 {
+		t.Errorf("an AI's untag went through: %q", out)
 	}
 	// An AI may mark an entry secret; then it is gone for it too.
 	w.ok(ai, "tag", "3", "#secret")
@@ -673,7 +757,7 @@ func TestGetText(t *testing.T) {
 		t.Errorf("a picture without text: %q", out)
 	}
 	// A word that is written in a picture finds it.
-	if out := w.ok(call{as: "kowalski"}, "rechnung"); !strings.HasPrefix(out, "00001  picture  ") {
+	if out := w.ok(call{as: "kowalski"}, "-v", "rechnung"); !strings.HasPrefix(out, "00001  picture  ") {
 		t.Errorf("search by a picture's text: %q", out)
 	}
 	// Of an entry that is no picture, --text changes nothing.
@@ -753,13 +837,13 @@ func TestPicturesNotReadYetAndAIs(t *testing.T) {
 	// An AI's list and searches have the picture that was read, and none of
 	// the three that were not: not by their window, not by their type, not
 	// by their number. Nothing is read for a list.
-	if out := w.ok(ai); strings.Count(out, "\n") != 2 || !strings.Contains(out, "00002  picture") || !strings.Contains(out, "a note") {
+	if out := w.ok(ai, "-v"); strings.Count(out, "\n") != 2 || !strings.Contains(out, "00002  picture") || !strings.Contains(out, "a note") {
 		t.Errorf("an AI's list: %q", out)
 	}
-	if out := w.ok(ai, "#type:picture"); strings.Count(out, "\n") != 1 || !strings.HasPrefix(out, "00002  ") {
+	if out := w.ok(ai, "-v", "#type:picture"); strings.Count(out, "\n") != 1 || !strings.HasPrefix(out, "00002  ") {
 		t.Errorf("an AI's pictures: %q", out)
 	}
-	for _, query := range []string{"sizes", "login", "broken", "0x3", "0x4", "0x5", "sommer2026", "password"} {
+	for _, query := range []string{"sizes", "login", "broken", "0x3 0x4 0x5", "0x4 @!today", "sommer2026", "password"} {
 		if code, out, _ := w.run(ai, query); code != 1 || out != "" {
 			t.Errorf("an AI searching %s: exit %d, %q", query, code, out)
 		}
@@ -773,7 +857,8 @@ func TestPicturesNotReadYetAndAIs(t *testing.T) {
 	// picture, not its text, not into a file, and it can't tag or delete it.
 	file := filepath.Join(t.TempDir(), "x.png")
 	for _, args := range [][]string{{"get", "4"}, {"get", "--image", "4"}, {"get", "4", "-o", file}, {"get", "--reveal", "4"},
-		{"get", "--text", "4"}, {"tag", "4", "#mine"}, {"delete", "4"}} {
+		{"0x4"}, {"-b", "0x4"}, {"0x4", "-o", file},
+		{"get", "--text", "4"}, {"tag", "4", "#mine"}, {"untag", "4", "#secret"}, {"delete", "4"}} {
 		code, out, errOut := w.run(ai, args...)
 		if _, err := os.Stat(file); code != 1 || out != "" || !strings.Contains(errOut, "entry 00004 is secret") || strings.Contains(errOut, "Sommer") || err == nil {
 			t.Errorf("an AI running %v on a picture with a password: exit %d, %q, %q, file %v", args, code, out, errOut, err)
@@ -786,6 +871,7 @@ func TestPicturesNotReadYetAndAIs(t *testing.T) {
 	// One that Windows can't read is not given either, and stays unread, to
 	// be tried again. Nothing of what failed says what is in it.
 	for _, args := range [][]string{{"get", "5"}, {"get", "--image", "5"}, {"get", "5", "-o", file}, {"get", "--text", "5"},
+		{"0x5"}, {"-b", "0x5"}, {"-l"}, {"-l", "-b"}, {"-l", "--image"}, {"-l", "broken"}, {"-l", "2"}, {"-l", "-o", file},
 		{"tag", "5", "#mine"}, {"delete", "5"}, {"get", "last"}, {"get", "--image", "last"}, {"get", "--text", "last"}} {
 		code, out, errOut := w.run(ai, args...)
 		if _, err := os.Stat(file); code != 1 || out != "" || !strings.Contains(errOut, "entry 00005 is a picture that could not be read") || err == nil {
@@ -811,10 +897,10 @@ func TestPicturesNotReadYetAndAIs(t *testing.T) {
 		t.Errorf("an AI's newest picture: %q, %d read", out, w.reads)
 	}
 	// Read and no secret, it is in the AI's list and found by what it says.
-	if out := w.ok(ai, "#type:picture"); strings.Count(out, "\n") != 2 || !strings.HasPrefix(out, "00003  ") {
+	if out := w.ok(ai, "-v", "#type:picture"); strings.Count(out, "\n") != 2 || !strings.HasPrefix(out, "00003  ") {
 		t.Errorf("an AI's pictures afterwards: %q", out)
 	}
-	if out := w.ok(ai, "größe"); !strings.HasPrefix(out, "00003  picture") {
+	if out := w.ok(ai, "-v", "größe"); !strings.HasPrefix(out, "00003  picture") {
 		t.Errorf("an AI searching a word of it: %q", out)
 	}
 	if out := w.ok(ai, "get", "3"); out != "says: Größe 12" || w.reads != 1 {
@@ -833,5 +919,118 @@ func TestPicturesNotReadYetAndAIs(t *testing.T) {
 	code, out, errOut := w.run(call{noReader: true}, "get", "--text", "7")
 	if code != 0 || out != "" || !strings.Contains(errOut, "no text recognition") || unread(7) {
 		t.Errorf("a person's get --text without any recognition: exit %d, %q, %q", code, out, errOut)
+	}
+}
+
+// One entry printed whole: the newest with -l, one from the top with -l and
+// a count, the newest a search finds with -l and the search, and the one
+// whose number is all that was asked for.
+func TestOneEntryWhole(t *testing.T) {
+	w := newWorld(t)
+	w.copy(store.New{Content: "the oldest\nof two lines\n"})                                                      // 1
+	w.copy(store.New{Content: "invoice 4711 for Jörg", Tags: []string{"invoice"}})                                // 2
+	w.copy(store.New{Kind: store.Picture, PNG: []byte("says: Umsatz 2026"), Width: 8, Height: 6, Title: "Chart"}) // 3
+	w.copy(store.New{Kind: store.Picture, PNG: []byte("says: "), Width: 4, Height: 2, Title: "Photo"})            // 4: nothing is written in it
+	w.copy(store.New{Content: "invoice 4712"})                                                                    // 5
+	w.copy(store.New{Content: "2 + 2"})                                                                           // 6
+	w.ok(call{}, "get", "--text", "3")                                                                            // the watcher has read the pictures
+	w.ok(call{}, "get", "--text", "4")
+	w.reads = 0
+	term := call{terminal: true, width: 80}
+
+	for args, want := range map[string]string{
+		"-l":           "2 + 2",
+		"-l 1":         "2 + 2",
+		"-l 2":         "invoice 4712",
+		"-l 6":         "the oldest\nof two lines\n",
+		"2 -l":         "invoice 4712",
+		"-l invoice":   "invoice 4712",
+		"-l 2 invoice": "invoice 4711 for Jörg",
+		"-l #invoice":  "invoice 4711 for Jörg",
+		"-l -- 2":      "2 + 2", // after --, a number is a word to search for
+		"-l -- 4711":   "invoice 4711 for Jörg",
+		"0x2":          "invoice 4711 for Jörg",
+		`\0x00002`:     "invoice 4711 for Jörg",
+		"get 2":        "invoice 4711 for Jörg",
+		"-b 0x1":       "the oldest\nof two lines\n",
+		"-l -b":        "2 + 2",
+		"-l 3":         "says: ", // a picture into a pipe is its file
+		"0x3":          "says: Umsatz 2026",
+		"-b 0x3":       "says: Umsatz 2026",
+		"-l --image":   "says: ",
+		"-l 2 --image": "says: Umsatz 2026",
+		"-l --text":    "",
+		"-l 2 --text":  "Umsatz 2026",
+		"--text 0x3":   "Umsatz 2026",
+		"-l chart":     "says: Umsatz 2026",
+		"-l -n 5 -v":   "2 + 2",
+	} {
+		if out := w.ok(call{}, strings.Fields(args)...); out != want {
+			t.Errorf("nclip %s: %q, want %q", args, out, want)
+		}
+	}
+	// On a terminal a text ends its line, and a picture is what is written
+	// in it; one without any text is its line of the list.
+	for args, want := range map[string]string{
+		"-l":       "2 + 2\n",
+		"0x1":      "the oldest\nof two lines\n",
+		"0x3":      "Umsatz 2026\n",
+		"-l 4":     "Umsatz 2026\n",
+		"get 3":    "Umsatz 2026\n",
+		"0x4":      "Photo · 4×2\n",
+		"-l 3":     "Photo · 4×2\n",
+		"-v 0x4":   "00004  picture  2026-12-02 18:24  Photo · 4×2\n",
+		"-l photo": "Photo · 4×2\n",
+	} {
+		if out := w.ok(term, strings.Fields(args)...); out != want {
+			t.Errorf("nclip %s at a terminal: %q, want %q", args, out, want)
+		}
+	}
+	// With anything beside it a number is a search, and lists.
+	if out := w.ok(call{}, "-v", "0x2", "0x5"); strings.Count(out, "\n") != 2 || !strings.HasPrefix(out, "00005  text  ") {
+		t.Errorf("two numbers: %q", out)
+	}
+	if out := w.ok(call{}, "0x2", "invoice"); out != "invoice 4711 for Jörg\n" {
+		t.Errorf("a number and a word: %q", out)
+	}
+	// "last" is a word like any other.
+	w.copy(store.New{Content: "the last straw"}) // 7
+	if out := w.ok(call{}, "last"); out != "the last straw\n" {
+		t.Errorf("nclip last: %q", out)
+	}
+	if code, _, errOut := w.run(call{}, "-l", "nowhere"); code != 1 || !strings.Contains(errOut, "nothing found") {
+		t.Errorf("-l with a search that finds nothing: exit %d, %q", code, errOut)
+	}
+	if code, _, errOut := w.run(call{}, "-l", "99"); code != 1 || !strings.Contains(errOut, "nothing found") {
+		t.Errorf("-l 99: exit %d, %q", code, errOut)
+	}
+	if code, _, errOut := w.run(call{}, "0x63"); code != 1 || !strings.Contains(errOut, "no entry 00063") {
+		t.Errorf("a number that is no entry: exit %d, %q", code, errOut)
+	}
+
+	// -b is for a file or a pipe. A terminal gets one line that says so, and
+	// nothing of the entry; -o takes it from a terminal too.
+	for _, args := range [][]string{{"-b", "0x3"}, {"-l", "-b"}, {"-b", "0x1"}, {"get", "-b", "1"}} {
+		code, out, errOut := w.run(term, args...)
+		if code != 1 || out != "" || strings.Count(errOut, "\n") != 1 || !strings.Contains(errOut, "> file") || strings.Contains(errOut, "oldest") {
+			t.Errorf("nclip %v at a terminal: exit %d, %q, %q", args, code, out, errOut)
+		}
+	}
+	file := filepath.Join(t.TempDir(), "out.bin")
+	for args, want := range map[string]string{"-b 0x3": "says: Umsatz 2026", "-b 0x1": "the oldest\nof two lines\n", "0x3": "says: Umsatz 2026", "-l": "the last straw"} {
+		if out := w.ok(term, append(strings.Fields(args), "-o", file)...); out != "" {
+			t.Errorf("nclip %s -o printed %q", args, out)
+		}
+		if raw, _ := os.ReadFile(file); string(raw) != want {
+			t.Errorf("nclip %s -o wrote %q, want %q", args, raw, want)
+		}
+	}
+	for args, want := range map[string]string{"-b": "-b gives one entry", "-b invoice": "-b gives one entry", "-b --text 0x3": "leave out --text", "-l --text --image": "not both"} {
+		if code, out, errOut := w.run(call{}, strings.Fields(args)...); code != 2 || out != "" || !strings.Contains(errOut, want) {
+			t.Errorf("nclip %s: exit %d, %q, %q", args, code, out, errOut)
+		}
+	}
+	if w.reads != 0 {
+		t.Errorf("%d pictures were read; the watcher had read them all", w.reads)
 	}
 }
