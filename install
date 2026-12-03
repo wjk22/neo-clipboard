@@ -117,7 +117,8 @@ if [ "$uninstall" = 1 ]; then
     rm -rf "$docs"
     rc=$(rc_file)
     if [ -f "$rc" ] && grep -qF "$mark" "$rc"; then
-        grep -vF "$mark" "$rc" > "$rc.nclip" && cat "$rc.nclip" > "$rc" && rm -f "$rc.nclip"
+        # grep says "no line left" the way it says "failed": that is none.
+        { grep -vF "$mark" "$rc" > "$rc.nclip" || true; } && cat "$rc.nclip" > "$rc" && rm -f "$rc.nclip"
     fi
     command -v kbuildsycoca6 > /dev/null 2>&1 && kbuildsycoca6 > /dev/null 2>&1 || true
     say "nclip is removed."
@@ -206,6 +207,7 @@ else
     say "Tesseract, which reads the text in pictures, is not installed. Without it nclip reads no picture, and gives none to AIs."
     ask "Languages to install it with, as apt names them (eng, deu, pol, chi-sim ...), or none for no Tesseract" "$suggest"
 fi
+reply=$(say "$reply" | tr '[:upper:]' '[:lower:]')
 if [ "$reply" != none ]; then
     command -v tesseract > /dev/null 2>&1 || need tesseract-ocr
     for language in $(say "$reply" | tr ',_' ' -'); do

@@ -365,9 +365,9 @@ const (
 //
 // Typing takes the desktop's leave, which it asks the person for the first
 // time. Where that was refused, or the settings say that Enter only copies,
-// or the window did not come back to the front, or a key is still held
-// down, the first of them is on the clipboard and a quiet notification says
-// so: Ctrl+V pastes it.
+// or the window did not come back to the front, or nclip can't tell which
+// window is in front, or a key is still held down, the first of them is on
+// the clipboard and a quiet notification says so: Ctrl+V pastes it.
 func (d *daemon) put(clips []platform.Clip, target string, typed bool) {
 	defer func() {
 		d.mu.Lock()

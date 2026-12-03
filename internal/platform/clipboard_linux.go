@@ -3,6 +3,7 @@ package platform
 import (
 	"bytes"
 	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"image"
 	_ "image/gif"
@@ -37,6 +38,11 @@ const (
 	// ownForm is on the clipboard with everything nclip puts there, as the
 	// format "nclip" is on Windows.
 	ownForm = "application/x-nclip"
+	// writeForm, with a write's mark behind it, is the name of one more form
+	// of that write: the desktop tells the forms of what is on the clipboard,
+	// and by this one nclip knows which of its writes that is without asking
+	// anyone for a form's content.
+	writeForm = ownForm + ";write="
 	// secretForm is how a password manager says on KDE that a copy is none
 	// for a clipboard history: this form, with the content "secret".
 	secretForm = "x-kde-passwordManagerHint"
@@ -62,6 +68,7 @@ type board struct {
 	manager uint32
 	device  uint32
 	maxText int
+	soon    time.Duration // how long a program is given to hand out a text or a mark of its copy
 
 	// What only watch touches.
 	offers    map[uint32][]string // the offers that were announced, and the forms each has
@@ -70,11 +77,12 @@ type board struct {
 	last      *Clip               // the copy of another program that is the clipboard now, to keep it there
 
 	changes atomic.Uint32 // counts the clipboard's changes
-	ours    chan struct{} // gets a token when the clipboard turned out to be nclip's own
 
 	mu      sync.Mutex
 	sources map[uint32]offered // what nclip offers, until the compositor says it is no longer wanted
-	current uint32             // the one of them that is the clipboard now, or 0
+	past    map[uint32]bool    // what nclip offered and no longer does, until the number is another offer's
+	holds   Mark               // the write of nclip that the clipboard is now, as the desktop told it,
+	held    bool               // if it is one
 }
 
 // offered is one thing nclip put on the clipboard.
@@ -105,7 +113,7 @@ func openBoard(maxText int) (*board, error) {
 		w.conn.Close()
 		return nil, errors.New("this desktop gives a program no way to watch the clipboard (it has no data-control protocol)")
 	}
-	b := &board{w: w, maxText: maxText, offers: map[uint32][]string{}, ours: make(chan struct{}, 1), sources: map[uint32]offered{}}
+	b := &board{w: w, maxText: maxText, soon: 3 * time.Second, offers: map[uint32][]string{}, sources: map[uint32]offered{}}
 	seatObject, err := w.bind(registry, seat, "wl_seat", 1)
 	if err == nil {
 		b.manager, err = w.bind(registry, manager, name, version)
@@ -128,12 +136,21 @@ func openBoard(maxText int) (*board, error) {
 	return b, nil
 }
 
-func (b *board) close() { b.w.conn.Close() }
+func (b *board) close() {
+	b.w.conn.Close()
+	for _, pipe := range b.w.fds {
+		syscall.Close(pipe)
+	}
+}
 
 // watch hears every change of the clipboard and calls copied with what is
 // there, until the connection ends, which is an error. It also hands out
 // what nclip itself has on the clipboard to whoever pastes it.
-func (b *board) watch(copied func(Copy)) error {
+//
+// copied says whether the copy may stay on the clipboard when its program is
+// gone: only then is it kept to be put back. Without copied nothing is read
+// off the clipboard at all: that is a run which only holds something there.
+func (b *board) watch(copied func(Copy) bool) error {
 	for {
 		e, err := b.w.next()
 		if err != nil {
@@ -151,6 +168,12 @@ func (b *board) watch(copied func(Copy)) error {
 				b.changes.Add(1)
 				b.drop(b.selection)
 				b.selection = e.number()
+				// Which write of nclip the clipboard is now, if it is one:
+				// with every change that is asked anew.
+				mark, own := written(b.offers[b.selection])
+				b.mu.Lock()
+				b.holds, b.held = mark, own
+				b.mu.Unlock()
 				if b.before != 0 {
 					continue // it is no new copy
 				}
@@ -164,19 +187,18 @@ func (b *board) watch(copied func(Copy)) error {
 					}
 					continue
 				}
-				if c, ok := b.read(b.selection, b.offers[b.selection]); ok {
-					if c.Own {
-						select {
-						case b.ours <- struct{}{}:
-						default:
-						}
-					} else if !c.Marked && !c.TooLong {
-						// What a password manager copied it takes away itself, for good.
-						b.last = &Clip{Text: c.Text, HTML: c.HTML, RTF: c.RTF, Files: c.Files, PNG: c.PNG}
-					}
-					if copied != nil {
-						copied(c)
-					}
+				if copied == nil {
+					continue
+				}
+				c, ok := b.read(b.selection, b.offers[b.selection])
+				if !ok {
+					continue
+				}
+				// What a password manager copied it takes away itself, for
+				// good; and so does what copied says is not to stay: a
+				// secret, a copy that is not recorded.
+				if copied(c) && !c.Own && !c.Marked && !c.TooLong {
+					b.last = &Clip{Text: c.Text, HTML: c.HTML, RTF: c.RTF, Files: c.Files, PNG: c.PNG}
 				}
 			case 2: // finished
 				return errors.New("the desktop took the clipboard away")
@@ -193,8 +215,17 @@ func (b *board) watch(copied func(Copy)) error {
 		}
 		b.mu.Lock()
 		source, is := b.sources[e.object]
+		past := b.past[e.object]
 		b.mu.Unlock()
 		if !is {
+			// Someone asks for a write that is no longer offered: the pipe
+			// that came with the asking is closed, so that nobody waits at
+			// it and the next asking gets its own.
+			if past && e.opcode == 0 {
+				if to, ok := b.w.descriptor(); ok {
+					syscall.Close(to)
+				}
+			}
 			continue
 		}
 		switch e.opcode {
@@ -214,9 +245,10 @@ func (b *board) watch(copied func(Copy)) error {
 		case 1: // cancelled: something else was copied
 			b.mu.Lock()
 			delete(b.sources, e.object)
-			if b.current == e.object {
-				b.current = 0
+			if b.past == nil {
+				b.past = map[uint32]bool{}
 			}
+			b.past[e.object] = true
 			b.mu.Unlock()
 			b.w.send(e.object, 1 /* destroy */)
 		}
@@ -285,10 +317,14 @@ func (b *board) read(offer uint32, forms []string) (c Copy, ok bool) {
 	if has(emptyForm) {
 		return c, false // another clipboard history put back what was copied before: no new copy
 	}
-	const soon, long = 3 * time.Second, 30 * time.Second
+	const long = 30 * time.Second
+	soon := b.soon
 	if has(secretForm) {
-		hint, _, _ := b.receive(offer, secretForm, 16, soon)
-		c.Marked = string(hint) == "secret"
+		// Only a hint that was read, whole, and says something else makes
+		// no secret of the copy. One that can't be read is one that may
+		// say "secret".
+		hint, more, err := b.receive(offer, secretForm, 16, soon)
+		c.Marked = err != nil || more || len(hint) == 0 || string(hint) == "secret"
 	}
 	if has("text/uri-list") {
 		if list, more, err := b.receive(offer, "text/uri-list", 1<<20, soon); err == nil && !more {
@@ -381,25 +417,24 @@ func filesOf(list string) (paths []string) {
 	return paths
 }
 
-// put makes a Clip the clipboard, and waits until the desktop says it is.
+// put makes a Clip the clipboard, and waits until the desktop says that
+// the clipboard is this very write: another write of nclip, an earlier one
+// or that of another run, is not it.
 func (b *board) put(c Clip) (Mark, error) {
 	var mark Mark
 	if _, err := rand.Read(mark[:]); err != nil {
 		return mark, err
 	}
-	select {
-	case <-b.ours: // from an earlier one
-	default:
-	}
 	if err := b.offer(c, mark, false); err != nil {
 		return mark, err
 	}
-	select {
-	case <-b.ours:
-		return mark, nil
-	case <-time.After(2 * time.Second):
-		return mark, errors.New("the desktop did not take it onto the clipboard")
+	for waited := 0; b.mine(mark) != nil; waited++ {
+		if waited == 400 {
+			return mark, errors.New("the desktop did not take it onto the clipboard")
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
+	return mark, nil
 }
 
 // offer asks the desktop to make a Clip the clipboard: always, or only if
@@ -421,25 +456,40 @@ func (b *board) offer(c Clip, mark Mark, ifEmpty bool) error {
 	}
 	b.mu.Lock()
 	b.sources[source] = offered{mark, forms}
-	b.current = source
+	delete(b.past, source)
 	b.mu.Unlock()
 	return b.w.send(b.device, 0 /* set_selection */, source)
 }
 
-// mine reports whether the clipboard is still nclip's write with a mark:
-// nil if it is.
+// mine reports whether the clipboard is nclip's write with a mark: nil if
+// it is. It goes by what the desktop said the clipboard is, not by what
+// nclip asked it to be, and every change of the clipboard is asked anew.
 func (b *board) mine(mark Mark) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.current == 0 || b.sources[b.current].mark != mark {
+	if !b.held || b.holds != mark {
 		return errChanged
 	}
 	return nil
 }
 
+// written is the mark of the write of nclip that has these forms, if they
+// are those of one.
+func written(forms []string) (mark Mark, ok bool) {
+	for _, name := range forms {
+		if text, is := strings.CutPrefix(name, writeForm); is {
+			if n, err := hex.Decode(mark[:], []byte(text)); err == nil && n == len(mark) && len(text) == 2*len(mark) {
+				return mark, true
+			}
+		}
+	}
+	return Mark{}, false
+}
+
 // clipForms are the forms a Clip is offered in. nclip's marker, which holds
-// the write's mark, and what keeps a private copy out of KDE's own
-// clipboard history come first.
+// the write's mark, the form that names it, and what keeps a private copy
+// out of KDE's own clipboard history come first. What is put back for a
+// program that is gone has no mark: nobody waits for it.
 func clipForms(c Clip, mark Mark) []mimeForm {
 	text := func(s string) (forms []mimeForm) {
 		for _, name := range textForms {
@@ -448,6 +498,9 @@ func clipForms(c Clip, mark Mark) []mimeForm {
 		return forms
 	}
 	forms := []mimeForm{{ownForm, mark[:]}}
+	if mark != (Mark{}) {
+		forms = append(forms, mimeForm{writeForm + hex.EncodeToString(mark[:]), nil})
+	}
 	if c.Private {
 		forms = append(forms, mimeForm{secretForm, []byte("secret")})
 	}

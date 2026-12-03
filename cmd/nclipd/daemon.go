@@ -29,12 +29,15 @@ func tip(persona string, paused bool) string {
 	return t
 }
 
-// copied records a copy.
-func (d *daemon) copied(c platform.Copy) {
+// copied records a copy. It reports whether the copy may stay on the
+// clipboard when the program that made it is gone, which a desktop asks
+// that takes a copy away with its program: a copy that is recorded, and no
+// secret. A password manager takes its copy away on purpose.
+func (d *daemon) copied(c platform.Copy) bool {
 	// What nclip put on the clipboard itself is in the history already, or,
 	// like the recovery words, must never get there.
 	if c.Own || d.paused.Load() {
-		return
+		return false
 	}
 	from := ""
 	if c.App != "" {
@@ -42,24 +45,25 @@ func (d *daemon) copied(c platform.Copy) {
 	}
 	if c.TooLong {
 		log.Printf("a text%s is over 1 MB and was not recorded", from)
-		return
+		return false
 	}
 	for _, form := range c.LeftOut {
 		log.Printf("a text%s was recorded without its %s, which is over %d MB", from, form, platform.RichLimit(store.MaxText)>>20)
 	}
 	cfg := app.LoadConfig(d.home)
 	if c.App != "" && slices.Contains(cfg.Ignore, c.App) {
-		return // a program the settings say not to record
+		return false // a program the settings say not to record
 	}
 	n := entry(c, cfg.Active, c.At)
+	stays := !n.Secret && n.Kind != store.Secret
 	again := d.seen.again(n)
 	defer func() { d.seen.done(time.Now()) }()
 	if again {
-		return
+		return stays
 	}
 	if _, err := d.store.Add(n); err != nil {
 		log.Print("a copy was not recorded: ", err)
-		return
+		return stays
 	}
 	if n.Kind == store.Picture {
 		select {
@@ -67,6 +71,7 @@ func (d *daemon) copied(c platform.Copy) {
 		default: // it is asked for already
 		}
 	}
+	return stays
 }
 
 // reader has the text in pictures read whenever there is a picture to read.

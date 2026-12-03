@@ -169,7 +169,7 @@ func run(home string, s *store.Store) error {
 		close(d.fonts)
 	}()
 
-	d.desk = &platform.Desk{MaxText: store.MaxText, Copied: d.copied, Open: d.toggle, Menu: d.menu, Trouble: func(what string) { log.Print(what) }}
+	d.desk = &platform.Desk{MaxText: store.MaxText, Copied: func(c platform.Copy) { d.copied(c) }, Open: d.toggle, Menu: d.menu, Trouble: func(what string) { log.Print(what) }}
 	go d.reader()
 	if hotkey, err := platform.ParseHotkey(cfg.Hotkey); err != nil {
 		log.Print("no hotkey: ", err)

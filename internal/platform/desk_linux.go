@@ -24,7 +24,7 @@ type Desk struct {
 	Name    string                                           // tells this watcher from one for another history
 	Hotkey  Hotkey                                           // the hotkey nclip asks the desktop for the first time; none if Key is empty
 	MaxText int                                              // a copied text of more bytes than this is not taken; 0 for any
-	Copied  func(Copy)                                       // something was copied
+	Copied  func(Copy) bool                                  // something was copied; it says whether that may stay on the clipboard when its program is gone
 	Open    func()                                           // the hotkey was pressed, the icon clicked, or nclipd started a second time
 	Menu    func() []Item                                    // the icon was right-clicked: what its menu offers
 	Trouble func(string)                                     // something that is worth a line in the log
@@ -149,14 +149,12 @@ func (d *Desk) watch() error {
 
 // copied is a copy, with the window that was in front when it was made:
 // Wayland does not say which program copied.
-func (d *Desk) copied(c Copy) {
+func (d *Desk) copied(c Copy) bool {
 	d.mu.Lock()
 	from := d.front
 	d.mu.Unlock()
 	c.App, c.Title = program(from.Class), from.Title
-	if d.Copied != nil {
-		d.Copied(c)
-	}
+	return d.Copied != nil && d.Copied(c)
 }
 
 // program is the name a window's program has in #app: tags: the last part
@@ -339,63 +337,123 @@ func (d *Desk) Forget() {
 // was no. The leave is kept, by Keep, so that it is asked once.
 //
 // Wayland gives no way to type into one window only: the keys go to the
-// window in front. Where KWin does not tell which that is, they are typed
-// after a moment in which the popup has gone.
+// window in front. Where KWin does not tell which that is, or the popup was
+// called from no window, nothing is typed and nobody is asked.
 func (d *Desk) PasteInto(target string, sequence uint32, mark Mark) error {
 	if d.bus == nil {
 		return errors.New("the session bus does not answer, so nothing was typed; the entry is on the clipboard")
 	}
+	var handle dbus.ObjectPath
+	return plasmaTyping{
+		watched: d.Watched,
+		front: func() string {
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			return d.now.ID
+		},
+		leave: func() (err error) {
+			handle, err = d.leave()
+			return err
+		},
+		sequence: d.ClipboardSequence,
+		mine: func(mark Mark) error {
+			d.mu.Lock()
+			b := d.board
+			d.mu.Unlock()
+			return b.mine(mark)
+		},
+		send: func() error {
+			err := d.bus.ctrlV(handle)
+			if err != nil {
+				// That session is of no use: the next paste opens another,
+				// with the leave that is kept.
+				d.mu.Lock()
+				if d.typing == handle {
+					d.typing = ""
+				}
+				d.mu.Unlock()
+			}
+			return err
+		},
+		wait: time.Sleep,
+	}.paste(target, sequence, mark)
+}
+
+// leave is the portal's session nclip types through. The first one is
+// opened here, which is when KDE asks the person.
+func (d *Desk) leave() (dbus.ObjectPath, error) {
 	d.asking.Lock()
+	defer d.asking.Unlock()
 	d.mu.Lock()
 	handle, token := d.typing, d.Token
 	d.mu.Unlock()
-	if handle == "" {
-		var err error
-		handle, token, err = d.bus.typist(token, func() {
-			d.mu.Lock()
-			d.typing = ""
-			d.mu.Unlock()
-		})
-		if err != nil {
-			d.asking.Unlock()
-			return err
-		}
-		d.mu.Lock()
-		d.typing, d.Token = handle, token
-		d.mu.Unlock()
-		if d.Keep != nil {
-			d.Keep(token)
-		}
+	if handle != "" {
+		return handle, nil
 	}
-	d.asking.Unlock()
-	if d.Watched() && target != "" {
-		for tries := 0; ; tries++ {
-			d.mu.Lock()
-			front := d.now.ID
-			d.mu.Unlock()
-			if front == target {
-				break
-			}
-			if tries == 150 {
-				return errors.New("another window came to the front, so nothing was typed; the entry is on the clipboard")
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		time.Sleep(40 * time.Millisecond) // the window takes the keyboard
-	} else {
-		time.Sleep(150 * time.Millisecond)
+	handle, token, err := d.bus.typist(token, func() {
+		d.mu.Lock()
+		d.typing = ""
+		d.mu.Unlock()
+	})
+	if err != nil {
+		return "", err
 	}
 	d.mu.Lock()
-	b, front := d.board, d.now.ID
+	d.typing, d.Token = handle, token
 	d.mu.Unlock()
-	if err := b.mine(mark); err != nil {
+	if d.Keep != nil {
+		d.Keep(token)
+	}
+	return handle, nil
+}
+
+// plasmaTyping is what pasting asks of the desktop. Plasma answers in Desk; the
+// tests have a desktop of their own.
+type plasmaTyping struct {
+	watched  func() bool      // KWin tells which window is in front
+	front    func() string    // the window in front
+	leave    func() error     // gets the desktop's leave to type, which asks the person the first time
+	sequence func() uint32    // counts the changes of the clipboard
+	mine     func(Mark) error // nil if what is on the clipboard is nclip's write with this mark
+	send     func() error     // types Ctrl+V into the window in front
+	wait     func(time.Duration)
+}
+
+var (
+	errNoTarget = errors.New("nclip can't tell which window to paste into, so nothing was typed; the entry is on the clipboard")
+	errFront    = errors.New("another window came to the front, so nothing was typed; the entry is on the clipboard")
+)
+
+// paste types Ctrl+V if the target window is in front and the clipboard is
+// still the write with the mark. That the desktop lets nclip type says
+// nothing about where the keys go: without a target, or without KWin
+// telling which window is in front, nothing is typed, and the person is not
+// asked for a leave that would not be used. Both are looked at again after
+// the question, which can be up for a while, and right before the keys.
+func (t plasmaTyping) paste(target string, sequence uint32, mark Mark) error {
+	if !t.watched() || target == "" {
+		return errNoTarget
+	}
+	if err := t.leave(); err != nil {
+		return err
+	}
+	for tries := 0; t.front() != target; tries++ {
+		if tries == 150 {
+			return errFront
+		}
+		t.wait(10 * time.Millisecond)
+	}
+	t.wait(40 * time.Millisecond) // the window takes the keyboard
+	if err := t.mine(mark); err != nil {
 		return err
 	}
 	switch {
-	case b.changes.Load() != sequence:
+	case t.sequence() != sequence:
 		return errChanged
-	case d.Watched() && target != "" && front != target:
-		return errors.New("another window came to the front, so nothing was typed; the entry is on the clipboard")
+	case !t.watched():
+		return errNoTarget
+	case t.front() != target:
+		return errFront
 	}
-	return d.bus.ctrlV(handle)
+	return t.send()
 }
