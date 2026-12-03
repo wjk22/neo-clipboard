@@ -6,6 +6,7 @@ package ui
 import (
 	"image"
 	"image/color"
+	"runtime"
 
 	"gioui.org/font"
 	"gioui.org/font/gofont"
@@ -88,11 +89,14 @@ type Theme struct {
 	Dark   bool
 }
 
-// The typefaces: Windows' own first, Go's as what is always there.
-const (
-	face = font.Typeface("Segoe UI, Go")
-	mono = font.Typeface("Cascadia Mono, Consolas, Go Mono")
-)
+// The typefaces: the system's own first, which on Linux are those KDE comes
+// with, and Go's as what is always there.
+var face, mono = func() (font.Typeface, font.Typeface) {
+	if runtime.GOOS == "linux" {
+		return "Noto Sans, DejaVu Sans, Go", "Hack, Noto Sans Mono, DejaVu Sans Mono, Go Mono"
+	}
+	return "Segoe UI, Go", "Cascadia Mono, Consolas, Go Mono"
+}()
 
 // Text sizes and row heights.
 const (

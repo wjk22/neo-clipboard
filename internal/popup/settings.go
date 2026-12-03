@@ -2,6 +2,7 @@ package popup
 
 import (
 	"fmt"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,13 +15,26 @@ import (
 type Setup struct {
 	Config       func() app.Config      // config.json as it is now
 	Save         func(app.Config) error // writes it, and the watcher goes by it at once; an error changed nothing
-	Autostart    func() bool            // whether nclipd starts when the user signs in to Windows
+	Autostart    func() bool            // whether nclipd starts when the user signs in
 	SetAutostart func(bool) error
-	Words        func() ([]string, error) // the 24 recovery words
-	Show         func(path string) error  // opens a folder, or a file to edit
-	Pictures     string                   // where the pictures are
-	File         string                   // config.json
+	// Where the desktop keeps the hotkey and not config.json, as KDE does:
+	// the hotkey as the desktop has it, and what opens the desktop's own
+	// page to change it. Nil where the hotkey is nclip's to set.
+	Hotkey       func() string
+	ChangeHotkey func() error
+	// Where typing Ctrl+V takes the desktop's leave: SetTyping switches
+	// between Enter typing it and Enter only copying. Nil where nobody is
+	// asked.
+	SetTyping func(bool) error
+	Words     func() ([]string, error) // the 24 recovery words
+	Show      func(path string) error  // opens a folder, or a file to edit
+	Pictures  string                   // where the pictures are
+	File      string                   // config.json
 }
+
+// StartName is what the row is called that has nclipd start when the user
+// signs in.
+var StartName = map[bool]string{true: "Start with Windows", false: "Start at login"}[runtime.GOOS == "windows"]
 
 // Setting is what a row of the settings page is about.
 type Setting int
@@ -35,6 +49,7 @@ const (
 	SetWords
 	SetPictures
 	SetFile
+	SetPaste
 )
 
 // Row is one line of the settings page.
@@ -133,10 +148,26 @@ func (m *Model) rows() {
 	if p.Words != nil {
 		words = "Hide"
 	}
+	hotkey := Row{Is: SetHotkey, Name: "Hotkey", Value: c.Hotkey, Hint: "Enter change"}
+	if m.Setup.ChangeHotkey != nil {
+		hotkey.Hint = "Enter change it, in the desktop's own settings"
+		if hotkey.Value = m.Setup.Hotkey(); hotkey.Value == "" {
+			hotkey.Value = "none: the desktop has given nclip no hotkey"
+		}
+	}
 	p.Rows = append(p.Rows,
 		Row{Is: SetNewPersona, Name: "+ New persona", Hint: "Enter name it"},
-		Row{Is: SetHotkey, Name: "Hotkey", Value: c.Hotkey, Hint: "Enter change"},
-		Row{Is: SetAutostart, Name: "Start with Windows", Value: on, Hint: "Enter switch on or off"},
+		hotkey,
+		Row{Is: SetAutostart, Name: StartName, Value: on, Hint: "Enter switch on or off"},
+	)
+	if m.Setup.SetTyping != nil {
+		paste := "types Ctrl+V into the window"
+		if c.Paste == "copy" {
+			paste = "copies only: you press Ctrl+V"
+		}
+		p.Rows = append(p.Rows, Row{Is: SetPaste, Name: "Enter", Value: paste, Hint: "Enter switch: typing takes the desktop's leave, which it asks you for once"})
+	}
+	p.Rows = append(p.Rows,
 		Row{Is: SetIgnore, Name: "Apps to ignore", Value: ignore, Hint: "Enter change: copies from these programs are not recorded"},
 		Row{Is: SetKeep, Name: "Keep history", Value: keep, Hint: "Enter change: older entries are deleted for good; #keep and #pin stay"},
 		Row{Is: SetWords, Name: "Recovery words", Value: words, Hint: "Enter show or hide the 24 words that open the history"},
@@ -239,7 +270,19 @@ func (m *Model) SettingsEnter() {
 		case SetNewPersona:
 			p.Editing, p.Asks, p.Edit, p.renaming = true, "its name, like wojtek-work", "", ""
 		case SetHotkey:
+			if m.Setup.ChangeHotkey != nil {
+				if err := m.Setup.ChangeHotkey(); err != nil {
+					m.Note = err.Error()
+				}
+				return
+			}
 			p.Editing, p.Asks, p.Edit = true, "like ctrl+` or ctrl+alt+v", c.Hotkey
+		case SetPaste:
+			if err := m.Setup.SetTyping(c.Paste == "copy"); err != nil {
+				m.Note = err.Error()
+			}
+			p.config = m.Setup.Config()
+			m.rows()
 		case SetIgnore:
 			p.Editing, p.Asks, p.Edit = true, "programs as their #app: tags name them, like keepassxc, 1password; nothing for none", strings.Join(c.Ignore, ", ")
 		case SetKeep:

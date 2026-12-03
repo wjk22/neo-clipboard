@@ -3,6 +3,10 @@
 # Runs anywhere Go runs; nothing but Go is needed. On Windows itself,
 # install.cmd builds and installs in one go.
 #
+# "./build linux" builds builds/nclip and builds/nclipd for the Linux it
+# runs on instead. nclipd's window there takes a C compiler and the headers
+# of Wayland, xkbcommon and EGL; ./install sees to them.
+#
 # The version is MAJOR.MINOR from the VERSION file, then the number of commits
 # since VERSION last changed (that commit is 1), then the short commit hash:
 # 0.1.7 (3bc09b7). A build with uncommitted changes reads 0.1.7+dev (3bc09b7).
@@ -33,8 +37,15 @@ fi
 version="$(tr -d ' \r\n' < VERSION).${n:-0}$dirty (${hash:-no git})"
 
 mkdir -p builds
-export CGO_ENABLED=0 GOOS=windows GOARCH=amd64
 flags="-s -w -X 'github.com/wjk22/neo-clipboard/internal/app.Version=$version'"
+if [ "${1:-}" = linux ]; then
+    CGO_ENABLED=0 go build -trimpath -ldflags "$flags" -o builds/nclip ./cmd/nclip
+    # Wayland only: no X11, and OpenGL as every driver has it.
+    CGO_ENABLED=1 go build -trimpath -tags nox11,novulkan -ldflags "$flags" -o builds/nclipd ./cmd/nclipd
+    echo "built builds/nclip and builds/nclipd: $version"
+    exit 0
+fi
+export CGO_ENABLED=0 GOOS=windows GOARCH=amd64
 go build -trimpath -ldflags "$flags" -o builds/nclip.exe ./cmd/nclip
 go build -trimpath -ldflags "$flags -H windowsgui" -o builds/nclipd.exe ./cmd/nclipd
 echo "built builds/nclip.exe and builds/nclipd.exe: $version"

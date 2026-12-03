@@ -2,17 +2,12 @@ package platform
 
 import (
 	"bytes"
-	"errors"
 	"image"
 	"image/png"
 	"unicode"
 
 	"golang.org/x/image/draw"
 )
-
-// ErrNoReader: Windows can read text in pictures, but has that for none of
-// the languages on this computer.
-var ErrNoReader = errors.New("Windows has no text recognition for any language installed here; a language added in Settings, Time & language, brings it, and the pictures are read then")
 
 // A picture of at most this many pixels along each side is made twice as
 // large before it is read: letters as small as a screen at 100 % shows them

@@ -1054,9 +1054,9 @@ func TestRecoveryAndRestore(t *testing.T) {
 		t.Errorf("the words changed: %q", out)
 	}
 
-	// A key made for another Windows login is as good as none.
+	// A key made for another login is as good as none.
 	os.WriteFile(keyFile, []byte("user2:0123456789abcdef0123456789abcdef"), 0o600)
-	if code, _, errOut := w.run(call{}); code != 1 || !strings.Contains(errOut, "another Windows login") {
+	if code, _, errOut := w.run(call{}); code != 1 || !strings.Contains(errOut, "another login or another computer") {
 		t.Errorf("another user's key: exit %d, %q", code, errOut)
 	}
 	w.ok(pipe(strings.Join(words, "\n")), "restore")
@@ -1343,7 +1343,7 @@ func TestPicturesNotReadYetAndAIs(t *testing.T) {
 	none := call{as: "kowalski", noReader: true}
 	for _, args := range [][]string{{"get", "6"}, {"0x6"}, {"-b", "0x6"}, {"get", "--text", "6"}, {"-l"}, {"-l", "--image"}, {"get", "last"}, {"tag", "6", "#mine"}} {
 		code, out, errOut := w.run(none, args...)
-		if code != 1 || out != "" || !strings.Contains(errOut, "entry 00006 is a picture that could not be read") || !strings.Contains(errOut, "no text recognition") {
+		if code != 1 || out != "" || !strings.Contains(errOut, "entry 00006 is a picture that could not be read") || !strings.Contains(errOut, app.ErrNoReader.Error()) {
 			t.Errorf("an AI running %v without any recognition: exit %d, %q, %q", args, code, out, errOut)
 		}
 	}
@@ -1352,7 +1352,7 @@ func TestPicturesNotReadYetAndAIs(t *testing.T) {
 	}
 	person := call{noReader: true}
 	code, out, errOut := w.run(person, "get", "--text", "6")
-	if code != 1 || out != "" || !strings.Contains(errOut, "entry 00006 was not read") || !strings.Contains(errOut, "no text recognition") || !unread(6) {
+	if code != 1 || out != "" || !strings.Contains(errOut, "entry 00006 was not read") || !strings.Contains(errOut, app.ErrNoReader.Error()) || !unread(6) {
 		t.Errorf("a person's get --text without any recognition: exit %d, %q, %q, unread %v", code, out, errOut, unread(6))
 	}
 	if out := w.ok(person, "get", "6"); out != "says: nobody reads this" || !unread(6) {

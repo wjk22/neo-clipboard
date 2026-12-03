@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"unicode"
@@ -33,11 +34,23 @@ const (
 	configName = "config.json"
 )
 
-// Home is the folder that holds the history: %LOCALAPPDATA%\nclip, or the
-// folder NCLIP_HOME names.
+// Home is the folder that holds the history: %LOCALAPPDATA%\nclip on
+// Windows, ~/.local/share/nclip on Linux (or where XDG_DATA_HOME points),
+// or the folder NCLIP_HOME names.
 func Home() (string, error) {
 	if dir := os.Getenv("NCLIP_HOME"); dir != "" {
 		return filepath.Abs(dir)
+	}
+	if runtime.GOOS == "linux" {
+		// What the user makes and keeps; ~/.cache is for what may be thrown away.
+		if dir := os.Getenv("XDG_DATA_HOME"); filepath.IsAbs(dir) {
+			return filepath.Join(dir, "nclip"), nil
+		}
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(home, ".local", "share", "nclip"), nil
 	}
 	base, err := os.UserCacheDir() // %LOCALAPPDATA% on Windows
 	if err != nil {
@@ -63,6 +76,12 @@ type Config struct {
 	// KeepDays is how many days an entry stays in the history; 0 keeps
 	// everything. An entry tagged #keep or #pin stays whatever its age.
 	KeepDays int `json:"keep_days"`
+	// Paste is "copy" where Enter only puts an entry on the clipboard, for
+	// the person to press Ctrl+V; without it Enter types Ctrl+V too. On
+	// Linux that takes the desktop's leave, which it asks the person for
+	// once: a no there writes "copy" here. Windows asks nobody and knows
+	// no "copy".
+	Paste string `json:"paste,omitempty"`
 }
 
 // DefaultHotkey opens the popup when config.json names no other.
@@ -98,6 +117,9 @@ func LoadConfig(dir string) Config {
 	}
 	c.Ignore = Programs(strings.Join(c.Ignore, " "))
 	c.KeepDays = max(0, c.KeepDays)
+	if c.Paste = strings.ToLower(strings.TrimSpace(c.Paste)); c.Paste != "copy" {
+		c.Paste = ""
+	}
 	return c
 }
 
@@ -137,8 +159,10 @@ func SaveConfig(dir string, c Config) error {
 		quoted, _ := json.Marshal(name)
 		raw = append(append(append(raw, quoted...), ':'), value...)
 	}
-	for _, name := range []string{"personas", "active", "hotkey", "ignore", "keep_days"} {
-		write(name, parts[name])
+	for _, name := range []string{"personas", "active", "hotkey", "ignore", "keep_days", "paste"} {
+		if value, has := parts[name]; has { // "paste" is there only where it says something
+			write(name, value)
+		}
 		delete(all, name)
 	}
 	for _, name := range slices.Sorted(maps.Keys(all)) {
@@ -183,6 +207,10 @@ type State struct {
 	// ToldNoReader: the user was told, once, that pictures stay private
 	// because Windows has no language to read them in.
 	ToldNoReader bool `json:"told_no_reader,omitempty"`
+	// Typing is the leave to type Ctrl+V that the desktop gave nclip on
+	// Linux: the token by which its portal knows nclip again, so that it
+	// asks the person once.
+	Typing string `json:"typing,omitempty"`
 }
 
 // Place is where the preview's window was left by hand: its corner, counted
@@ -286,7 +314,7 @@ func Key(dir string) ([]byte, error) {
 	}
 	key, err := Unprotect(wrapped)
 	if err != nil || len(key) != 32 {
-		return nil, &LockedError{dir, "its key was made for another Windows login and can't be read here"}
+		return nil, &LockedError{dir, "its key was made for another login or another computer and can't be read here"}
 	}
 	return key, nil
 }

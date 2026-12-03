@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"errors"
 	"fmt"
 	"runtime"
 	"slices"
@@ -17,6 +18,10 @@ import (
 // It belongs to the Windows Runtime, whose objects are called through their
 // tables of functions; the numbers below are the places in those tables, as
 // the Windows SDK's windows.media.ocr.idl and its neighbours give them.
+
+// ErrNoReader: Windows can read text in pictures, but has that for none of
+// the languages on this computer.
+var ErrNoReader = errors.New("Windows has no text recognition for any language installed here; a language added in Settings, Time & language, brings it, and the pictures are read then")
 
 var (
 	combase                    = windows.NewLazySystemDLL("combase.dll")

@@ -124,7 +124,7 @@ func (e *echo) done(at time.Time) { e.until = at.Add(echoWithin) }
 const (
 	readDone     = 0
 	readFailed   = 1
-	readNoReader = 3 // Windows has no text recognition for a language of this computer
+	readNoReader = 3 // nothing on this computer reads text in pictures: see platform.ErrNoReader
 )
 
 // reading is nclipd --read, and nclipd --read <number> for one picture.
@@ -240,8 +240,8 @@ func onto(s *store.Store, id int64, form popup.Form) (store.Entry, platform.Clip
 	case e.Kind == store.Picture && written && e.Text == "":
 		return e, clip, errNoText
 	case e.Kind == store.Picture && written:
-		// With the line ends of Windows, which every program there takes.
-		clip.Text = strings.ReplaceAll(e.Text, "\n", "\r\n")
+		// With the line ends of the system, which every program there takes.
+		clip.Text = strings.ReplaceAll(e.Text, "\n", platform.LineEnd)
 	case e.Kind == store.Picture:
 		if clip.PNG, err = os.ReadFile(s.Path(e)); err != nil {
 			return e, clip, err
@@ -298,7 +298,7 @@ func clips(s *store.Store, ids []int64, form popup.Form) (now []store.Entry, out
 		text := func(c platform.Clip) bool { return c.PNG == nil && c.Files == nil }
 		switch {
 		case last >= 0 && text(clip) && text(out[last]):
-			between := "\r\n"
+			between := platform.LineEnd
 			switch {
 			case form == popup.OneLine:
 				between = " "

@@ -94,6 +94,14 @@ func format(name string) func() uintptr {
 	})
 }
 
+// Hold is for systems where a program has to stay for what it copied to
+// stay; Windows keeps a copy itself.
+func Hold() bool { return false }
+
+// LineEnd is what ends a line of a text nclip puts on the clipboard: the
+// line end of Windows, which every program there takes.
+const LineEnd = "\r\n"
+
 // Protect encrypts data for the logged-in Windows user (DPAPI).
 func Protect(data []byte) ([]byte, error) { return dpapi(data, windows.CryptProtectData) }
 

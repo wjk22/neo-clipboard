@@ -245,7 +245,7 @@ func TestWhatGoesOntoTheClipboard(t *testing.T) {
 		t.Errorf("Enter after the picture became a secret: private %v, entry %+v, %v", clip.Private, now, err)
 	}
 	now, clip, err = onto(s, listed.ID, popup.PlainText)
-	if err != nil || !clip.Private || !now.Secret() || clip.Text != "Login\r\npassword: "+"Sommer2026!x" || clip.PNG != nil {
+	if err != nil || !clip.Private || !now.Secret() || clip.Text != "Login"+platform.LineEnd+"password: "+"Sommer2026!x" || clip.PNG != nil {
 		t.Errorf("Shift+Enter after the picture became a secret: private %v, %q, %v", clip.Private, clip.Text, err)
 	}
 
@@ -255,7 +255,7 @@ func TestWhatGoesOntoTheClipboard(t *testing.T) {
 	if _, clip, err := onto(s, plain.ID, popup.Whole); err != nil || clip.Private || string(clip.PNG) != "a chart" {
 		t.Errorf("a picture that was read: private %v, %v", clip.Private, err)
 	}
-	if _, clip, err := onto(s, plain.ID, popup.PlainText); err != nil || clip.Private || clip.Text != "Umsatz\r\n2026" {
+	if _, clip, err := onto(s, plain.ID, popup.PlainText); err != nil || clip.Private || clip.Text != "Umsatz"+platform.LineEnd+"2026" {
 		t.Errorf("its text: %+v %v", clip, err)
 	}
 	// One in which nothing is written has no text to paste, and says so.
@@ -341,7 +341,7 @@ func TestSeveralEntriesOntoTheClipboard(t *testing.T) {
 	// Texts in the order they were marked in are one paste, a line each,
 	// and plain: two tables are not one.
 	now, got, err := clips(s, []int64{table, first, lines, first}, popup.Whole)
-	if want := []string{"a\tb\r\nfirst\r\n  three\r\n  lines \r\nof it\r\nfirst"}; err != nil || !reflect.DeepEqual(texts(got), want) || got[0].HTML != nil || got[0].Private || len(now) != 4 {
+	if want := []string{"a\tb" + platform.LineEnd + "first" + platform.LineEnd + "  three\r\n  lines \r\nof it\r\nfirst"}; err != nil || !reflect.DeepEqual(texts(got), want) || got[0].HTML != nil || got[0].Private || len(now) != 4 {
 		t.Errorf("four texts: %q %+v %v", texts(got), got, err)
 	}
 	// With Ctrl+Enter each is on one line, and so are all of them.
@@ -357,13 +357,13 @@ func TestSeveralEntriesOntoTheClipboard(t *testing.T) {
 	}
 	// Files that follow each other are one paste; a picture is its own.
 	_, got, err = clips(s, []int64{files, more, chart, first, lines, photo, more}, popup.Whole)
-	want := []string{"files C:\\a.txt C:\\b.txt C:\\c.txt", "picture a chart", "first\r\n  three\r\n  lines \r\nof it\r\n", "picture a photo", "files C:\\c.txt"}
+	want := []string{"files C:\\a.txt C:\\b.txt C:\\c.txt", "picture a chart", "first" + platform.LineEnd + "  three\r\n  lines \r\nof it\r\n", "picture a photo", "files C:\\c.txt"}
 	if err != nil || !reflect.DeepEqual(texts(got), want) {
 		t.Errorf("files, pictures and texts: %q %v", texts(got), err)
 	}
 	// The text of them: a picture's is what is written in it, and one in
 	// which nothing is written is passed over among several.
-	if _, got, err := clips(s, []int64{first, chart, photo, table}, popup.PlainText); err != nil || !reflect.DeepEqual(texts(got), []string{"first\r\nUmsatz\r\n2026\r\na\tb"}) {
+	if _, got, err := clips(s, []int64{first, chart, photo, table}, popup.PlainText); err != nil || !reflect.DeepEqual(texts(got), []string{"first" + platform.LineEnd + "Umsatz" + platform.LineEnd + "2026" + platform.LineEnd + "a\tb"}) {
 		t.Errorf("the text of four: %q %v", texts(got), err)
 	}
 	if _, _, err := clips(s, []int64{photo}, popup.PlainText); !errors.Is(err, errNoText) {

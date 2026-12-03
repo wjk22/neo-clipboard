@@ -12,6 +12,9 @@ import (
 )
 
 func main() {
+	if platform.Hold() {
+		return // this run was started to keep a text on the clipboard, and has
+	}
 	home, err := app.Home()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "nclip:", err)

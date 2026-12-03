@@ -450,11 +450,12 @@ func TestMarkRects(t *testing.T) {
 	}
 
 	// Two words, two rectangles; the second is on the second line when the
-	// text is broken there.
+	// text is broken there: a line lower, whatever the font's letters reach
+	// above and below their line.
 	narrow := gtx
 	narrow.Constraints.Max.X = width("one two") + 4
 	rects = theme.markRects(narrow, "one two three", sizeText, face, 2, []popup.Mark{{From: 0, To: 3}, {From: 8, To: 13}})
-	if len(rects) != 2 || rects[0].Min.X != 0 || rects[1].Min.Y < rects[0].Max.Y-2 || !near(rects[1].Dx(), width("three")) {
+	if len(rects) != 2 || rects[0].Min.X != 0 || rects[1].Min.Y < rects[0].Min.Y+10 || !near(rects[1].Dx(), width("three")) {
 		t.Errorf("rectangles %v", rects)
 	}
 

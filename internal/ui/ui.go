@@ -40,6 +40,9 @@ type UI struct {
 	// PanelWant is how large the panel wants it for what it shows, no
 	// larger than that; nothing while there is no panel, or no PanelMax.
 	PanelMax, PanelWant image.Point
+	// Fixed: the panel is no window of its own but a part of the popup's,
+	// as on KDE Plasma, and nothing moves it with the mouse.
+	Fixed bool
 
 	search, tag, value           widget.Editor
 	list, body, facts, sets, aid layout.List
@@ -631,8 +634,10 @@ func (u *UI) LayoutPanel(gtx C) D {
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx C) D {
 			d := band(gtx, gtx.Dp(rowTop), u.heading)
-			defer clip.Rect(image.Rectangle{Max: d.Size}).Push(gtx.Ops).Pop()
-			system.ActionInputOp(system.ActionMove).Add(gtx.Ops)
+			if !u.Fixed {
+				defer clip.Rect(image.Rectangle{Max: d.Size}).Push(gtx.Ops).Pop()
+				system.ActionInputOp(system.ActionMove).Add(gtx.Ops)
+			}
 			return d
 		}),
 		layout.Rigid(u.Theme.rule),

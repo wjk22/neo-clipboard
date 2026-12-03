@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -73,8 +74,8 @@ const usage = `nclip finds what you copied.
                               key in plain text: store it safely, delete it
   nclip recovery --copy       put them on the clipboard instead, kept out of
                               clipboard histories
-  nclip restore < words.txt   open the history on a new computer or Windows
-                              login with the 24 recovery words, from the file
+  nclip restore < words.txt   open the history on a new computer or under
+                              another login with the 24 recovery words, from the file
                               (in PowerShell: nclip restore -i words.txt)
   nclip restore               the same, and it asks for the words
 
@@ -808,7 +809,7 @@ func (r *run) recovery() int {
 		if err := r.SetClipboard(strings.Join(words, " "), true); err != nil {
 			return r.fail(err)
 		}
-		fmt.Fprintln(r.Stdout, "The 24 recovery words are on the clipboard. They stay out of nclip's history and out of Windows' clipboard history.")
+		fmt.Fprintln(r.Stdout, "The 24 recovery words are on the clipboard. They stay out of nclip's history and out of the system's clipboard history.")
 		return ok
 	}
 	var lines strings.Builder
@@ -977,7 +978,11 @@ func WatcherBeside() string {
 	if err != nil {
 		return ""
 	}
-	path := filepath.Join(filepath.Dir(exe), "nclipd.exe")
+	name := "nclipd"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	path := filepath.Join(filepath.Dir(exe), name)
 	if _, err := os.Stat(path); err != nil {
 		return ""
 	}
