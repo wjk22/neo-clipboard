@@ -12,7 +12,8 @@ import "image"
 // is settles that, so the panel is on one side for as long as the popup is
 // up, whatever it shows next. Only where that side is narrower than a third
 // of the screen is it no room for a panel: then the panel gets most of the
-// screen, and lies over the popup from that side.
+// screen, and lies over the popup from the right, where it leaves in view
+// how the lines of the list begin.
 //
 // Once someone has moved it, it keeps the place it was given, counted from
 // the popup's corner: it opens there wherever the popup comes up, and is as
@@ -51,11 +52,16 @@ func scale(v, a, b int) int {
 	return (v*a + b/2) / b
 }
 
-// side is the side of a popup at list that has more room on a screen that
-// leaves work to programs, and how much room that is.
-func side(list, work image.Rectangle) (left bool, room int) {
+// room is the room for the panel beside a popup at list, on a screen that
+// leaves work to programs: the side that has more of it, and how wide that
+// is. Less than a third of the screen is no room: the panel then goes over
+// the popup, from the right.
+func room(list, work image.Rectangle) (left bool, width int) {
 	l, r := list.Min.X-work.Min.X, work.Max.X-list.Max.X
-	if l > r {
+	switch {
+	case max(l, r)*3 < work.Dx():
+		return false, 0
+	case l > r:
 		return true, l
 	}
 	return false, r
@@ -68,8 +74,8 @@ func side(list, work image.Rectangle) (left bool, room int) {
 // And never larger than the panel was made by hand.
 func (p Place) Most(list, work image.Rectangle, dpi int) image.Point {
 	most, beside := work.Size(), false
-	if _, room := side(list, work); !p.Moved && room*3 >= work.Dx() {
-		most, beside = image.Pt(room-scale(gap, dpi, 96), work.Dy()), true
+	if _, width := room(list, work); !p.Moved && width > 0 {
+		most, beside = image.Pt(width-scale(gap, dpi, 96), work.Dy()), true
 	}
 	switch size := pixels(p.Size, dpi); {
 	case size.X > 0 && size.Y > 0:
@@ -94,7 +100,7 @@ func (p Place) Beside(list, work image.Rectangle, want image.Point, dpi int) ima
 	}
 	gap := scale(gap, dpi, 96)
 	at := image.Pt(list.Max.X+gap, list.Min.Y)
-	if left, _ := side(list, work); left {
+	if left, _ := room(list, work); left {
 		at.X = list.Min.X - gap - size.X
 	}
 	return Inward(image.Rectangle{Min: at, Max: at.Add(size)}, work)

@@ -634,8 +634,7 @@ func TestPanelPlace(t *testing.T) {
 		t.Errorf("the preview after them: %v", got)
 	}
 	// A side narrower than a third of the screen is no room for a panel:
-	// it gets most of the screen, and lies over the popup. With as much
-	// room on both sides that is from the right.
+	// it gets most of the screen, and lies over the popup, from the right.
 	list = image.Rect(800, 200, 1760, 878)
 	if got := p.Most(list, work, dpi); got != image.Pt(2252, 1232) {
 		t.Errorf("the largest panel where there is room on neither side: %v", got)
@@ -651,7 +650,7 @@ func TestPanelPlace(t *testing.T) {
 		t.Errorf("a side a little wider than a third: %v", got)
 	}
 	list = image.Rect(850, 200, 1810, 878)
-	if got := p.Beside(list, work, image.Pt(900, 400), dpi); p.Most(list, work, dpi) != image.Pt(2252, 1232) || got != image.Rect(0, 200, 900, 600) {
+	if got := p.Beside(list, work, image.Pt(900, 400), dpi); p.Most(list, work, dpi) != image.Pt(2252, 1232) || got != image.Rect(1660, 200, 2560, 600) {
 		t.Errorf("a side a little narrower than a third, the left one: %v, %v", p.Most(list, work, dpi), got)
 	}
 	// A high panel beside a popup that is far down is moved up into the screen.
