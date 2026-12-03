@@ -48,7 +48,7 @@ const SecretTag = "secret"
 const (
 	dbName    = "history.db"
 	imagesDir = "images"
-	schema    = 3
+	schema    = 4
 )
 
 // MaxText is the longest text the history keeps, in bytes of UTF-8: 1 MB. A
@@ -188,9 +188,19 @@ func (s *Store) init() error {
 		// An older history is brought up one format at a time. Format 2 has
 		// the text of pictures; format 3 has the HTML and RTF a copy came
 		// with beside its text.
+		//
+		// Format 4 has no picture that counts as read which nobody read. An
+		// nclip before it noted a picture as looked at, without text, also
+		// where Windows had no language to read it in, and such a picture
+		// can't be told from one in which nothing is written. So every
+		// picture without text is one that was not looked at again, once:
+		// it keeps its tags, it is kept from AIs as an unread picture is,
+		// and the reader looks at it anew. One that has no text gets none
+		// again.
 		steps := map[int]string{
 			1: `ALTER TABLE entries ADD COLUMN text TEXT`,
 			2: `ALTER TABLE entries ADD COLUMN html BLOB; ALTER TABLE entries ADD COLUMN rtf BLOB`,
+			3: `UPDATE entries SET text = NULL WHERE kind = 'picture' AND text = ''`,
 		}
 		for ; version < schema; version++ {
 			if _, err := s.db.Exec(`BEGIN IMMEDIATE; ` + steps[version] + `; PRAGMA user_version=` + strconv.Itoa(version+1) + `; COMMIT`); err != nil {

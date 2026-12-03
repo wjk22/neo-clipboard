@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -783,6 +784,110 @@ func TestHistoriesOfEarlierFormats(t *testing.T) {
 		if html, _, err := s.Rich(table.ID); err != nil || string(html) != "<table>" {
 			t.Errorf("format %d: a new text's HTML: %q %v", format, html, err)
 		}
+	}
+}
+
+// An nclip before format 4 noted a picture as looked at, without text, also
+// when Windows had no language to read it in. Such a picture was given to
+// AIs unseen. The change of format makes every picture without text one
+// that was not looked at, once.
+func TestPicturesNobodyReadAreReadAgain(t *testing.T) {
+	s, dir, key := open(t)
+	shot := func(title string, tags ...string) Entry {
+		return add(t, s, New{Kind: Picture, PNG: []byte(title), Width: 8, Height: 8, Title: title, Tags: tags})
+	}
+	login := shot("Login", "work")    // noted as read where nothing could read it
+	blank := shot("Blank")            // nothing is written in it
+	read := shot("Invoice")           // was read, has a text
+	known := shot("Password", "work") // was read, and is a secret by its text
+	marked := shot("Marked", SecretTag)
+	fresh := shot("Fresh") // was not looked at yet
+	text := add(t, s, New{Content: ""})
+	for id, was := range map[int64]string{login.ID: "", blank.ID: "", marked.ID: "", read.ID: "Rechnung 4711", known.ID: "password: " + "Sommer" + "2026!x"} {
+		if _, err := s.SetText(id, was); err != nil {
+			t.Fatal(err)
+		}
+	}
+	forAIs := func() []int64 { return find(t, s, Filter{HideSecret: true, HideUnread: true, Kind: Picture}) }
+	if got := forAIs(); !reflect.DeepEqual(got, []int64{read.ID, blank.ID, login.ID}) {
+		t.Fatalf("before the change of format an AI's pictures are %v", got)
+	}
+	reopen := func(as int) {
+		t.Helper()
+		if as != 0 {
+			if _, err := s.db.Exec(`PRAGMA user_version=` + strconv.Itoa(as)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s.Close()
+		var err error
+		if s, err = Open(dir, key); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close() })
+	}
+	reopen(3)
+
+	// The pictures without text are unread again, with the tags they had; a
+	// picture with a text keeps it, and nothing else is touched.
+	for id, want := range map[int64]struct {
+		read bool
+		text string
+		tags []string
+	}{
+		login.ID:  {false, "", []string{"type:picture", "work"}},
+		blank.ID:  {false, "", []string{"type:picture"}},
+		marked.ID: {false, "", []string{"secret", "type:picture"}},
+		fresh.ID:  {false, "", []string{"type:picture"}},
+		read.ID:   {true, "Rechnung 4711", []string{"type:picture"}},
+		known.ID:  {true, "password: " + "Sommer" + "2026!x", []string{"secret", "type:picture", "work"}},
+	} {
+		if e, err := s.Get(id); err != nil || e.Read != want.read || e.Text != want.text || !reflect.DeepEqual(e.Tags, want.tags) {
+			t.Errorf("picture %d after the change of format: read %v, text %q, tags %v, %v; want %+v", id, e.Read, e.Text, e.Tags, err, want)
+		}
+	}
+	if e, err := s.Get(text.ID); err != nil || e.Kind != Text {
+		t.Errorf("the empty text after the change of format: %+v %v", e, err)
+	}
+	// While nothing reads them, on a computer without a language to read
+	// in, they stay from AIs; the reader finds them, the newest first.
+	if got := forAIs(); !reflect.DeepEqual(got, []int64{read.ID}) {
+		t.Errorf("after the change of format an AI's pictures are %v, want the one that was read", got)
+	}
+	if e, found, err := s.Unread(0); err != nil || !found || e.ID != fresh.ID {
+		t.Errorf("the first to read: %v %v %v", e.ID, found, err)
+	}
+	if e, found, err := s.Unread(fresh.ID); err != nil || !found || e.ID != marked.ID {
+		t.Errorf("the next to read: %v %v %v", e.ID, found, err)
+	}
+	// Once Windows reads again: what is written in the one makes it a
+	// secret, and the one in which nothing is written has no text again.
+	if e, err := s.SetText(login.ID, "user wojtek\npassword: "+"Sommer"+"2026!x"); err != nil || !e.Secret() || !reflect.DeepEqual(e.Tags, []string{"secret", "type:picture", "work"}) {
+		t.Errorf("read at last: %v %v", e.Tags, err)
+	}
+	if e, err := s.SetText(blank.ID, ""); err != nil || !e.Read || e.Text != "" {
+		t.Errorf("the blank one read again: %+v %v", e, err)
+	}
+	if got := forAIs(); !reflect.DeepEqual(got, []int64{read.ID, blank.ID}) {
+		t.Errorf("after the reading an AI's pictures are %v", got)
+	}
+	// It happens once: the next opening leaves a picture without text read.
+	reopen(0)
+	if e, _ := s.Get(blank.ID); !e.Read {
+		t.Error("a picture without text was made unread a second time")
+	}
+
+	// A history of a format before pictures had a text goes the same way
+	// and arrives with all its pictures unread.
+	if _, err := s.db.Exec(`ALTER TABLE entries DROP COLUMN html; ALTER TABLE entries DROP COLUMN rtf`); err != nil {
+		t.Fatal(err)
+	}
+	reopen(2)
+	if e, _ := s.Get(blank.ID); e.Read {
+		t.Error("from format 2: a picture without text counts as read")
+	}
+	if e, _ := s.Get(read.ID); !e.Read || e.Text != "Rechnung 4711" {
+		t.Errorf("from format 2: a read picture: %+v", e)
 	}
 }
 
