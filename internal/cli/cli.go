@@ -115,7 +115,7 @@ Options
   --             everything after it is a search word: nclip -- get
   --version, --help (also -h and /?)
 
-The history is in %LOCALAPPDATA%\nclip: history.db (encrypted) and images\.
+The history is in {home}: history.db (encrypted) and images.
 
 nclipd records what you copy. It has an icon in the tray, and Ctrl+` + "`" + ` in any
 program brings up its popup: type to search, Enter pastes, /? shows its keys.
@@ -252,7 +252,7 @@ func Run(env Env) int {
 		return r.misuse(err)
 	}
 	if r.o.help {
-		fmt.Fprint(r.Stdout, usage)
+		fmt.Fprint(r.Stdout, strings.Replace(usage, "{home}", r.Home, 1))
 		return ok
 	}
 	if r.o.version {

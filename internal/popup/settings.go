@@ -32,8 +32,6 @@ type Setup struct {
 	File      string                   // config.json
 }
 
-// StartName is what the row is called that has nclipd start when the user
-// signs in.
 // PasteKeys are the keys that paste, and pasteLeave says whose leave typing
 // them takes, for the row of the settings that says what Enter does.
 var PasteKeys, pasteLeave = func() (string, string) {
@@ -43,6 +41,8 @@ var PasteKeys, pasteLeave = func() (string, string) {
 	return "Ctrl+V", "the desktop's leave, which it asks you for once"
 }()
 
+// StartName is what the row is called that has nclipd start when the user
+// signs in.
 var StartName = map[bool]string{true: "Start with Windows", false: "Start at login"}[runtime.GOOS == "windows"]
 
 // Setting is what a row of the settings page is about.

@@ -50,6 +50,9 @@ if [ "${1:-}" = linux ]; then
     exit 0
 fi
 if [ "${1:-}" = mac ]; then
+    # The window library and nclip both ask for the Objective-C library,
+    # which Apple's linker would remark on.
+    flags="$flags -extldflags=-Wl,-no_warn_duplicate_libraries"
     CGO_ENABLED=1 go build -trimpath -ldflags "$flags" -o builds/nclip ./cmd/nclip
     CGO_ENABLED=1 go build -trimpath -ldflags "$flags" -o builds/nclipd ./cmd/nclipd
     echo "built builds/nclip and builds/nclipd: $version"

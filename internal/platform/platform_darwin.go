@@ -83,8 +83,11 @@ func loginSecret(create bool) ([]byte, error) {
 	if err == nil {
 		return secret, nil
 	}
+	if code == 0 {
+		return nil, err // an item of that name that is no secret of nclip's
+	}
 	if code != notFound {
-		return nil, &LockedStore{"its key is kept with your login keychain, which is closed to this session, as it is over ssh; `security unlock-keychain` opens it (" + err.Error() + ")"}
+		return nil, &LockedStore{"its key opens with your login keychain, which is closed to this session, as it is over ssh; `security unlock-keychain` opens it"}
 	}
 	if !create {
 		return nil, errors.New("the login keychain has no secret of nclip")
@@ -96,9 +99,8 @@ func loginSecret(create bool) ([]byte, error) {
 	add.Stdin = strings.NewReader(fmt.Sprintf("add-generic-password -s %s -a %s -l nclip -j %q -A -w %s\n",
 		keyService, keyAccount, "The key file of an nclip history opens with this.", hex.EncodeToString(secret)))
 	add.Run() // another run may have made it this very moment: what is there counts
-	secret, _, err = find()
-	if err != nil {
-		return nil, &LockedStore{"the login keychain took no secret of nclip, as it does not over ssh (" + err.Error() + ")"}
+	if secret, _, err = find(); err != nil {
+		return nil, &LockedStore{"the login keychain, which keeps what the history's key opens with, is closed to this session, as it is over ssh; `security unlock-keychain` opens it"}
 	}
 	return secret, nil
 }

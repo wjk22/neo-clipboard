@@ -118,6 +118,11 @@ stop_watcher "$bin"
     stop_watcher "$installed"
     rm -f "$installed/nclip" "$installed/nclipd"
 }
+# Whether this nclipd is the one that is installed, byte for byte: macOS
+# knows a program built here by its bytes, and what it let the old one do
+# it lets no other.
+same=no
+if cmp -s builds/nclipd "$bin/nclipd" 2> /dev/null; then same=yes; fi
 mkdir -p "$bin" "$docs"
 for name in nclip nclipd; do
     # Beside the old one first, and then in its place: a program that is
@@ -154,7 +159,7 @@ if launchctl bootstrap "gui/$(id -u)" "$agent" 2> /dev/null && { launchctl kicks
         say "macOS asks you one thing, once: the first time you press Enter in the popup, whether nclipd may"
         say "control this Mac, which is what typing Cmd+V takes. Open the System Settings from its question and"
         say "switch nclipd on. Until then Enter copies, and you press Cmd+V yourself."
-    else
+    elif [ "$same" = no ]; then
         say "macOS knows a program that was built here by its very bytes, and this is a new one: if you let"
         say "nclipd type before, it asks again the first time you press Enter. In the System Settings, Privacy &"
         say "Security, Accessibility, switch nclipd off and on again. Until then Enter copies."

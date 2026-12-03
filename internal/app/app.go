@@ -219,7 +219,8 @@ type State struct {
 	ToldNoReader bool `json:"told_no_reader,omitempty"`
 	// Typing is the leave to type Ctrl+V that the desktop gave nclip on
 	// Linux: the token by which its portal knows nclip again, so that it
-	// asks the person once.
+	// asks the person once. On a Mac it is the build of nclip that had
+	// macOS ask for its leave, so that each build has it asked once.
 	Typing string `json:"typing,omitempty"`
 }
 
@@ -306,13 +307,19 @@ func CleanName(name string) string {
 	return name
 }
 
-// LockedError: the history is there, but its key is not.
+// LockedError: the history is there, but its key is not. With Closed the
+// key is where it belongs and the user's key store is closed to this run:
+// the recovery words are not what opens it.
 type LockedError struct {
 	Dir    string
 	Reason string
+	Closed bool
 }
 
 func (e *LockedError) Error() string {
+	if e.Closed {
+		return fmt.Sprintf("The history in %s is locked: %s.", e.Dir, e.Reason)
+	}
 	return fmt.Sprintf("The history in %s is locked: %s.\n`nclip restore` takes your 24 recovery words and opens it again.", e.Dir, e.Reason)
 }
 
@@ -325,10 +332,10 @@ func Key(dir string) ([]byte, error) {
 	key, err := Unprotect(wrapped)
 	var closed *platform.LockedStore
 	if errors.As(err, &closed) {
-		return nil, &LockedError{dir, closed.Why}
+		return nil, &LockedError{dir, closed.Why, true}
 	}
 	if err != nil || len(key) != 32 {
-		return nil, &LockedError{dir, "its key was made for another login or another computer and can't be read here"}
+		return nil, &LockedError{Dir: dir, Reason: "its key was made for another login or another computer and can't be read here"}
 	}
 	return key, nil
 }
@@ -344,13 +351,13 @@ func OpenStore(dir string) (*store.Store, error) {
 			return nil, err
 		}
 	case errors.Is(err, os.ErrNotExist):
-		return nil, &LockedError{dir, "its key is missing"}
+		return nil, &LockedError{Dir: dir, Reason: "its key is missing"}
 	default:
 		return nil, err
 	}
 	s, err := store.Open(dir, key)
 	if errors.Is(err, store.ErrWrongKey) {
-		return nil, &LockedError{dir, "the key on this computer belongs to another history"}
+		return nil, &LockedError{Dir: dir, Reason: "the key on this computer belongs to another history"}
 	}
 	return s, err
 }
