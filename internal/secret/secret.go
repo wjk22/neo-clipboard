@@ -30,8 +30,12 @@ var anywhere = []*regexp.Regexp{
 	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`), // JWT
 	regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/-]{20,}`),
 	regexp.MustCompile(`\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s/:@]+:[^\s/@]+@`), // URL with a password
-	// password = value, api_key: value and the like, with a value that is not code.
-	regexp.MustCompile(`(?i)(password|passwd|passwort|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)["']?\s*[=:]\s*["']?[A-Za-z0-9+/_.!@#%^&*~=-]{8,}["']?\s*($|[\r\n,;])`),
+	// A Neo Remote relay address with its key, host:port#key, and with a
+	// group's token behind it, host:port#key!token.
+	regexp.MustCompile(`(?i)\b[a-z0-9.-]+:[0-9]{1,5}#(sha256:)?[0-9a-f]{64}([^0-9a-z]|$)`),
+	// password = value, api_key: value and the like, with a value that is not
+	// code; also as the last or only member of a JSON object.
+	regexp.MustCompile(`(?i)(password|passwd|passwort|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)["']?\s*[=:]\s*["']?[A-Za-z0-9+/_.!@#%^&*~=-]{8,}["']?\s*($|[\r\n,;}])`),
 }
 
 // Detect reports whether a copied text looks like a secret.

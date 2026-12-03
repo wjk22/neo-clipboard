@@ -21,12 +21,16 @@ func TestDetect(t *testing.T) {
 		"postgres://admin:hunter2secret@db.example.com:5432/app",
 		"DB_HOST=localhost\nDB_PASSWORD=correct-horse-battery\nDB_USER=app",
 		`"api_key": "0123456789abcdef0123"`,
+		`{"api_key": "0123456789abcdef0123"}`,
 		"password: Sommer2026!x",
 		"Tr0ub4dor&3",
 		"P@ssw0rd!23$",
 		"kJ8#mQ2$vL9x",
 		"  Xk9$mP2!qR7w\r\n",
-		"Zx8Kq2LmN7pR4tVw9YbC3dF6gH1jS5aE", // a key without a prefix
+		"Zx8Kq2LmN7pR4tVw9YbC3dF6gH1jS5aE",                                                             // a key without a prefix
+		"relay.example.com:4223#" + "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", // a relay address with its key
+		"relay.example.com:4223#" + "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" + "!" + "Group7Token-abc", // and with a group's token
+		"The relay is 10.0.0.7:4223#" + "sha256:9F86D081884C7D659A2FEAA0C55AD015A3BF4F1B2B0B822CD15D6C15B0F00A08" + " for now.",
 	}
 	for _, s := range secrets {
 		if !Detect(s) {
@@ -52,6 +56,8 @@ func TestDetect(t *testing.T) {
 		"550e8400-e29b-41d4-a716-446655440000",                             // UUID
 		"internationalisationSupportEnabled2",                              // a long name
 		"The password is on the sticky note.",
+		"relay.example.com:4223",                                                           // a relay address without its key
+		"https://example.com:8443/page#e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca4", // a short fragment
 		"password = getPassword(user)",
 		"token: <your token here>",
 		"if password == \"\" { return errNoPassword }",
