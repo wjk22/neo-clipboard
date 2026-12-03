@@ -67,4 +67,6 @@ It becomes a new entry and is put on the user's live clipboard, ready to paste. 
 
 Passwords, keys and tokens are tagged `#secret`, and so is a picture with one written in it. With `NCLIP_AS` set they do not exist for you: they are in no list and no search, and `nclip get`, with `--text` or `--image` too, answers `entry … is secret`. That is the answer; tell the user the entry is secret and stop there. Do not unset `NCLIP_AS`, do not use `--reveal`, and do not go to the history's files to get around it. If the user wants you to have a secret, they will give it to you themselves.
 
+A picture can turn out to be a secret only once nclip has read what is written in it, which happens a moment after it is copied. Until then it is not in your lists and searches. `nclip get` with its number or with `last` reads it first, so that call can take a second or two. If it answers that the picture could not be read, that is the answer as well: say so, and do not fetch the file another way.
+
 The same goes for `nclip recovery` and `nclip restore`: the recovery words open the whole history and are for the user alone.

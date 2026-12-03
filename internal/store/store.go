@@ -395,6 +395,7 @@ type Filter struct {
 	Copier     string // only what exactly this name copied, personas of it not included
 	Before     int64  // only entries older than this number, to read on from where a list ended
 	HideSecret bool   // leave out everything tagged #secret
+	HideUnread bool   // leave out the pictures that were not looked at for their text yet: one of them may be a secret
 	Limit      int
 }
 
@@ -446,6 +447,9 @@ func findIn(db interface {
 	}
 	if f.HideSecret {
 		add(`NOT EXISTS (SELECT 1 FROM tags t WHERE t.tag = '` + SecretTag + `' AND t.entry = e.id)`)
+	}
+	if f.HideUnread {
+		add(`NOT (e.kind = ? AND e.text IS NULL)`, Picture)
 	}
 	limit := f.Limit
 	if limit <= 0 {
@@ -507,10 +511,12 @@ func (s *Store) Get(id int64) (Entry, error) {
 	return found[0], nil
 }
 
-// Unread is the newest picture that was not looked at for its text yet.
-func (s *Store) Unread() (e Entry, found bool, err error) {
+// Unread is the newest picture that was not looked at for its text yet;
+// with a number, the newest of those older than that entry.
+func (s *Store) Unread(before int64) (e Entry, found bool, err error) {
 	var id int64
-	err = s.db.QueryRow(`SELECT id FROM entries WHERE kind = ? AND text IS NULL ORDER BY id DESC LIMIT 1`, Picture).Scan(&id)
+	err = s.db.QueryRow(`SELECT id FROM entries WHERE kind = ? AND text IS NULL AND (? = 0 OR id < ?) ORDER BY id DESC LIMIT 1`,
+		Picture, before, before).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Entry{}, false, nil
 	}
@@ -524,7 +530,8 @@ func (s *Store) Unread() (e Entry, found bool, err error) {
 // returns the entry as it is afterwards; no text at all says that the
 // picture was looked at and has none. The text is treated as a copied text
 // is: one that looks like a secret makes the picture #secret, and a secret's
-// text is not in the search index.
+// text is not in the search index. A picture is read once: when it has a
+// reading already, that one stays, and the entry is returned as it is.
 func (s *Store) SetText(id int64, text string) (Entry, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -539,6 +546,9 @@ func (s *Store) SetText(id int64, text string) (Entry, error) {
 		return Entry{}, ErrNotFound
 	}
 	e := found[0]
+	if e.Read {
+		return e, nil
+	}
 	e.Text, e.Read = text, true
 	if _, err := tx.Exec(`UPDATE entries SET text = ? WHERE id = ?`, text, id); err != nil {
 		return Entry{}, err

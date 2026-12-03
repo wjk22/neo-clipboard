@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -130,9 +131,8 @@ func reading(home string, args []string) int {
 	}
 	defer s.Close()
 	switch err := read(s, only, platform.ReadText); {
-	case errors.Is(err, platform.ErrNoReader):
-		log.Print("text in pictures is not read: ", err)
-		return readNoReader
+	case errors.Is(err, app.ErrNoReader):
+		return readNoReader // the watcher says so, once
 	case err != nil:
 		log.Print("reading text in pictures: ", err)
 		return readFailed
@@ -141,36 +141,84 @@ func reading(home string, args []string) int {
 }
 
 // read reads the text in the pictures that were not looked at yet, the
-// newest first, one at a time, and stores it; or in the one picture named.
-// A picture that can't be read, its file gone or no picture at all, is noted
-// as looked at, without text: it is not asked for again. What is written to
-// the log names the picture by its number and never says what is in it.
+// newest first, one at a time, each once, and stores it; or in the one
+// picture named. A picture that can't be read stays as it is, not looked
+// at: the next run tries it again, and until one reads it, it is kept from
+// AIs. What is written to the log names the picture by its number and never
+// says what is in it.
+//
+// On a computer where Windows has no text recognition for any language, the
+// pictures are noted as looked at, without text, and ErrNoReader is returned
+// at the end; see app.ReadPicture. For the one picture named, an error says
+// that it was not read.
 func read(s *store.Store, only int64, recognize func(png []byte) (string, error)) error {
-	for {
-		e, found, err := s.Unread()
+	var noReader error
+	for before := int64(0); ; {
+		e, found, err := s.Unread(before)
 		if only != 0 {
 			e, err = s.Get(only)
-			found = err == nil && e.Kind == store.Picture
+			found = err == nil && e.Kind == store.Picture && !e.Read
+			if errors.Is(err, store.ErrNotFound) {
+				err = nil // deleted meanwhile, or never there
+			}
 		}
-		if err != nil || !found {
+		if err != nil {
 			return err
 		}
-		text := ""
-		png, err := os.ReadFile(s.Path(e))
-		if err == nil {
-			text, err = recognize(png)
+		if !found {
+			return noReader
 		}
+		_, err = app.ReadPicture(s, e, recognize)
 		switch {
-		case errors.Is(err, platform.ErrNoReader) || errors.Is(err, platform.ErrUnsupported):
+		case errors.Is(err, app.ErrNoReader):
+			noReader = err
+		case errors.Is(err, platform.ErrUnsupported):
 			return err
+		case errors.Is(err, store.ErrNotFound): // deleted meanwhile
+		case err != nil && only != 0:
+			return fmt.Errorf("picture %s was not read: %w", store.Number(e.ID), err)
 		case err != nil:
-			log.Printf("picture %s was not read: %v", store.Number(e.ID), err)
-		}
-		if _, err := s.SetText(e.ID, text); err != nil && !errors.Is(err, store.ErrNotFound) {
-			return err
+			log.Printf("picture %s was not read, and is tried again later: %v", store.Number(e.ID), err)
+			before = e.ID // on to the older ones
 		}
 		if only != 0 {
-			return nil
+			return noReader
 		}
 	}
+}
+
+// errNoText: a picture's text was asked for, and nothing is written in it.
+var errNoText = errors.New("there is no text in this picture")
+
+// onto says what Enter puts on the clipboard for an entry, and with written
+// what Shift+Enter puts there: of a picture, the text that is written in it.
+//
+// It goes by the entry as the history has it now, which it returns, and not
+// as the popup read it when it came up: a picture may have been read since
+// and found to hold a secret, or the entry was tagged. A secret goes onto
+// the clipboard kept out of other clipboard histories. So does a picture
+// that was not looked at yet: what is written in it is not known, and it
+// may be one.
+func onto(s *store.Store, id int64, written bool) (store.Entry, platform.Clip, error) {
+	e, err := s.Get(id)
+	if err != nil {
+		return e, platform.Clip{}, err
+	}
+	clip := platform.Clip{Private: e.Secret() || e.Kind == store.Picture && !e.Read}
+	switch {
+	case e.Kind == store.Picture && written && e.Text == "":
+		return e, clip, errNoText
+	case e.Kind == store.Picture && written:
+		// With the line ends of Windows, which every program there takes.
+		clip.Text = strings.ReplaceAll(e.Text, "\n", "\r\n")
+	case e.Kind == store.Picture:
+		if clip.PNG, err = os.ReadFile(s.Path(e)); err != nil {
+			return e, clip, err
+		}
+	case e.Kind == store.File:
+		clip.Files = strings.Split(e.Content, "\n")
+	default:
+		clip.Text = e.Content
+	}
+	return e, clip, nil
 }

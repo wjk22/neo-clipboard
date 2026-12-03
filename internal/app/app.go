@@ -281,3 +281,40 @@ func Restore(dir string, key []byte) (hasHistory bool, err error) {
 	}
 	return hasHistory, replaceFile(filepath.Join(dir, keyName), wrapped)
 }
+
+// ErrNoReader: Windows has text recognition for none of the languages on
+// this computer.
+var ErrNoReader = platform.ErrNoReader
+
+// ReadPicture reads what is written in a picture that was not looked at
+// yet, stores it, and returns the entry as it is afterwards. A picture that
+// was looked at already is returned as it is.
+//
+// A picture that can't be read stays one that was not looked at: it is
+// tried again another time, and until then it is kept from AIs, as a
+// picture is that nobody has read yet. Only on a computer where Windows has
+// no text recognition at all is that different. There no picture can ever
+// be read, so the picture is noted as looked at, without text, and
+// ErrNoReader comes back with it to say why it has none.
+func ReadPicture(s *store.Store, e store.Entry, recognize func(png []byte) (string, error)) (store.Entry, error) {
+	if e.Kind != store.Picture || e.Read {
+		return e, nil
+	}
+	png, err := os.ReadFile(s.Path(e))
+	if err != nil {
+		return e, err
+	}
+	text, err := recognize(png)
+	none := errors.Is(err, ErrNoReader)
+	if err != nil && !none {
+		return e, err
+	}
+	read, err := s.SetText(e.ID, text)
+	if err != nil {
+		return e, err
+	}
+	if none {
+		return read, ErrNoReader
+	}
+	return read, nil
+}

@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -645,8 +646,26 @@ func TestTextInPictures(t *testing.T) {
 	note := add(t, s, New{Content: "a note"})
 
 	// The newest picture is the next to be looked at; a text entry never is.
-	if e, found, err := s.Unread(); err != nil || !found || e.ID != third.ID || e.Read {
+	if e, found, err := s.Unread(0); err != nil || !found || e.ID != third.ID || e.Read {
 		t.Fatalf("unread: %v %v %v", e.ID, found, err)
+	}
+	// And the next after one that could not be read is the one before it.
+	if e, found, err := s.Unread(third.ID); err != nil || !found || e.ID != second.ID {
+		t.Fatalf("unread before the third: %v %v %v", e.ID, found, err)
+	}
+	if _, found, err := s.Unread(first.ID); err != nil || found {
+		t.Fatalf("unread before the first: %v %v", found, err)
+	}
+	// Nobody knows yet what is written in them: a search that hides what was
+	// not looked at has none of the three, by no word and no tag.
+	for _, f := range []Filter{{}, {Kind: Picture}, {Query: q(t, "first")}, {Query: q(t, "#type:picture")}} {
+		f.HideUnread = true
+		if got := find(t, s, f); slices.Contains(got, first.ID) || slices.Contains(got, second.ID) || slices.Contains(got, third.ID) {
+			t.Errorf("pictures not looked at yet, for %+v: %v", f.Query, got)
+		}
+	}
+	if got := find(t, s, Filter{HideUnread: true}); !reflect.DeepEqual(got, []int64{note.ID}) {
+		t.Errorf("without the pictures not looked at: %v", got)
 	}
 	if _, err := s.SetText(note.ID, "x"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("a text entry took a picture's text: %v", err)
@@ -665,12 +684,26 @@ func TestTextInPictures(t *testing.T) {
 	if back, _ := s.Get(third.ID); back.Text != "Rechnung für Jörg Müller\nBetrag: 148,00 €" || !back.Read || back.Content != "" || back.Lines != 0 {
 		t.Errorf("read back: %+v", back)
 	}
+	// Read, it is there for a search that hides what was not looked at.
+	if got := find(t, s, Filter{Kind: Picture, HideUnread: true}); !reflect.DeepEqual(got, []int64{third.ID}) {
+		t.Errorf("the pictures that were looked at: %v", got)
+	}
+	// A picture is read once: a second reading, one that found nothing or
+	// one that found a password, changes neither its text nor its tags.
+	for _, again := range []string{"", "password: " + "Sommer2026!x"} {
+		if e, err := s.SetText(third.ID, again); err != nil || e.Text != "Rechnung für Jörg Müller\nBetrag: 148,00 €" || e.Secret() {
+			t.Errorf("read a second time as %q: %+v %v", again, e, err)
+		}
+	}
+	if got := find(t, s, Filter{Query: q(t, "rechnung")}); !reflect.DeepEqual(got, []int64{third.ID}) {
+		t.Errorf("after a second reading, its word finds %v", got)
+	}
 
 	// A picture without text was looked at all the same, and is not asked for again.
 	if e, err := s.SetText(second.ID, ""); err != nil || !e.Read || e.Text != "" {
 		t.Fatalf("no text: %+v %v", e, err)
 	}
-	if e, found, _ := s.Unread(); !found || e.ID != first.ID {
+	if e, found, _ := s.Unread(0); !found || e.ID != first.ID {
 		t.Fatalf("unread after two: %v %v", e.ID, found)
 	}
 
@@ -695,7 +728,7 @@ func TestTextInPictures(t *testing.T) {
 	if got := find(t, s, Filter{Query: q(t, "first")}); !reflect.DeepEqual(got, []int64{first.ID}) {
 		t.Errorf("the secret picture by its window: %v", got)
 	}
-	if _, found, err := s.Unread(); found || err != nil {
+	if _, found, err := s.Unread(0); found || err != nil {
 		t.Errorf("unread at the end: %v %v", found, err)
 	}
 
@@ -728,7 +761,7 @@ func TestHistoryOfTheFormatBefore(t *testing.T) {
 	if got := find(t, s, Filter{}); !reflect.DeepEqual(got, []int64{shot.ID, text.ID}) {
 		t.Fatalf("entries after the change of format: %v", got)
 	}
-	if e, found, err := s.Unread(); err != nil || !found || e.ID != shot.ID {
+	if e, found, err := s.Unread(0); err != nil || !found || e.ID != shot.ID {
 		t.Fatalf("its picture is to be read: %v %v %v", e.ID, found, err)
 	}
 	if _, err := s.SetText(shot.ID, "found again"); err != nil {

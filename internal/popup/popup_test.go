@@ -672,3 +672,48 @@ func TestFormatInTheTagLine(t *testing.T) {
 		t.Errorf("tag line: %q", got)
 	}
 }
+
+// What was asked for at one spot and takes a while, as reading a picture to
+// paste its text does, is meant for that spot. Anything that makes the popup
+// search, select or show something else makes it another spot.
+func TestSpot(t *testing.T) {
+	m, s := open(t)
+	add(t, s, store.New{Content: "a note"})
+	shot := add(t, s, store.New{Kind: store.Picture, PNG: []byte("png"), Width: 8, Height: 8, Title: "Shot"})
+	m.Open([]string{"wojtek-work", "wojtek-private"})
+	at := m.Spot()
+	if e, _ := m.Current(); e.ID != shot.ID {
+		t.Fatal("the picture is not selected")
+	}
+	// What does not move the popup leaves the spot: a note in the last row,
+	// the other view, and the selected picture's text arriving.
+	m.Note = "Reading the picture's text …"
+	m.ToggleView()
+	read, _ := s.SetText(shot.ID, "now it is read")
+	m.Replace(read)
+	if m.Spot() != at {
+		t.Error("the spot changed though the popup did not move")
+	}
+	for name, move := range map[string]func(){
+		"another entry selected": func() { m.Move(1) },
+		// The same picture is still the first of what is listed.
+		"a search that still finds it": func() { m.SetQuery("shot") },
+		// The list keeps what the last search found, with the picture selected.
+		"a search that can't be read": func() { m.SetQuery("@!2026-1") },
+		"the details":                 func() { m.Command('D') },
+		"the preview":                 func() { m.Command('P') },
+		"the tag line":                func() { m.Command('T') },
+		"another persona":             func() { m.CyclePersona() },
+	} {
+		m.Open(m.Personas)
+		m.Persona = ""
+		m.Open(m.Personas)
+		if m.Spot() != at {
+			t.Fatalf("%s: the popup opens at another spot", name)
+		}
+		move()
+		if e, _ := m.Current(); m.Spot() == at {
+			t.Errorf("%s: still the same spot, with %s selected", name, store.Number(e.ID))
+		}
+	}
+}

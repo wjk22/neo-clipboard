@@ -148,6 +148,23 @@ func (m *Model) Current() (store.Entry, bool) {
 	return m.Entries[m.Selected], true
 }
 
+// Spot is where the popup is: what it searches for and for whom, what is
+// selected, and what it shows. Something that was asked for at one spot and
+// takes a while is meant for that spot only.
+type Spot struct {
+	query, persona string
+	mode           Mode
+	selected       int
+	id             int64
+	stale          bool
+}
+
+// Spot is where the popup is now.
+func (m *Model) Spot() Spot {
+	e, _ := m.Current()
+	return Spot{m.Query, m.Persona, m.Mode, m.Selected, e.ID, m.stale}
+}
+
 // More reports whether the history has entries beyond those in the list.
 func (m *Model) More() bool { return m.more }
 

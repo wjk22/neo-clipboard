@@ -234,7 +234,7 @@ func fill(s *store.Store, now time.Time) {
 	add(store.New{Content: "error: connection refused", Copier: "kowalski", App: "nclip", Title: "wjk@Ryzen: ~", Tags: []string{"error", "buildlog"}})
 	add(store.New{Content: "git remote set-url origin git@github.com:wjk22/neo-clipboard.git", App: "windowsterminal", Title: "wjk@Ryzen: ~/src"})
 	// The picture has been read.
-	if e, found, _ := s.Unread(); found {
+	if e, found, _ := s.Unread(0); found {
 		s.SetText(e.ID, "Tasks – Roundtable\nnclip 3: text in pictures, and two leftovers\nGröße und Maße für Jörg")
 	}
 }

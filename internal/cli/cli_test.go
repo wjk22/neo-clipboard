@@ -44,6 +44,7 @@ type call struct {
 	terminal bool    // output goes to a terminal
 	width    int
 	as       string // NCLIP_AS
+	noReader bool   // Windows has no text recognition on this computer
 }
 
 func (w *world) run(c call, args ...string) (code int, out, errOut string) {
@@ -70,6 +71,9 @@ func (w *world) run(c call, args ...string) (code int, out, errOut string) {
 		// A picture of these tests "says" what its file holds behind "says: ".
 		ReadText: func(png []byte) (string, error) {
 			w.reads++
+			if c.noReader {
+				return "", app.ErrNoReader
+			}
 			text, ok := strings.CutPrefix(string(png), "says: ")
 			if !ok {
 				return "", errors.New("no picture")
@@ -684,15 +688,11 @@ func TestGetText(t *testing.T) {
 	if out := w.ok(call{}, "get", "--text", "4"); out != "Größe 12" || w.reads != 1 {
 		t.Errorf("the same again: %q, %d read", out, w.reads)
 	}
-	// "last" is the newest picture. For an AI that is 5 until it is read:
-	// its text is a secret, so the AI gets none of it, and the picture is
-	// gone for it from then on.
-	code, out, errOut := w.run(call{as: "kowalski"}, "get", "--text", "last")
-	if code != 1 || out != "" || !strings.Contains(errOut, "entry 00005 is secret") || strings.Contains(errOut, "Sommer") {
-		t.Errorf("an AI reading a secret's picture: exit %d, %q, %q", code, out, errOut)
-	}
-	if out := w.ok(call{as: "kowalski"}, "get", "--text", "last"); out != "Größe 12" {
-		t.Errorf("an AI's newest picture after that: %q", out)
+	// "last" is the newest picture. For an AI that is not 5: it is read
+	// first, its text is a secret, and so the picture is not there for the
+	// AI, which gets the newest one before it.
+	if out := w.ok(call{as: "kowalski"}, "get", "--text", "last"); out != "Größe 12" || w.reads != 2 {
+		t.Errorf("an AI's newest picture, behind a secret one: %q, %d read", out, w.reads)
 	}
 	for _, args := range [][]string{{"get", "--text", "5"}, {"get", "5"}, {"login"}, {"#type:picture", "0x5"}} {
 		if code, out, _ := w.run(call{as: "kowalski"}, args...); code != 1 || out != "" {
@@ -714,5 +714,124 @@ func TestGetText(t *testing.T) {
 	}
 	if code, _, errOut := w.run(call{}, "get", "--text", "--image", "1"); code != 2 || !strings.Contains(errOut, "not both") {
 		t.Errorf("--text with --image: exit %d, %q", code, errOut)
+	}
+}
+
+// What is written in a picture can make it a secret, and nobody knows
+// before it was read. Until then an AI gets nothing of it.
+func TestPicturesNotReadYetAndAIs(t *testing.T) {
+	w := newWorld(t)
+	shot := func(content, title string) store.Entry {
+		return w.copy(store.New{Kind: store.Picture, PNG: []byte(content), Width: 9, Height: 9, Title: title})
+	}
+	unread := func(id int64) bool {
+		t.Helper()
+		s, err := app.OpenStore(w.home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		e, err := s.Get(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return !e.Read
+	}
+	ai := call{as: "kowalski"}
+	w.copy(store.New{Content: "a note", App: "word"}) // 1
+	shot("says: Umsatz 2026", "Chart")                // 2
+	w.ok(call{}, "get", "--text", "2")                // the watcher has read it
+	shot("says: Größe 12", "Sizes")                   // 3: not looked at yet
+	shot("says: password: "+"Sommer2026!x", "Login")  // 4: not looked at yet, and a secret
+	shot("unreadable", "Broken")                      // 5: Windows fails on it
+	w.reads = 0
+
+	// A person's list has all of them.
+	if out := w.ok(call{}); strings.Count(out, "\n") != 5 {
+		t.Errorf("a person's list: %q", out)
+	}
+	// An AI's list and searches have the picture that was read, and none of
+	// the three that were not: not by their window, not by their type, not
+	// by their number. Nothing is read for a list.
+	if out := w.ok(ai); strings.Count(out, "\n") != 2 || !strings.Contains(out, "00002  picture") || !strings.Contains(out, "a note") {
+		t.Errorf("an AI's list: %q", out)
+	}
+	if out := w.ok(ai, "#type:picture"); strings.Count(out, "\n") != 1 || !strings.HasPrefix(out, "00002  ") {
+		t.Errorf("an AI's pictures: %q", out)
+	}
+	for _, query := range []string{"sizes", "login", "broken", "0x3", "0x4", "0x5", "sommer2026", "password"} {
+		if code, out, _ := w.run(ai, query); code != 1 || out != "" {
+			t.Errorf("an AI searching %s: exit %d, %q", query, code, out)
+		}
+	}
+	if w.reads != 0 {
+		t.Errorf("%d pictures were read for lists", w.reads)
+	}
+
+	// Asked for by its number, a picture is read first. The one with the
+	// password is a secret from then on, and the AI gets none of it: not the
+	// picture, not its text, not into a file, and it can't tag or delete it.
+	file := filepath.Join(t.TempDir(), "x.png")
+	for _, args := range [][]string{{"get", "4"}, {"get", "--image", "4"}, {"get", "4", "-o", file}, {"get", "--reveal", "4"},
+		{"get", "--text", "4"}, {"tag", "4", "#mine"}, {"delete", "4"}} {
+		code, out, errOut := w.run(ai, args...)
+		if _, err := os.Stat(file); code != 1 || out != "" || !strings.Contains(errOut, "entry 00004 is secret") || strings.Contains(errOut, "Sommer") || err == nil {
+			t.Errorf("an AI running %v on a picture with a password: exit %d, %q, %q, file %v", args, code, out, errOut, err)
+		}
+	}
+	if w.reads != 1 || unread(4) {
+		t.Errorf("the picture with the password was read %d times, still unread: %v", w.reads, unread(4))
+	}
+
+	// One that Windows can't read is not given either, and stays unread, to
+	// be tried again. Nothing of what failed says what is in it.
+	for _, args := range [][]string{{"get", "5"}, {"get", "--image", "5"}, {"get", "5", "-o", file}, {"get", "--text", "5"},
+		{"tag", "5", "#mine"}, {"delete", "5"}, {"get", "last"}, {"get", "--image", "last"}, {"get", "--text", "last"}} {
+		code, out, errOut := w.run(ai, args...)
+		if _, err := os.Stat(file); code != 1 || out != "" || !strings.Contains(errOut, "entry 00005 is a picture that could not be read") || err == nil {
+			t.Errorf("an AI running %v on a picture that can't be read: exit %d, %q, %q, file %v", args, code, out, errOut, err)
+		}
+	}
+	if !unread(5) {
+		t.Error("a picture that could not be read counts as looked at")
+	}
+	// A person gets it as before.
+	if out := w.ok(call{}, "get", "5"); out != "unreadable" {
+		t.Errorf("a person's get of it: %q", out)
+	}
+	if out := w.ok(call{}); strings.Count(out, "\n") != 5 {
+		t.Errorf("an AI's tag or delete went through: %q", out)
+	}
+
+	// Once the one that can't be read is gone, "last" is the newest picture
+	// an AI may have: 4 is a secret, so 3, which is read first and is none.
+	w.ok(call{}, "delete", "5")
+	w.reads = 0
+	if out := w.ok(ai, "get", "--image", "last"); out != "says: Größe 12" || w.reads != 1 || unread(3) {
+		t.Errorf("an AI's newest picture: %q, %d read", out, w.reads)
+	}
+	// Read and no secret, it is in the AI's list and found by what it says.
+	if out := w.ok(ai, "#type:picture"); strings.Count(out, "\n") != 2 || !strings.HasPrefix(out, "00003  ") {
+		t.Errorf("an AI's pictures afterwards: %q", out)
+	}
+	if out := w.ok(ai, "größe"); !strings.HasPrefix(out, "00003  picture") {
+		t.Errorf("an AI searching a word of it: %q", out)
+	}
+	if out := w.ok(ai, "get", "3"); out != "says: Größe 12" || w.reads != 1 {
+		t.Errorf("an AI's get of it: %q, %d read", out, w.reads)
+	}
+
+	// On a computer where Windows has no text recognition at all, no picture
+	// can ever be read. There a picture counts as looked at, without text,
+	// and an AI gets it.
+	shot("says: nobody reads this", "Photo") // 6
+	none := call{as: "kowalski", noReader: true}
+	if out := w.ok(none, "get", "6"); out != "says: nobody reads this" || unread(6) {
+		t.Errorf("an AI's get without any recognition: %q, unread %v", out, unread(6))
+	}
+	shot("says: nor this", "Photo") // 7
+	code, out, errOut := w.run(call{noReader: true}, "get", "--text", "7")
+	if code != 0 || out != "" || !strings.Contains(errOut, "no text recognition") || unread(7) {
+		t.Errorf("a person's get --text without any recognition: exit %d, %q, %q", code, out, errOut)
 	}
 }

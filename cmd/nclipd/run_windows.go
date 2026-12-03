@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"runtime/debug"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -201,12 +200,15 @@ func (d *daemon) copied(c platform.Copy) {
 // picture is work, and neither copying nor anything else on the computer is
 // to wait for it. That run reads one picture after the other and ends.
 func (d *daemon) reader() {
+	told := false
 	for range d.unread {
 		err := readRun(0x00000040 /* IDLE_PRIORITY_CLASS */)
-		if errors.Is(err, platform.ErrNoReader) {
-			return // the other run has written why; a start of nclipd tries again
-		}
-		if err != nil {
+		switch {
+		case errors.Is(err, app.ErrNoReader) && !told:
+			log.Print("pictures are kept without their text: ", err)
+			told = true
+		case errors.Is(err, app.ErrNoReader):
+		case err != nil:
 			log.Print("reading text in pictures: ", err)
 		}
 	}
@@ -223,7 +225,7 @@ func readRun(priority uint32, picture ...string) error {
 	err = run.Run()
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && exit.ExitCode() == readNoReader {
-		return platform.ErrNoReader
+		return app.ErrNoReader
 	}
 	return err
 }
@@ -371,47 +373,51 @@ func (d *daemon) escape() {
 // paste is called by the popup for Enter: the entry goes on the clipboard
 // and from there into the window the popup was called from, and into no
 // other: if that window is not in front at the end, or the clipboard is no
-// longer what was put there, nothing is typed. d.mu is held.
+// longer what was put there, nothing is typed. What goes there is the entry
+// as the history has it now; see onto. d.mu is held.
 func (d *daemon) paste(e store.Entry) {
 	if !d.shown || d.pasting {
 		return
 	}
-	clip := platform.Clip{Private: e.Secret()}
-	switch e.Kind {
-	case store.Picture:
-		file, err := os.ReadFile(d.store.Path(e))
-		if err != nil {
-			d.model.Note = "This picture's file can't be read."
-			log.Print("pasting a picture: ", err)
-			return
-		}
-		clip.PNG = file
-	case store.File:
-		clip.Files = strings.Split(e.Content, "\n")
+	now, clip, err := onto(d.store, e.ID, false)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		d.model.Note = "This entry is no longer in the history."
+	case err != nil:
+		d.model.Note = "This picture's file can't be read."
+		log.Print("pasting a picture: ", err)
 	default:
-		clip.Text = e.Content
+		d.model.Replace(now)
+		d.send(clip)
 	}
-	d.send(clip)
 }
+
+// readingNote is what the last row says while a picture is read for
+// Shift+Enter.
+const readingNote = "Reading the picture's text …"
 
 // pasteText is called by the popup for Shift+Enter: of a picture, what is
 // written in it is pasted, as a text and as safely as Enter pastes. Any other
 // entry is pasted as Enter does. A picture that was not looked at yet is
 // read right now, and its text is pasted when that is done, if the popup is
-// still up with that picture selected. d.mu is held.
+// still where it was then: the same search, the same picture selected, the
+// same view. d.mu is held.
 func (d *daemon) pasteText(e store.Entry) {
+	if !d.shown || d.pasting {
+		return
+	}
+	now, clip, err := onto(d.store, e.ID, true)
+	if err == nil || errors.Is(err, errNoText) {
+		d.model.Replace(now)
+	}
 	switch {
-	case e.Kind != store.Picture:
-		d.paste(e)
-	case !d.shown || d.pasting:
-	case e.Read && e.Text == "":
+	case errors.Is(err, store.ErrNotFound):
+		d.model.Note = "This entry is no longer in the history."
+	case errors.Is(err, errNoText) && now.Read:
 		d.model.Note = "There is no text in this picture."
-	case e.Read:
-		// With the line ends of Windows, which every program there takes.
-		d.send(platform.Clip{Text: strings.ReplaceAll(e.Text, "\n", "\r\n"), Private: e.Secret()})
-	default:
-		d.model.Note = "Reading the picture's text …"
-		uses := d.uses
+	case errors.Is(err, errNoText):
+		d.model.Note = readingNote
+		uses, spot := d.uses, d.model.Spot()
 		go func() {
 			err := readRun(0, store.Number(e.ID))
 			read, got := d.store.Get(e.ID)
@@ -421,11 +427,15 @@ func (d *daemon) pasteText(e store.Entry) {
 			if got == nil {
 				d.model.Replace(read)
 			}
-			if now, _ := d.model.Current(); !d.shown || d.uses != uses || now.ID != e.ID {
-				return // the popup has gone on to something else
+			if !d.shown || d.uses != uses || d.model.Spot() != spot {
+				// The popup has gone on to something else: nothing is pasted.
+				if d.model.Note == readingNote {
+					d.model.Note = ""
+				}
+				return
 			}
 			switch {
-			case errors.Is(err, platform.ErrNoReader):
+			case errors.Is(err, app.ErrNoReader):
 				d.model.Note = "Windows has no text recognition for a language of this computer."
 			case err != nil || got != nil || !read.Read:
 				d.model.Note = "This picture's text could not be read."
@@ -434,6 +444,11 @@ func (d *daemon) pasteText(e store.Entry) {
 				d.pasteText(read)
 			}
 		}()
+	case err != nil:
+		d.model.Note = "This picture's file can't be read."
+		log.Print("pasting a picture: ", err)
+	default:
+		d.send(clip)
 	}
 }
 

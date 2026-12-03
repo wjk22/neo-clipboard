@@ -344,7 +344,7 @@ func (r *run) search(s *store.Store) int {
 	if err != nil {
 		return r.misuse(err)
 	}
-	found, err := s.Find(store.Filter{Query: q, HideSecret: r.ai, Limit: r.o.limit})
+	found, err := s.Find(store.Filter{Query: q, HideSecret: r.ai, HideUnread: r.ai, Limit: r.o.limit})
 	if err != nil {
 		return r.fail(err)
 	}
@@ -358,24 +358,32 @@ func (r *run) search(s *store.Store) int {
 
 // entry reads an entry number as get, tag and delete take it: hex digits,
 // with or without 0x, or "last" for the newest (the newest picture with
-// --image or --text). An AI gets no secret entry.
+// --image or --text). An AI gets no secret entry, and a picture only once
+// it was read; see settled.
 func (r *run) entry(s *store.Store, word string) (store.Entry, error) {
 	if word == "last" {
 		f := store.Filter{HideSecret: r.ai, Limit: 1}
 		if r.o.image || r.o.text {
 			f.Kind = store.Picture
 		}
-		found, err := s.Find(f)
-		if err != nil {
-			return store.Entry{}, err
-		}
-		if len(found) == 0 {
-			if r.o.image || r.o.text {
-				return store.Entry{}, errors.New("there is no picture in the history")
+		for {
+			found, err := s.Find(f)
+			if err != nil {
+				return store.Entry{}, err
 			}
-			return store.Entry{}, errors.New("the history is empty")
+			if len(found) == 0 {
+				if r.o.image || r.o.text {
+					return store.Entry{}, errors.New("there is no picture in the history")
+				}
+				return store.Entry{}, errors.New("the history is empty")
+			}
+			e, err := r.settled(s, found[0])
+			if err != nil || !r.ai || !e.Secret() {
+				return e, err
+			}
+			// Read just now, it turned out to be a secret: for an AI it is
+			// not there, and the newest is the one before it.
 		}
-		return found[0], nil
 	}
 	digits := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(word, `\`), "0x"), "0X")
 	id, err := strconv.ParseInt(digits, 16, 64)
@@ -389,6 +397,9 @@ func (r *run) entry(s *store.Store, word string) (store.Entry, error) {
 	if err != nil {
 		return store.Entry{}, err
 	}
+	if e, err = r.settled(s, e); err != nil {
+		return store.Entry{}, err
+	}
 	if r.ai && e.Secret() {
 		return store.Entry{}, fmt.Errorf("entry %s is secret", store.Number(id))
 	}
@@ -396,6 +407,22 @@ func (r *run) entry(s *store.Store, word string) (store.Entry, error) {
 		return store.Entry{}, fmt.Errorf("entry %s is not a picture", store.Number(id))
 	}
 	return e, nil
+}
+
+// settled is an entry as an AI may be asked about it. What is written in a
+// picture can make it a secret, and nobody knows before it was read. So a
+// picture the watcher has not looked at yet is read first, here and now, and
+// its text stored. One that can't be read is not given to an AI: not the
+// picture, not its line, and it can't be tagged or deleted by one.
+func (r *run) settled(s *store.Store, e store.Entry) (store.Entry, error) {
+	if !r.ai || e.Kind != store.Picture || e.Read || e.Secret() {
+		return e, nil
+	}
+	read, err := app.ReadPicture(s, e, r.ReadText)
+	if err != nil && !errors.Is(err, app.ErrNoReader) {
+		return store.Entry{}, fmt.Errorf("entry %s is a picture that could not be read, and a picture is not for AIs until it was: %w", store.Number(e.ID), err)
+	}
+	return read, nil
 }
 
 func (r *run) get(s *store.Store) int {
@@ -469,17 +496,14 @@ func (r *run) print(text string) int {
 // first four and last two characters unless --reveal asks for all.
 func (r *run) written(s *store.Store, e store.Entry) int {
 	if !e.Read {
-		png, err := os.ReadFile(s.Path(e))
-		if err != nil {
-			return r.fail(err)
-		}
-		text, err := r.ReadText(png)
-		if err != nil {
+		read, err := app.ReadPicture(s, e, r.ReadText)
+		switch {
+		case errors.Is(err, app.ErrNoReader):
+			fmt.Fprintln(r.Stderr, "nclip:", err)
+		case err != nil:
 			return r.fail(fmt.Errorf("entry %s was not read: %w", store.Number(e.ID), err))
 		}
-		if e, err = s.SetText(e.ID, text); err != nil {
-			return r.fail(err)
-		}
+		e = read
 	}
 	text := e.Text
 	switch {
