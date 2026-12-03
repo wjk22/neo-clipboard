@@ -26,6 +26,7 @@
 - **It answers in a blink.** The list follows every letter you type. A search over ten thousand entries takes a few milliseconds, and nclip's own tests fail if one ever takes a tenth of a second.
 - **Your hand never leaves the keyboard.** Lower case searches, capitals are commands. **←** shows an entry's details, **→** its picture or its whole text, beside the list while you keep typing; **← ←** and **→ →** go from one to the other. The mouse works. You never need it.
 - **A screenshot is found by a word written in it.** Windows reads the text in every picture you copy, on your computer. Type the word and there is the screenshot; Shift+Enter pastes its text instead of the picture.
+- **Your AI teammates use it too.** Say "look at nclip 3f", and your coding agent reads what you copied, without you pasting it into the chat. What it copies for you is on your clipboard and in your history, under its own name. One [skill file](docs/ai/nclip/SKILL.md) teaches it all of that.
 - **Secrets look like `s^2********3t`.** Passwords, keys and tokens are recognised, in a screenshot too. They are masked wherever they show, and the AIs that search your history get none of them.
 - **The same search everywhere.** What you type in the popup is what you type in a shell: `nclip invoice`, `nclip /p \@!yesterday`, `make 2>&1 | nclip \#build`. In cmd, PowerShell, Git Bash and WSL today. Linux and macOS are coming, with the same commands.
 - **Two small programs, no bloat.** Written in Go. No installer wizard, no administrator rights, no account, no Node, no Electron, no browser engine.
@@ -63,19 +64,21 @@ Checked on 3 December 2026 against each tool's own documentation and source: Dit
 | Runs on | Windows; Linux and macOS coming | Windows | Windows | Windows, Linux, macOS | macOS | Windows, Linux, macOS |
 | Usable from a WSL shell | ✓ | – | – | | – | – |
 | A command line on every system it runs on | ✓ | – ¹ | – | ✓ ² | – | – |
+| Made for AI teammates | ✓ ³ | – | | – ³ | – ³ | – |
 | Used without the mouse | ✓ | ✓ | | ✓ | ✓ | ✓ |
 | Finds text inside pictures | ✓ | – | | – | ✓ | – |
-| Secrets masked | ✓ | – | ³ | – ³ | – ³ | optional ⁴ |
-| History encrypted on disk | ✓ ⁵ | – | | optional | | secrets only, optional |
-| The history stays on the machine | ✓ | ✓ ⁶ | cloud sync optional | ✓ | ✓ | ✓ |
+| Secrets masked | ✓ | – | ⁴ | – ⁴ | – ⁴ | optional ⁵ |
+| History encrypted on disk | ✓ ⁶ | – | | optional | | secrets only, optional |
+| The history stays on the machine | ✓ | ✓ ⁷ | cloud sync optional | ✓ | ✓ | ✓ |
 | One binary, no Node | two, no Node | several files, no Node | built in | many files (Qt), no Node | one app, no Node | one, drawn by the system's web view |
 
 1. Ditto's switches open, close and paste in its running window; none lists or searches the history.
 2. CopyQ has a real command line on all three systems, with a scripting language behind it. It adds items and reads them by their position; its documentation prints a whole list with a short script.
-3. Windows, CopyQ and Maccy don't record a copy that a password manager marks as confidential. nclip records it, masked. To have a program's copies left out altogether, put it on nclip's ignore list.
-4. Ortu recognises secrets; masking them is a setting that is off by default.
-5. Texts, with the text read from pictures, are in the encrypted file. Pictures are plain PNG files beside it, so you can open them in Explorer.
-6. Ditto can sync between computers you name, over your own network; it is off unless you set it up.
+3. An AI calls nclip under its own name, and one skill file tells it how. What it stores is marked as its own, and your secrets and the trash don't exist for it. An AI can run CopyQ's command line as anyone can, and other people have written MCP servers for CopyQ and for Maccy; neither project has anything of its own for an AI.
+4. Windows, CopyQ and Maccy don't record a copy that a password manager marks as confidential. nclip records it, masked. To have a program's copies left out altogether, put it on nclip's ignore list.
+5. Ortu recognises secrets; masking them is a setting that is off by default.
+6. Texts, with the text read from pictures, are in the encrypted file. Pictures are plain PNG files beside it, so you can open them in Explorer.
+7. Ditto can sync between computers you name, over your own network; it is off unless you set it up.
 
 These are good tools. If you want scripting, take CopyQ; if you are on a Mac today, take Maccy.
 
