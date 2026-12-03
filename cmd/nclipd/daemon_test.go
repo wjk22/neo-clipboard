@@ -3,6 +3,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -77,5 +78,74 @@ func TestWhatStaysOnTheClipboard(t *testing.T) {
 	}
 	if n := recorded(); n != 5 {
 		t.Errorf("%d entries recorded, not 5: a copy made while nclip is paused is none", n)
+	}
+	d.paused.Store(false)
+
+	// A password that looks like none, tagged #secret by hand: every later
+	// copy of it takes that tag, and does not stay.
+	newest := func() store.Entry {
+		all, err := s.Find(store.Filter{})
+		if err != nil || len(all) == 0 {
+			t.Fatal("no entries: ", err)
+		}
+		last := all[0]
+		for _, e := range all {
+			if e.ID > last.ID {
+				last = e
+			}
+		}
+		return last
+	}
+	if !copied(platform.Copy{Text: "sommer24", App: "kate"}) {
+		t.Error("a short text nobody tagged may not stay")
+	}
+	if _, err := s.Tag(newest().ID, []string{store.SecretTag}); err != nil {
+		t.Fatal(err)
+	}
+	if copied(platform.Copy{Text: "sommer24", App: "kate"}) {
+		t.Error("a text that was tagged #secret by hand may stay when it is copied again")
+	}
+	if e := newest(); e.Content != "sommer24" || !e.Secret() || recorded() != 7 {
+		t.Errorf("the second copy is %q, secret %v, of %d entries: it is to be an entry of its own with the tag of the first", e.Content, e.Secret(), recorded())
+	}
+
+	// A program that writes its copy twice: the second is no entry, and
+	// stays if the entry of the first may, as the history has it by then.
+	twice := func(c platform.Copy, between func()) (first, second bool) {
+		c.At = time.Now()
+		first = d.copied(c)
+		if between != nil {
+			between()
+		}
+		c.At = time.Now()
+		return first, d.copied(c)
+	}
+	if first, second := twice(platform.Copy{Text: "written twice", App: "kate"}, nil); !first || !second || recorded() != 8 {
+		t.Errorf("a copy written twice: stays %v and %v, %d entries, not 8", first, second, recorded())
+	}
+	first, second := twice(platform.Copy{Text: "herbst25", App: "kate"}, func() {
+		if _, err := s.Tag(newest().ID, []string{store.SecretTag}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !first || second || recorded() != 9 {
+		t.Errorf("a copy tagged #secret before its second write: stays %v and %v, %d entries, not 9", first, second, recorded())
+	}
+	if first, second := twice(platform.Copy{Text: "sommer24", App: "kate"}, nil); first || second || recorded() != 10 {
+		t.Errorf("a text tagged #secret earlier, written twice: stays %v and %v, %d entries, not 10", first, second, recorded())
+	}
+
+	// What could not be recorded does not stay, and its second write
+	// neither: not on the word of the entry before it, either.
+	if !copied(platform.Copy{Text: "recorded just before", App: "kate"}) {
+		t.Error("an ordinary text may not stay")
+	}
+	huge := platform.Copy{Text: strings.Repeat("x", store.MaxText+1), App: "kate"}
+	if first, second := twice(huge, nil); first || second || recorded() != 11 {
+		t.Errorf("a text the history does not take: stays %v and %v, %d entries, not 11", first, second, recorded())
+	}
+	s.Close()
+	if first, second := twice(platform.Copy{Text: "into a closed history", App: "kate"}, nil); first || second {
+		t.Errorf("a copy that could not be recorded: stays %v and %v", first, second)
 	}
 }

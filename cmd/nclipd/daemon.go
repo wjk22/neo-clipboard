@@ -33,6 +33,11 @@ func tip(persona string, paused bool) string {
 // clipboard when the program that made it is gone, which a desktop asks
 // that takes a copy away with its program: a copy that is recorded, and no
 // secret. A password manager takes its copy away on purpose.
+//
+// What says so is the entry as the history has it, not the copy: an entry
+// takes the tags of an earlier one of the same content, #secret among them,
+// so a password that was tagged by hand is a secret every time it is
+// copied. A copy that could not be recorded does not stay.
 func (d *daemon) copied(c platform.Copy) bool {
 	// What nclip put on the clipboard itself is in the history already, or,
 	// like the recovery words, must never get there.
@@ -55,23 +60,28 @@ func (d *daemon) copied(c platform.Copy) bool {
 		return false // a program the settings say not to record
 	}
 	n := entry(c, cfg.Active, c.At)
-	stays := !n.Secret && n.Kind != store.Secret
 	again := d.seen.again(n)
 	defer func() { d.seen.done(time.Now()) }()
 	if again {
-		return stays
+		// The same copy a second time: it stays if the entry the first
+		// one became may, as the history has that entry now.
+		first, err := d.store.Get(d.seen.id)
+		return d.seen.id != 0 && err == nil && !first.Secret()
 	}
-	if _, err := d.store.Add(n); err != nil {
+	d.seen.id = 0
+	added, err := d.store.Add(n)
+	if err != nil {
 		log.Print("a copy was not recorded: ", err)
-		return stays
+		return false
 	}
+	d.seen.id = added.ID
 	if n.Kind == store.Picture {
 		select {
 		case d.unread <- struct{}{}:
 		default: // it is asked for already
 		}
 	}
-	return stays
+	return !added.Secret()
 }
 
 // reader has the text in pictures read whenever there is a picture to read.

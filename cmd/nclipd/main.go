@@ -108,6 +108,7 @@ func entry(c platform.Copy, copier string, at time.Time) store.New {
 type echo struct {
 	sum   [sha256.Size]byte
 	until time.Time // the same again before this is the same copy
+	id    int64     // the entry the copy became; 0 if it became none
 }
 
 const echoWithin = time.Second
