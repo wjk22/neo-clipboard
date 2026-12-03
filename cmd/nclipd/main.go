@@ -32,6 +32,13 @@ func main() {
 	if err != nil {
 		os.Exit(1)
 	}
+	if asked, err := platform.Setup(os.Args[1:]); asked {
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "nclipd:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	logName := filepath.Join(home, "nclipd.log")
 	if len(os.Args) > 1 && os.Args[1] == "--read" {
 		if f, err := os.OpenFile(logName, os.O_WRONLY|os.O_APPEND, 0o600); err == nil {

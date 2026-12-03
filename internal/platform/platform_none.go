@@ -29,3 +29,6 @@ func Autostart() bool         { return false }
 func SetAutostart(bool) error { return ErrUnsupported }
 func OpenFolder(string) error { return ErrUnsupported }
 func EditFile(string) error   { return ErrUnsupported }
+
+// Setup is for systems whose installer asks something of nclipd itself.
+func Setup([]string) (bool, error) { return false, nil }

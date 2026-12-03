@@ -1,11 +1,11 @@
 ---
 name: nclip
-description: Read and search the user's clipboard history on Windows with the nclip command, and put text into it. Use when the user says "look at nclip 3f", "search nclip for …", "it's in my clipboard history", "copy that to my clipboard", or names an entry by a short hex number.
+description: Read and search the user's clipboard history on Windows or Linux with the nclip command, and put text into it. Use when the user says "look at nclip 3f", "search nclip for …", "it's in my clipboard history", "copy that to my clipboard", or names an entry by a short hex number.
 ---
 
 # nclip
 
-nclip keeps everything the user copies on Windows: text, links, file paths, pictures. Each entry has a number of five hex digits such as `0a3f2`, a type, a time, the program it came from (`#app:`) and who copied it (`@`).
+nclip keeps everything the user copies, on Windows or on Linux with KDE Plasma: text, links, file paths, pictures. Each entry has a number of five hex digits such as `0a3f2`, a type, a time, the program it came from (`#app:`) and who copied it (`@`).
 
 ## First: say who you are
 
@@ -18,6 +18,8 @@ export NCLIP_AS=kowalski          # PowerShell: $env:NCLIP_AS = 'kowalski'
 or add `--as kowalski` to a single call. What you store is then yours (`@kowalski`), and nclip knows it is talking to an AI.
 
 From WSL the command is `nclip.exe`, and Windows programs do not see WSL's environment: there, use `--as kowalski` on every call, or pass the variable across with `export WSLENV=NCLIP_AS:$WSLENV`.
+
+On Linux the command is `nclip` and takes the variable as it is. There `#app:` names the program whose window was in front when the copy was made, which for a copy made in the background is not the program that made it.
 
 ## What the user says, and what you run
 
@@ -57,7 +59,7 @@ Quote terms that start with `#` or `@` (single quotes in bash, zsh and PowerShel
 
 A picture comes to you as a PNG, because your output is no terminal: `nclip 0x3f -o name.png` (or `> name.png` in bash, zsh and cmd), `nclip -l --image -o shot.png` for the newest picture. `-b` gives any entry's bytes exactly as they are: `nclip -b 0x3f > name.png`.
 
-`nclip --text 0x3f` prints what is written in a picture, as Windows' text recognition read it; `nclip -l --text` is the text of the newest picture. It prints nothing for a picture without text. When the words are all you need, this is quicker than reading the picture. The recognition can misread a letter, so for a number or a name that matters, look at the picture as well.
+`nclip --text 0x3f` prints what is written in a picture, as the system's text recognition read it; `nclip -l --text` is the text of the newest picture. It prints nothing for a picture without text. When the words are all you need, this is quicker than reading the picture. The recognition can misread a letter, so for a number or a name that matters, look at the picture as well.
 
 ## Storing
 

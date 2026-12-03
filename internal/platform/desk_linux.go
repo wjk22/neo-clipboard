@@ -6,9 +6,11 @@ import (
 	"image"
 	"net"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/godbus/dbus/v5"
@@ -106,8 +108,12 @@ func (d *Desk) Run() error {
 			}
 		}()
 	}
+	// The session's end and ./install ask nclipd to go.
+	asked := make(chan os.Signal, 1)
+	signal.Notify(asked, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 	select {
 	case <-d.quit:
+	case <-asked:
 	case err = <-gone:
 	}
 	if d.unload != nil {

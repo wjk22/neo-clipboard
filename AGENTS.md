@@ -6,7 +6,7 @@ Notes for anyone, human or AI, who changes this repository.
 
 ## What this is
 
-A clipboard history for Windows in two programs. `nclipd.exe` records every copy; it has an icon in the tray and the popup that a hotkey brings up to search and paste. `nclip.exe` is the command line that lists, searches, prints, tags and stores. Both open the same encrypted history in `%LOCALAPPDATA%\nclip`. README.md is the front page and docs/manual.md the manual: between them, what the two do for the user.
+A clipboard history in two programs, for Windows and for Linux with KDE Plasma 6 on Wayland. `nclipd` records every copy; it has an icon in the tray and the popup that a hotkey brings up to search and paste. `nclip` is the command line that lists, searches, prints, tags and stores. Both open the same encrypted history, in `%LOCALAPPDATA%\nclip` or in `~/.local/share/nclip`; its format is the same on both systems, and one made on either opens on the other with its recovery words. README.md is the front page and docs/manual.md the manual: between them, what the two do for the user.
 
 ## Ground rules
 
@@ -35,15 +35,18 @@ A clipboard history for Windows in two programs. `nclipd.exe` records every copy
 - **`#type:`, `#app:` and `#format:` are nclip's own tags.** Nobody else sets them. `#type:` and `#app:` never come off; every other tag can be taken off, `#secret` and a `#format:` included, with `nclip untag` or by deleting it from the line Shift+T opens. That line shows the entry's tags as the history has them when it opens, and Enter saves what was changed in it and nothing else: a tag the entry got meanwhile, a `#secret` from a picture just read, stays. A `#format:` tag is set only for a text that is surely that format: a missed tag costs nothing, a wrong one is noise.
 - **Copying is never slowed down.** Pictures are read in a run of their own, `nclipd --read`, which the watcher starts at idle priority after a picture is stored; one picture at a time, the newest first.
 - **Real dates and times everywhere**, as `2026-12-02 18:21`. No "2h ago".
-- **One settings page and one notification.** The page is a view of the popup, used with the keyboard like the rest, and all it sets is in `config.json`, which a person can edit by hand; Start with Windows alone is Windows' own entry. Themes, sync, and anything about AIs or secrets are not settings. The notification: where Windows has no language to read pictures in, nclipd says once, ever, that pictures stay private until it has. `state.json` remembers that it was said.
-- **Static programs.** `CGO_ENABLED=0`; SQLite is github.com/ncruces/go-sqlite3, which needs no C compiler.
+- **One settings page and one notification.** The page is a view of the popup, used with the keyboard like the rest, and all it sets is in `config.json`, which a person can edit by hand; Start with Windows alone is Windows' own entry, on Plasma the file among KDE's autostart entries. Themes, sync, and anything about AIs or secrets are not settings. The notification: where Windows has no language to read pictures in, or Linux no Tesseract, nclipd says once, ever, that pictures stay private until it has. `state.json` remembers that it was said. Plasma has one more, a quiet one that goes by itself: when Enter only copied, it says so.
+- **On Plasma nclip asks the desktop, and takes its no.** The hotkey is the desktop's, through the GlobalShortcuts portal: shown and changed in KDE's own settings, and `hotkey` in `config.json` is only what nclip asks for the first time. Ctrl+V is typed through the RemoteDesktop portal, after KDE's one question, with the token kept in `state.json`. A no is written down, `"paste": "copy"`, and from then on Enter copies and says so; nclip asks again only when the row Enter of the settings is switched back. No ydotool, no uinput, nothing that needs root, and no other way around the desktop.
+- **On Plasma the popup and its panel are one window.** A program can't place a window on Wayland, and two windows could not be kept beside each other. The panel is a pane of the popup's window, which grows to the side with more room by what the panel wants; the list does not move, and the rule that the panel is never over the popup holds by construction. It can't be moved by hand there. A new window is made every time the popup opens. KWin places it, with the script nclipd gives it while it runs: at the pointer when it appears, and wherever its title asks for afterwards. The same script says which window is in front, which is the window Enter pastes into and, since Wayland does not say who copied, the `#app:` of a copy.
+- **On Plasma a copy outlives its program.** A selection on Wayland is gone with its owner. nclipd puts the last copy back as it was, marked so that KWin takes it only onto an empty clipboard, and never what a password manager marked; what Klipper puts back the same way is no new copy.
+- **Static programs.** `CGO_ENABLED=0`; SQLite is github.com/ncruces/go-sqlite3, which needs no C compiler. The one exception is `nclipd` for Linux: Gio's Wayland window is cgo. `nclip` for Linux stays static, and so do the tests.
 - **Simple over clever.** No new dependency, package or abstraction without a need the current code cannot meet.
 
 ## Layout
 
 | Path | What it holds |
 | --- | --- |
-| `cmd/nclip`, `cmd/nclipd` | the two programs; a few lines each that wire the packages together. `nclipd --read` is the run that reads the text in pictures |
+| `cmd/nclip`, `cmd/nclipd` | the two programs; a few lines each that wire the packages together. `nclipd --read` is the run that reads the text in pictures. In `cmd/nclipd`, `daemon.go` is what the watcher does on both systems, `run_windows.go` and `run_linux.go` its windows on each |
 | `internal/cli` | the nclip command: options, list, search, one entry whole, pipe, tag, untag, delete, the trash, config, recovery, restore |
 | `internal/popup` | what the popup knows and does, without a window: search, selection, marks, pins, the trash, views, personas, the panel with preview or details and where its window goes, tagging, viewing a secret, the help's text, the settings page |
 | `internal/ui` | the popup drawn with Gio, and its keys; it knows no window either, so its tests send keys on any system |
@@ -52,19 +55,22 @@ A clipboard history for Windows in two programs. `nclipd.exe` records every copy
 | `internal/secret` | what counts as a secret, and how one is masked |
 | `internal/bip39` | the key as 24 words and back |
 | `internal/app` | the history's folder, config.json and how it is written, state.json, the key with DPAPI |
-| `internal/platform` | everything Windows: clipboard, hotkey, tray icon, placing the popup and the panel, pasting, starting with Windows, reading text in pictures (Windows.Media.Ocr, called without cgo), DPAPI, console; stubs for other systems so the tests run anywhere |
+| `internal/platform` | everything Windows: clipboard, hotkey, tray icon, placing the popup and the panel, pasting, starting with Windows, reading text in pictures (Windows.Media.Ocr, called without cgo), DPAPI, console. Everything Plasma, in the `_linux.go` files, without cgo: the clipboard through Wayland's data-control, spoken directly; the portals for the hotkey and for typing, the tray icon and the notifications over D-Bus; the KWin script; Tesseract; the key file; the desktop file and the icons, which `nclipd --desktop` writes for `./install`. Stubs for other systems so the tests run anywhere |
 | `internal/fixture`, `tools/fixture` | a made-up history of any size, for speed checks |
 | `tools/shots` | draws the popup's views into PNG files without a window, to look at a layout change |
 | `docs/` | the manual; the grammar and its examples; the skill for AIs |
-| `build`, `install.cmd`, `install.ps1` | cross-build from any system; build and install on Windows |
+| `build`, `install.cmd`, `install.ps1`, `install` | cross-build from any system; build and install on Windows; the guided install on Linux |
 
 ## Build and test
 
 ```sh
 ./build          # builds/nclip.exe and builds/nclipd.exe, version stamped
+./build linux    # builds/nclip and builds/nclipd, on Linux
 go vet ./... && GOOS=windows go vet ./...
 go test ./...
 ```
+
+`nclipd` for Linux is built with cgo and the tags `nox11,novulkan`, and needs a C compiler and the headers of Wayland, xkbcommon and EGL (`libwayland-dev libxkbcommon-dev libegl-dev`). With `CGO_ENABLED=0`, vet and the tests leave its window out and need none of that; `go vet -tags nox11,novulkan ./...` and `go test -tags nox11,novulkan ./...` take it in.
 
 The tests run on Linux and Windows and touch no clipboard and no real history. The popup's tests send it keys without a window. What only Windows can show (the watcher, the hotkey, the tray, the popup and its panel on a real desktop, pasting, reading text in pictures, DPAPI, the console) has to be tried there, on a computer nobody is working at: the popup takes the keyboard and pasting sets the clipboard. Do that on a history of its own, never on the user's:
 
@@ -76,13 +82,15 @@ builds\nclip.exe
 
 `GOOS=windows go test -c -tags live -o builds/platform-live.test.exe ./internal/platform` builds the one test that pastes for real: into two windows of its own. It keeps everything the clipboard holds first, in memory, and puts it back afterwards; if something there can't be kept, it does not start. Run it on such a computer too, as `platform-live.test.exe -test.run TestLivePaste -test.v`. `TestLiveKeep` in the same program keeps the clipboard that way while you try something else there: it makes the file `NCLIP_KEEP` names once everything is kept, and puts it all back when that file is removed. `TestLiveNotify` shows nclipd's one notification from a tray icon of its own, for someone to look at.
 
+What only Plasma can show (the watcher, KDE's two questions, the hotkey, the tray, the popup and where KWin puts it, pasting, Tesseract) has to be tried there the same way, in a Plasma 6 Wayland session, with `NCLIP_HOME`. A watcher started over ssh needs the session's `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS` and `WAYLAND_DISPLAY`. `./install` is tried as a user made for it, and that user is removed afterwards.
+
 `NCLIP_HOME` moves the whole history, key included. A watcher started this way runs beside the installed one, with a tray icon of its own; stop it when you are done (Quit in its tray menu). Only one program can have a hotkey: the watcher that starts second writes into its `nclipd.log` that the hotkey is taken, and opens its popup from its tray icon only. `go run ./tools/fixture 10000` fills an empty `NCLIP_HOME` with ten thousand entries.
 
 The clipboard is the user's. A test that copies keeps what was there first, all of it and not only its text, does not copy if it can't, and puts it back.
 
 `go run -tags shots,novulkan ./tools/shots temp/shots` draws the popup's views, dark and light, into PNG files. It is the one thing here that needs cgo and a graphics driver (EGL on Linux), which is why it sits behind a build tag; the programs and the tests need neither. The fonts are not Windows' own, so the pictures show the layout, not the last pixel.
 
-Gio (gioui.org) draws the popup. On Windows it needs no C compiler; only `cmd/nclipd` imports its window package, and only in its Windows file, so `go vet ./...` and the tests run on any system.
+Gio (gioui.org) draws the popup. On Windows it needs no C compiler; only `cmd/nclipd` imports its window package, and only in its Windows file and in its Linux file, which is built with cgo alone, so `go vet ./...` and the tests run on any system. On Wayland Gio's window is used from one goroutine only, its own; another one may ask it for a frame and nothing else.
 
 ## Version
 

@@ -40,6 +40,10 @@ const (
 	// secretForm is how a password manager says on KDE that a copy is none
 	// for a clipboard history: this form, with the content "secret".
 	secretForm = "x-kde-passwordManagerHint"
+	// emptyForm is on what a clipboard history puts back when the program
+	// that copied is gone: KWin takes such a write only while the clipboard
+	// is empty, so it never replaces a copy made meanwhile.
+	emptyForm = "application/x-kde-onlyReplaceEmpty"
 )
 
 // The forms of a text, the one that says what it is first.
@@ -63,6 +67,7 @@ type board struct {
 	offers    map[uint32][]string // the offers that were announced, and the forms each has
 	selection uint32              // the offer that is the clipboard now
 	before    uint32              // until this is answered, the desktop tells what was on the clipboard already
+	last      *Clip               // the copy of another program that is the clipboard now, to keep it there
 
 	changes atomic.Uint32 // counts the clipboard's changes
 	ours    chan struct{} // gets a token when the clipboard turned out to be nclip's own
@@ -146,8 +151,18 @@ func (b *board) watch(copied func(Copy)) error {
 				b.changes.Add(1)
 				b.drop(b.selection)
 				b.selection = e.number()
-				if b.selection == 0 || b.before != 0 {
-					continue // the program that copied is gone, and its copy with it; or it is no new copy
+				if b.before != 0 {
+					continue // it is no new copy
+				}
+				last := b.last
+				b.last = nil
+				if b.selection == 0 {
+					// The program that copied is gone, and on Wayland its
+					// copy with it: nclip puts it back, as it was.
+					if last != nil {
+						b.offer(*last, Mark{}, true)
+					}
+					continue
 				}
 				if c, ok := b.read(b.selection, b.offers[b.selection]); ok {
 					if c.Own {
@@ -155,6 +170,9 @@ func (b *board) watch(copied func(Copy)) error {
 						case b.ours <- struct{}{}:
 						default:
 						}
+					} else if !c.Marked && !c.TooLong {
+						// What a password manager copied it takes away itself, for good.
+						b.last = &Clip{Text: c.Text, HTML: c.HTML, RTF: c.RTF, Files: c.Files, PNG: c.PNG}
 					}
 					if copied != nil {
 						copied(c)
@@ -264,6 +282,9 @@ func (b *board) read(offer uint32, forms []string) (c Copy, ok bool) {
 		c.Own = true
 		return c, true
 	}
+	if has(emptyForm) {
+		return c, false // another clipboard history put back what was copied before: no new copy
+	}
 	const soon, long = 3 * time.Second, 30 * time.Second
 	if has(secretForm) {
 		hint, _, _ := b.receive(offer, secretForm, 16, soon)
@@ -366,10 +387,27 @@ func (b *board) put(c Clip) (Mark, error) {
 	if _, err := rand.Read(mark[:]); err != nil {
 		return mark, err
 	}
-	forms := clipForms(c, mark)
 	select {
 	case <-b.ours: // from an earlier one
 	default:
+	}
+	if err := b.offer(c, mark, false); err != nil {
+		return mark, err
+	}
+	select {
+	case <-b.ours:
+		return mark, nil
+	case <-time.After(2 * time.Second):
+		return mark, errors.New("the desktop did not take it onto the clipboard")
+	}
+}
+
+// offer asks the desktop to make a Clip the clipboard: always, or only if
+// the clipboard is empty.
+func (b *board) offer(c Clip, mark Mark, ifEmpty bool) error {
+	forms := clipForms(c, mark)
+	if ifEmpty {
+		forms = append(forms, mimeForm{emptyForm, nil})
 	}
 	source := b.w.id()
 	err := b.w.send(b.manager, 0 /* create_data_source */, source)
@@ -379,21 +417,13 @@ func (b *board) put(c Clip) (Mark, error) {
 		}
 	}
 	if err != nil {
-		return mark, err
+		return err
 	}
 	b.mu.Lock()
 	b.sources[source] = offered{mark, forms}
 	b.current = source
 	b.mu.Unlock()
-	if err := b.w.send(b.device, 0 /* set_selection */, source); err != nil {
-		return mark, err
-	}
-	select {
-	case <-b.ours:
-		return mark, nil
-	case <-time.After(2 * time.Second):
-		return mark, errors.New("the desktop did not take it onto the clipboard")
-	}
+	return b.w.send(b.device, 0 /* set_selection */, source)
 }
 
 // mine reports whether the clipboard is still nclip's write with a mark:

@@ -94,6 +94,10 @@ func format(name string) func() uintptr {
 	})
 }
 
+// Setup is for systems whose installer asks something of nclipd itself;
+// install.ps1 does everything.
+func Setup([]string) (bool, error) { return false, nil }
+
 // Hold is for systems where a program has to stay for what it copied to
 // stay; Windows keeps a copy itself.
 func Hold() bool { return false }

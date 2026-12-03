@@ -1,0 +1,329 @@
+#!/bin/sh
+# Builds nclip and installs it for the logged-in user, on Linux with KDE
+# Plasma 6 on Wayland. On Windows it is install.cmd.
+#
+#   ./install              asks a few things, each with a suggestion that
+#                          Enter takes, shows what it is going to do, and
+#                          does it after one last Enter
+#   ./install --yes        takes every suggestion and asks nothing
+#   ./install --uninstall  stops nclipd and removes the programs; the
+#                          history stays unless you say otherwise
+#
+# It puts nclip and nclipd into your own bin folder, has KDE start nclipd at
+# login, and starts it now. Running it again after "git pull" updates nclip
+# and keeps what you chose.
+#
+# Nothing is installed for the whole computer except, if you agree, packages
+# through apt: what the build needs where it is missing (a C compiler and
+# the headers of Wayland, xkbcommon and EGL, for nclipd's window), and
+# Tesseract with the languages you name, which reads the text in pictures.
+# apt asks for a password: yours through sudo, or root's through su where
+# sudo is not set up for you.
+#
+# Building takes Go. If Go is not installed, the current Go is downloaded
+# from go.dev into builds/go inside this clone, checked against the checksum
+# go.dev publishes, and used from there.
+set -eu
+cd "$(dirname "$0")"
+clone=$(pwd)
+
+say() { printf '%s\n' "$*"; }
+die() { printf 'install: %s\n' "$*" >&2; exit 1; }
+
+yes=0 uninstall=0
+for arg in "$@"; do
+    case $arg in
+        --yes | -y) yes=1 ;;
+        --uninstall) uninstall=1 ;;
+        -h | --help) sed -n '2,26s/^# \{0,1\}//p' "$0"; exit 0 ;;
+        *) die "there is no $arg; see ./install --help" ;;
+    esac
+done
+
+case $(uname -s) in
+    Linux) ;;
+    MINGW* | MSYS* | CYGWIN*) die "this is the installer for Linux. On Windows it is install.cmd; from Git Bash: ./install.cmd" ;;
+    *) die "nclip runs on Windows and on Linux with KDE Plasma so far." ;;
+esac
+if grep -qi microsoft /proc/version 2>/dev/null; then
+    die "in WSL, nclip is the Windows program: run install.cmd on Windows. How to call it from here is in docs/manual.md, under WSL."
+fi
+
+data=${XDG_DATA_HOME:-$HOME/.local/share}
+config=${XDG_CONFIG_HOME:-$HOME/.config}
+entry=$data/applications/net.sn-s.nclip.desktop
+autostart=$config/autostart/net.sn-s.nclip.desktop
+docs=$data/doc/nclip
+history=$data/nclip
+mark='# nclip: where its programs are'
+
+# ask QUESTION SUGGESTION: the answer is in $reply; Enter takes the suggestion.
+ask() {
+    if [ "$yes" = 1 ]; then
+        reply=$2
+        return
+    fi
+    printf '%s [%s]: ' "$1" "$2"
+    IFS= read -r reply || reply=
+    [ -n "$reply" ] || reply=$2
+}
+
+# agreed QUESTION SUGGESTION(yes|no): true for an answer that starts with y.
+agreed() {
+    ask "$1" "$2"
+    case $reply in [Yy]*) return 0 ;; esac
+    return 1
+}
+
+# Where nclip is installed already, if it is: the folder its desktop file
+# names.
+installed=
+if [ -f "$entry" ]; then
+    installed=$(sed -n 's/^Exec="\{0,1\}\([^"]*\)\/nclipd"\{0,1\}$/\1/p' "$entry" | head -n 1)
+    [ -x "$installed/nclipd" ] || installed=
+fi
+
+# stop_watcher FOLDER: asks the nclipd installed there to go, and ends one
+# that does not. One that is run from somewhere else stays.
+stop_watcher() {
+    for pid in $(pgrep -u "$(id -u)" -x nclipd 2>/dev/null || true); do
+        exe=$(readlink "/proc/$pid/exe" 2>/dev/null || true)
+        case $exe in "$1/nclipd" | "$1/nclipd (deleted)") ;; *) continue ;; esac
+        kill "$pid" 2>/dev/null || continue
+        for wait in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 0.2
+        done
+        kill -9 "$pid" 2>/dev/null || true
+    done
+}
+
+# rc_file: the file the user's shell reads when a terminal opens.
+rc_file() {
+    case ${SHELL:-} in
+        */zsh) say "${ZDOTDIR:-$HOME}/.zshrc" ;;
+        */bash) say "$HOME/.bashrc" ;;
+        *) say "$HOME/.profile" ;;
+    esac
+}
+
+if [ "$uninstall" = 1 ]; then
+    [ -n "$installed" ] || installed=$HOME/.local/bin
+    stop_watcher "$installed"
+    if [ -x "$installed/nclipd" ]; then
+        "$installed/nclipd" --desktop remove || true
+    fi
+    rm -f "$installed/nclip" "$installed/nclipd" "$entry" "$autostart"
+    rm -rf "$docs"
+    rc=$(rc_file)
+    if [ -f "$rc" ] && grep -qF "$mark" "$rc"; then
+        grep -vF "$mark" "$rc" > "$rc.nclip" && cat "$rc.nclip" > "$rc" && rm -f "$rc.nclip"
+    fi
+    command -v kbuildsycoca6 > /dev/null 2>&1 && kbuildsycoca6 > /dev/null 2>&1 || true
+    say "nclip is removed."
+    if [ -d "$history" ]; then
+        if [ "$yes" = 0 ] && agreed "Delete your history in $history too, for good?" no; then
+            rm -rf "$history"
+            say "Your history is deleted."
+        else
+            say "Your history is still in $history; delete that folder if you want it gone too."
+        fi
+    fi
+    say "KDE still lists nclip's hotkey in System Settings, Shortcuts; remove it there if you like."
+    exit 0
+fi
+
+command -v plasmashell > /dev/null 2>&1 && command -v kwin_wayland > /dev/null 2>&1 ||
+    die "nclip on Linux is for KDE Plasma 6 on Wayland, and this computer has no Plasma."
+plasma=$(kwin_wayland --version 2> /dev/null | sed -n 's/^kwin \([0-9]*\)\..*/\1/p')
+[ "${plasma:-0}" -ge 6 ] || die "nclip on Linux is for KDE Plasma 6; this is Plasma ${plasma:-of an unknown version}."
+
+say "nclip for KDE Plasma. Each question has a suggestion in brackets; Enter takes it."
+say
+
+# 1. Where the programs go.
+suggest=${installed:-$HOME/.local/bin}
+ask "Folder for the programs nclip and nclipd" "$suggest"
+case $reply in "~"*) reply=$HOME${reply#"~"} ;; esac
+case $reply in /*) ;; *) die "the folder has to be a full path, like $suggest" ;; esac
+bin=${reply%/}
+
+# 2. Start at login. An update keeps what the settings page says.
+start=yes
+if [ -n "$installed" ] && [ ! -f "$autostart" ]; then start=no; fi
+if agreed "Start nclip when you log in" "$start"; then start=yes; else start=no; fi
+
+# 3. The folder on the PATH, so that "nclip" is the command in a terminal.
+path_line=
+case ":$PATH:" in
+    *":$bin:"*) ;;
+    *)
+        rc=$(rc_file)
+        if ! { [ -f "$rc" ] && grep -qF "$mark" "$rc"; } && agreed "$bin is not on your PATH. Add it in $rc" yes; then
+            path_line="export PATH=\"$bin:\$PATH\"  $mark"
+        fi
+        ;;
+esac
+
+# 4. What the build needs, and what reads the text in pictures.
+packages=
+need() { case " $packages " in *" $1 "*) ;; *) packages="$packages $1" ;; esac; }
+command -v cc > /dev/null 2>&1 || command -v gcc > /dev/null 2>&1 || { need gcc; need libc6-dev; }
+if command -v pkg-config > /dev/null 2>&1; then
+    pkg-config --exists wayland-client wayland-cursor wayland-egl 2> /dev/null || need libwayland-dev
+    pkg-config --exists xkbcommon 2> /dev/null || need libxkbcommon-dev
+    pkg-config --exists egl 2> /dev/null || need libegl-dev
+else
+    need pkg-config; need libwayland-dev; need libxkbcommon-dev; need libegl-dev
+fi
+build_packages=$packages
+
+# The languages Tesseract reads, as apt names them: English, and the one
+# this login is set to.
+languages=
+if command -v tesseract > /dev/null 2>&1; then
+    have=$(tesseract --list-langs 2> /dev/null | sed 1d | grep -vx -e osd -e equ | tr '\n' ' ')
+else
+    have=
+fi
+suggest=eng
+case ${LC_ALL:-${LC_MESSAGES:-${LANG:-}}} in
+    de*) suggest="eng deu" ;; pl*) suggest="eng pol" ;; fr*) suggest="eng fra" ;; es*) suggest="eng spa" ;;
+    it*) suggest="eng ita" ;; pt*) suggest="eng por" ;; nl*) suggest="eng nld" ;; cs*) suggest="eng ces" ;;
+    sv*) suggest="eng swe" ;; da*) suggest="eng dan" ;; nb* | nn* | no*) suggest="eng nor" ;; fi*) suggest="eng fin" ;;
+    uk*) suggest="eng ukr" ;; ru*) suggest="eng rus" ;; tr*) suggest="eng tur" ;; ja*) suggest="eng jpn" ;;
+    ko*) suggest="eng kor" ;; zh*) suggest="eng chi-sim" ;;
+esac
+if [ -n "$have" ]; then
+    say "Tesseract reads the text in pictures here, in: $have"
+    ask "Languages to add, as apt names them (deu, pol, chi-sim ...), or none" none
+else
+    say "Tesseract, which reads the text in pictures, is not installed. Without it nclip reads no picture, and gives none to AIs."
+    ask "Languages to install it with, as apt names them (eng, deu, pol, chi-sim ...), or none for no Tesseract" "$suggest"
+fi
+if [ "$reply" != none ]; then
+    command -v tesseract > /dev/null 2>&1 || need tesseract-ocr
+    for language in $(say "$reply" | tr ',_' ' -'); do
+        case " $have " in *" $(say "$language" | tr - _) "*) ;; *) need "tesseract-ocr-$language" ;; esac
+    done
+fi
+
+# Through apt, and only after a yes.
+if [ -n "$packages" ]; then
+    command -v apt-get > /dev/null 2>&1 || {
+        [ -z "$build_packages" ] || die "the build needs these, as Debian names them, and this computer has no apt to get them with:$build_packages"
+        say "This computer has no apt; Tesseract is left out."
+        packages=
+    }
+fi
+if [ -n "$packages" ] && ! agreed "Install with apt (it asks for a password):$packages" yes; then
+    [ -z "$build_packages" ] || die "without these nclipd can't be built:$build_packages"
+    packages=
+fi
+
+# Go, from the computer or from go.dev.
+go=$(command -v go 2> /dev/null || true)
+for own in /usr/local/go/bin/go "$clone/builds/go/bin/go"; do
+    [ -n "$go" ] || { [ -x "$own" ] && go=$own; } || true
+done
+
+say
+say "This is what happens now:"
+[ -z "$packages" ] || say "  apt installs:$packages"
+[ -n "$go" ] || say "  Go is fetched from go.dev into $clone/builds/go, for the build only"
+say "  nclip and nclipd are built from this clone and copied to $bin"
+[ -z "$path_line" ] || say "  $rc gets one line that puts $bin on your PATH"
+if [ "$start" = yes ]; then say "  nclipd starts now and with every login"; else say "  nclipd starts now, and not at login"; fi
+say "  your history is, or will be, in $history"
+say
+agreed "Deploy" yes || die "nothing was changed."
+say
+
+if [ -n "$packages" ]; then
+    # sudo for those it is for, which their groups tell; su for the others.
+    # shellcheck disable=SC2086
+    if [ "$(id -u)" = 0 ]; then
+        apt-get install -y -q $packages
+    elif command -v sudo > /dev/null 2>&1 && id -nG | tr ' ' '\n' | grep -qx -e sudo -e wheel -e admin; then
+        sudo apt-get install -y -q $packages
+    else
+        say "apt needs root, and sudo is not set up for you here: su asks for root's password."
+        su -c "apt-get install -y -q $packages"
+    fi
+fi
+
+if [ -z "$go" ]; then
+    say "Go is not installed; fetching it from go.dev for this build ..."
+    case $(uname -m) in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; *) die "go.dev has no Go for a $(uname -m); install Go and run install again." ;; esac
+    if command -v curl > /dev/null 2>&1; then fetch() { curl -fsSL "$1"; }; else fetch() { wget -qO- "$1"; }; fi
+    list=$(fetch 'https://go.dev/dl/?mode=json')
+    file=$(say "$list" | sed -n "s/.*\"filename\": \"\(go[0-9.]*\.linux-$arch\.tar\.gz\)\".*/\1/p" | head -n 1)
+    [ -n "$file" ] || die "go.dev lists no Go for this computer. Install Go from https://go.dev/dl/ and run install again."
+    sum=$(say "$list" | sed -n "/\"filename\": \"$file\"/,/\"sha256\"/s/.*\"sha256\": \"\([0-9a-f]*\)\".*/\1/p" | head -n 1)
+    mkdir -p builds
+    fetch "https://go.dev/dl/$file" > "builds/$file"
+    [ "$(sha256sum "builds/$file" | cut -d' ' -f1)" = "$sum" ] || { rm -f "builds/$file"; die "the download of $file does not match its checksum on go.dev."; }
+    tar -xzf "builds/$file" -C builds
+    rm -f "builds/$file"
+    go=$clone/builds/go/bin/go
+fi
+
+PATH=$(dirname "$go"):$PATH ./build linux
+
+stop_watcher "$bin"
+[ -z "$installed" ] || [ "$installed" = "$bin" ] || {
+    stop_watcher "$installed"
+    rm -f "$installed/nclip" "$installed/nclipd"
+}
+mkdir -p "$bin" "$docs"
+for name in nclip nclipd; do
+    # Beside the old one first, and then in its place: a program that is
+    # running can't be written into.
+    cp "builds/$name" "$bin/$name.new"
+    chmod 755 "$bin/$name.new"
+    mv -f "$bin/$name.new" "$bin/$name"
+done
+# The manual, the grammar and the skill for AIs, where the README's links
+# look for them.
+cp LICENSE README.md "$docs/"
+rm -rf "$docs/docs"
+cp -R docs "$docs/docs"
+
+if [ "$start" = yes ]; then
+    mkdir -p "$(dirname "$autostart")"
+    : > "$autostart" # nclipd writes it, where it finds it
+else
+    rm -f "$autostart"
+fi
+"$bin/nclipd" --desktop
+command -v kbuildsycoca6 > /dev/null 2>&1 && kbuildsycoca6 > /dev/null 2>&1 || true
+if [ -n "$path_line" ]; then
+    printf '\n%s\n' "$path_line" >> "$rc"
+fi
+
+version=$("$bin/nclip" --version | sed 's/^nclip //')
+say
+say "nclip $version is installed in $bin."
+runtime=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+if [ -n "${WAYLAND_DISPLAY:-}" ] || ls "$runtime"/wayland-[0-9]* > /dev/null 2>&1; then
+    # Started as the session would start it: on its own, with the session's bus.
+    DBUS_SESSION_BUS_ADDRESS=${DBUS_SESSION_BUS_ADDRESS:-unix:path=$runtime/bus} XDG_RUNTIME_DIR=$runtime \
+        setsid "$bin/nclipd" > /dev/null 2>&1 < /dev/null &
+    if [ "$start" = yes ]; then
+        say "nclipd is running and starts with every login. What you copy from now on is in the history."
+    else
+        say "nclipd is running. What you copy from now on is in the history; it does not start at login."
+    fi
+    say "KDE asks you two things, once each. Now: whether nclip may have its hotkey, Ctrl+\`; say OK."
+    say "And the first time you press Enter in the popup: whether nclip may type Ctrl+V for you. Approve,"
+    say "or Enter only copies and you press Ctrl+V yourself."
+elif [ "$start" = yes ]; then
+    say "You are not logged in to Plasma here: nclipd starts with your next login."
+else
+    say "You are not logged in to Plasma here. Start nclipd from the application menu when you are."
+fi
+if [ -n "$path_line" ]; then
+    say "Open a new terminal and type: nclip"
+else
+    say "Type: nclip"
+fi

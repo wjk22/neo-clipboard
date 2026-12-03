@@ -7,6 +7,7 @@ Everything nclip does, in one place: every key of the popup, every term of the s
 - [The command line](#the-command-line): [searching](#searching)
 - [Text in pictures](#text-in-pictures)
 - [WSL](#wsl)
+- [Linux](#linux): what is different on KDE Plasma
 - [AI teammates](#ai-teammates)
 - [Who copied](#who-copied)
 - [Secrets](#secrets)
@@ -14,7 +15,9 @@ Everything nclip does, in one place: every key of the popup, every term of the s
 
 ## Install
 
-Windows 10 or 11.
+nclip runs on Windows 10 and 11, and on Linux with KDE Plasma 6 on Wayland.
+
+### On Windows
 
 ```
 git clone https://github.com/wjk22/neo-clipboard
@@ -29,6 +32,26 @@ From bash or zsh (Git Bash, MSYS), run `./install.cmd` or `cmd //c install`: a p
 To update: `git pull`, then `install` again; if you switched Start with Windows off in the [settings](#settings), it stays off. To remove: `install -Uninstall`; your history stays.
 
 On a computer with WSL, install ends with a note: the lines for your shell there that are described under [WSL](#wsl), with the place of your `nclip.exe` filled in. It asks your shell in WSL whether it has an `nclip` function already, and then says nothing. It writes nothing into WSL itself.
+
+### On Linux
+
+KDE Plasma 6 in a Wayland session; tried on Debian with Plasma 6.7. Other desktops and X11 sessions are not supported.
+
+```
+git clone https://github.com/wjk22/neo-clipboard
+cd neo-clipboard
+./install
+```
+
+The installer is a guided one. It asks a few things, each with a suggestion that Enter takes: the folder for the two programs (`~/.local/bin`), whether nclip starts when you log in, whether that folder goes onto your PATH if it is not there, and the languages Tesseract reads pictures in (see [Text in pictures](#text-in-pictures)). Then it shows what it is going to do, and does it after one last Enter, **Deploy**. `./install --yes` takes every suggestion and asks nothing.
+
+It builds `nclip` and `nclipd`, copies them to that folder, tells the desktop about nclip (a desktop file and an icon in your own `~/.local/share`), has KDE start `nclipd` at login, and starts it now. If Go is not installed, it fetches Go from go.dev into the clone for the build.
+
+Everything goes into your own account. The one exception are packages, through apt and only after you said yes: what the build needs where it is missing (a C compiler and the headers of Wayland, xkbcommon and EGL, for nclipd's window), and Tesseract with the languages you named. apt asks for a password, yours through sudo, or root's through su where sudo is not set up for you. On a system without apt, install those yourself first; the installer names them.
+
+To update: `git pull`, then `./install` again; it suggests what you chose the last time. To remove: `./install --uninstall`, which stops nclipd and takes the programs away; it asks whether your history goes too, and keeps it unless you say yes.
+
+Right after the install KDE asks you one thing, and at your first paste a second; both are described under [Linux](#linux).
 
 ## The popup
 
@@ -97,7 +120,7 @@ On the command line, `nclip --trash` lists the trash, also with something piped 
 
 Pasting gives the original: a text as it was copied, a picture as a picture, copied files as files (or as their paths, in a program that takes text). A text that was copied with its HTML or rich text, as Excel, Word and browsers copy, goes back with them: a range of cells pasted into Word is a table again, a formatted paragraph keeps its fonts. Only these two forms are kept beside the plain text, not Excel's own formats or embedded objects, and the list, the search and the command line go by the plain text. Shift+Enter pastes the plain text alone. nclip types the paste only into the window you came from. If another window has come to the front meanwhile, something else was copied, or you still hold Ctrl, Shift, Alt or Win, it types nothing: the entry is on the clipboard and Ctrl+V pastes it. The same goes for windows that run as administrator.
 
-The popup follows Windows' dark or light setting, and the screen's scaling up to 125 %: on a screen scaled to 150 % or more it stays as at 125 %, so that it does not fill the screen.
+The popup follows the system's dark or light setting, and the screen's scaling up to 125 %: on a screen scaled to 150 % or more it stays as at 125 %, so that it does not fill the screen.
 
 ### Settings
 
@@ -107,12 +130,12 @@ The popup follows Windows' dark or light setting, and the screen's scaling up to
 | --- | --- |
 | **Personas** | Enter makes one the default: what you copy is recorded for it. **Shift+R** renames it, and its copies go along. **Del** takes it out of the switch; its copies keep their label and `@name` still finds them. **Ctrl+↑ Ctrl+↓** set the order Shift+Tab goes through. "+ New persona" makes one. One persona always stays. |
 | **Hotkey** | **Ctrl+`** by default. `Ctrl`, `Alt`, `Shift` and `Win` with a letter, a digit, `F1`–`F24` or `Space`, typed as `ctrl+alt+v`. The `` ` `` is the key left of the 1, whatever your keyboard prints on it. A plain key, or one with Shift only, is a key you type and is refused (function keys are the exception). The new hotkey counts at once; if another program holds it already, the page says so and the old one stays. Ctrl+` is also the terminal key in VS Code and Windows Terminal; while nclipd runs, it is nclip's. |
-| **Start with Windows** | on or off |
+| **Start with Windows** | on or off; on Linux the row is **Start at login** |
 | **Apps to ignore** | programs whose copies are not recorded, by the name in their `#app:` tag, with commas between: `keepassxc, 1password` |
 | **Keep history** | forever by default, or a number of days. Entries older than that are deleted for good, within the hour. What is tagged `#keep` or `#pin` stays (see [Pins and kept entries](#pins-and-kept-entries)), and so does what is in the trash. |
 | **Recovery words** | Enter shows the 24 words on the page, Enter again hides them; see [The recovery words](#the-recovery-words) |
-| **Pictures folder** | Enter opens it in Explorer |
-| **Config file** | Enter opens it in Notepad |
+| **Pictures folder** | Enter opens it in Explorer, on Linux in your file manager |
+| **Config file** | Enter opens it in Notepad, on Linux in the program you have for such files |
 
 Underneath is a plain file, `%LOCALAPPDATA%\nclip\config.json`, which you can edit by hand. `nclip config` says where it is and opens it:
 
@@ -193,7 +216,7 @@ Two shell notes. Windows PowerShell 5 turns every non-ASCII character into `?` b
 
 ## Text in pictures
 
-nclip reads what is written in every picture you copy, with the text recognition that is part of Windows, in the languages Windows has it for on your computer. Nothing is downloaded and nothing leaves the computer. It happens in the background a moment after the copy and never slows a copy down; the pictures that were in your history before are read once, newest first.
+nclip reads what is written in every picture you copy, with the text recognition that is part of Windows, in the languages Windows has it for on your computer; on Linux with Tesseract, see [Linux](#linux). Nothing is downloaded and nothing leaves the computer. It happens in the background a moment after the copy and never slows a copy down; the pictures that were in your history before are read once, newest first.
 
 - **Search finds it.** A word that is written in a picture finds the picture, in the popup and on the command line. The details (Shift+D) show the whole text with the found words in yellow, and the Tab view shows how it starts.
 - **Shift+Enter pastes it**, the text instead of the picture, into the window you came from and with the same care as Enter. On a picture that has not been read yet, it reads it first and pastes then. On a picture without text it pastes nothing, and the last row says so. On a text entry it does what Enter does.
@@ -236,6 +259,31 @@ Windows programs don't see WSL's environment. For `NCLIP_AS` (see [AI teammates]
 export WSLENV=NCLIP_AS:$WSLENV
 ```
 
+## Linux
+
+On KDE Plasma 6 on Wayland nclip is the same program: the same popup with the same keys, the same command line in bash and zsh, the same history file. Everything in this manual holds there. This section is what differs, and why: on Wayland a program can't register a hotkey, type into another window, or place its own window, without the desktop's leave.
+
+**KDE asks you two things, once each.**
+
+- *The hotkey.* When nclipd starts for the first time, KDE asks whether nclip may have the shortcut **Ctrl+`**. Say OK. From then on the shortcut is KDE's: it is listed under System Settings, Keyboard, Shortcuts, as "nclip", and that is where you change it. The **Hotkey** row of nclip's [settings](#settings) shows the keys it has, and Enter there opens that page. `hotkey` in `config.json` is only what nclip asks for the first time.
+- *Typing the paste.* The first time you press Enter in the popup, KDE asks whether nclip may control input devices ("Remote control"). Approve, with "Allow restoring on future sessions" ticked as it comes, and nclip is not asked again, also not after nclipd was started anew. All nclip ever types through it is Ctrl+V, into the window you came from. KDE shows a notice of its own, "Remote control session started", at the first paste after each start of nclipd.
+
+**If you say no to typing**, Enter copies: the entry is on the clipboard, a short notification says "nclip copied it. Press Ctrl+V to paste.", and KDE is not asked again. The row **Enter** in the settings says which of the two it is, "types Ctrl+V into the window" or "copies only: you press Ctrl+V", and Enter on it switches; switched back to typing, KDE asks again at the next paste. In `config.json` it is `"paste": "copy"`. Enter also only copies, with the same notification, when the window you came from is no longer in front, or when you keep Shift or Ctrl held down for more than a moment after Enter.
+
+**The popup and its panel are one window.** The panel is the part of it that grows out to the side with more room, and goes again; the list does not move. So the panel can't be dragged or resized there, and the window has square corners and no shadow. While nclipd runs, KWin has a small script from it: it puts the window at the mouse pointer, keeps it out of the task bar, and tells nclip which window is in front. The popup follows Plasma's light or dark look.
+
+**`#app:` is the window in front.** Wayland does not tell which program made a copy. nclip takes the program whose window is in front at that moment, and its title. For what you copy yourself that is the right one; a copy made by a program in the background, a screenshot tool or a script, is tagged with the window you were in.
+
+**A copy outlives its program.** On Wayland, what you copied is gone from the clipboard when the program you copied it in closes. nclipd puts it back, as it was copied, so Ctrl+V still pastes it. What a password manager copied and marked as confidential it leaves gone. KDE's own clipboard history, Klipper, does the same, and can run beside nclip or be switched off: what Klipper puts back is no new copy for nclip, and a secret that nclip puts on the clipboard is marked so that Klipper does not keep it.
+
+**Text in pictures is read by Tesseract**, with every language it is installed with, all at once. The installer offers to install it. Another language later is one package, `sudo apt install tesseract-ocr-deu` for German. Without Tesseract no picture is read, and what the section [Text in pictures](#text-in-pictures) says about a Windows without a language holds: the pictures are kept, stay unread and private, and nclip tells you once.
+
+**The command line** needs nothing in front or around it: `nclip`, `nclip /p`, `make 2>&1 | nclip \#build`. What you pipe in is on the clipboard as on Windows; on Wayland the clipboard is served by the program that copied, so a small `nclip` stays in the background for that until you copy something else. In a shell without the desktop, over ssh, the text is stored and nclip says that it did not get onto the clipboard.
+
+**Where it is kept:** `~/.local/share/nclip`, or `$XDG_DATA_HOME/nclip`, with the same files as on Windows. The `key` is a file that only you can read. Linux has no lock like the one Windows puts on it: a program that runs as you can read it, as it can read your other files. Start at login is the file `~/.config/autostart/net.sn-s.nclip.desktop`, which the row **Start at login** of the settings writes and removes.
+
+**The same history on both systems.** A history made on Windows opens on Linux and the other way round: copy `history.db` and the `images` folder into nclip's folder there, without the `key`, and run `nclip restore` with your [recovery words](#the-recovery-words).
+
 ## AI teammates
 
 nclip is made to share with the AIs you work with. You say "look at nclip 3f" or "search nclip for the invoice", and they run `nclip 0x3f` or `nclip invoice`. You copy an error in a browser, and your coding agent reads it without you pasting it into the chat. They copy a result for you, and it is on your clipboard and in your history, under their name.
@@ -258,11 +306,11 @@ nclip is made to share with the AIs you work with. You say "look at nclip 3f" or
 
 A picture can be a secret without anyone knowing it yet: what makes it one is written in it. So a picture that has not been read is kept from them too. It is in none of their lists and searches, and when one of them asks for it by its number or with `-l`, nclip reads it first and decides then. A picture Windows fails to read is not given to them. That goes for a computer where Windows can read no text at all, too: there no picture reaches an AI until Windows has a language to read it in.
 
-To be clear about what that is: an agreement with the AI, not a wall. Windows does not enforce it. A program running as you can call nclip without `NCLIP_AS`, and can read the key and the picture files, which are plain PNG files in `images\`, just as you can. And it is as good as the recognition: a password that nclip does not take for one, or that Windows misreads in a picture, is not tagged, and an AI can get it. For AIs that follow their instructions, it keeps the passwords nclip recognises out of their context.
+To be clear about what that is: an agreement with the AI, not a wall. Neither Windows nor Linux enforces it. A program running as you can call nclip without `NCLIP_AS`, and can read the key and the picture files, which are plain PNG files in `images\`, just as you can. And it is as good as the recognition: a password that nclip does not take for one, or that Windows misreads in a picture, is not tagged, and an AI can get it. For AIs that follow their instructions, it keeps the passwords nclip recognises out of their context.
 
 ## Who copied
 
-Out of the box, everything you copy belongs to your Windows user name. To keep work and private apart, make yourself personas in [Settings](#settings), `wojtek-work` and `wojtek-private`, and pick the default.
+Out of the box, everything you copy belongs to your user name on the computer. To keep work and private apart, make yourself personas in [Settings](#settings), `wojtek-work` and `wojtek-private`, and pick the default.
 
 `@wojtek` then finds both, `@wojtek-work` one. Switch with **Shift+Tab** in the popup or from the tray menu. The chosen persona filters the list and records what you copy from then on; the corner of the popup names it. "all" lists everyone's copies, AIs' included, and keeps recording for the persona you had: `all · copying as wojtek-work`.
 
@@ -270,17 +318,17 @@ Out of the box, everything you copy belongs to your Windows user name. To keep w
 
 What looks like a password, a key or a token is tagged `#secret`, and so is whatever a password manager marks as confidential when it copies. A picture is tagged too, when the text in it looks like one: a screenshot of a login, a key in a terminal. Recognition is a best effort: it knows the common token formats, a Neo Remote relay address with its key, and what a password usually looks like. A link is a secret only when it carries one: a name and password before the `@`, a token of a known format, or a parameter named like one, `?token=…`, `&api_key=…`. In a picture it sees only what Windows read there, which can be wrong for a line cut in half or small type. Anything it misses you tag yourself, `nclip tag a3f2 \#secret` or Shift+T. Something it took for a secret that is none, you untag the same way: `nclip untag a3f2 \#secret`, or delete `#secret` from the line Shift+T opens. From then on it is shown in full and AIs can read it.
 
-You see a secret masked: its first three characters, eight stars and its last two, as `s^2********3t`, in the list, the details, the preview and on the command line. The stars are always eight, and nothing else tells how large it is either: no count of characters, lines or files. A secret of fewer than ten characters is the stars alone, `********`. Shift+V in the popup shows the selected one for real until you move on, and `nclip --reveal 0xa3f1` prints it whole. A picture tagged `#secret` is shown only while Shift+V has it up, its text is masked like any other secret, and the command line gives the picture, or its text in full, only with `--reveal`. A secret you pipe into nclip or paste from the popup goes onto the clipboard the way a password manager puts it there: kept out of Windows' clipboard history, its cloud clipboard and other clipboard managers. So does a picture you paste before it has been read. The popup goes by what the history says at the moment you press Enter, not by what it listed when it came up.
+You see a secret masked: its first three characters, eight stars and its last two, as `s^2********3t`, in the list, the details, the preview and on the command line. The stars are always eight, and nothing else tells how large it is either: no count of characters, lines or files. A secret of fewer than ten characters is the stars alone, `********`. Shift+V in the popup shows the selected one for real until you move on, and `nclip --reveal 0xa3f1` prints it whole. A picture tagged `#secret` is shown only while Shift+V has it up, its text is masked like any other secret, and the command line gives the picture, or its text in full, only with `--reveal`. A secret you pipe into nclip or paste from the popup goes onto the clipboard the way a password manager puts it there: kept out of Windows' clipboard history, its cloud clipboard and other clipboard managers, KDE's Klipper among them. So does a picture you paste before it has been read. The popup goes by what the history says at the moment you press Enter, not by what it listed when it came up.
 
 ## Where it is kept
 
-Everything is in `%LOCALAPPDATA%\nclip`:
+Everything is in `%LOCALAPPDATA%\nclip`, on Linux in `~/.local/share/nclip`:
 
 | | |
 | --- | --- |
 | `history.db` | the history, with the HTML and rich text of what was copied with them, the text read from pictures and the search index, the whole file encrypted |
-| `key` | the key to it, locked by Windows (DPAPI) to your login |
-| `images\2026\12\2026-12-02 18-21-07 0a3f4.png` | pictures, one PNG each, a folder per month, **not encrypted**, so you can open them from Explorer |
+| `key` | the key to it, locked by Windows (DPAPI) to your login; on Linux a file that only you can read |
+| `images\2026\12\2026-12-02 18-21-07 0a3f4.png` | pictures, one PNG each, a folder per month, **not encrypted**, so you can open them like any other picture |
 | `config.json` | the [settings](#settings): your personas, the hotkey, apps to ignore, how long to keep |
 | `state.json` | the popup's view and persona as you left them, and the place and size you gave the panel |
 | `nclipd.log` | what went wrong, never what was copied |
@@ -289,7 +337,7 @@ Copied files are not kept, only their paths.
 
 ### The recovery words
 
-The key exists once: on this computer, for this Windows login. After a new Windows installation, or on a new computer, only the key's 24 recovery words open the history again.
+The key exists once: on this computer, for this login. After a new installation of the system, or on a new computer, only the key's 24 recovery words open the history again.
 
 ```
 nclip recovery                                 shows the 24 words
@@ -310,4 +358,4 @@ PowerShell has no `<`. There it is `nclip restore -i neo-clipboard-recovery.txt`
 
 To bring the history back, download the attachment and run `nclip restore < neo-clipboard-recovery.txt`, then delete the file again. Without a file at all: `nclip recovery --copy`, and paste the words straight into a Secure Note.
 
-Restore reads the words forgivingly: any mix of spaces and line breaks, capitals or not, Windows line ends, and a file in UTF-16 as PowerShell 5 writes it with `>`. If the words are wrong, be it one of them, it says so in one line and changes nothing. nclip will never remind you of the words. To move to a new computer, copy `history.db` and `images\` into `%LOCALAPPDATA%\nclip` there and restore.
+Restore reads the words forgivingly: any mix of spaces and line breaks, capitals or not, Windows line ends, and a file in UTF-16 as PowerShell 5 writes it with `>`. If the words are wrong, be it one of them, it says so in one line and changes nothing. nclip will never remind you of the words. To move to a new computer, copy `history.db` and `images\` into `%LOCALAPPDATA%\nclip` there, or into `~/.local/share/nclip` on Linux, and restore. The key file stays behind: it opens nothing on another computer.

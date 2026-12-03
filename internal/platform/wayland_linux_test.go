@@ -210,6 +210,54 @@ func TestOwnWritesOnWayland(t *testing.T) {
 	}
 }
 
+// On Wayland a copy is gone with the program that made it. nclip puts it
+// back, as it was copied, marked as a write that only fills an empty
+// clipboard; what a password manager copied stays gone.
+func TestCopyOutlivesItsProgram(t *testing.T) {
+	d := newDesktop(t, 0)
+	gone := func() { d.w.send(device, 1 /* selection */, uint32(0)) }
+	offers := func() int {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return len(d.put)
+	}
+
+	d.copy(map[string][]byte{"text/plain": []byte("kept"), "text/html": []byte("<b>kept</b>")}, "text/html", "text/plain")
+	if c := d.copied(); c.Text != "kept" {
+		t.Fatalf("copied: %+v", c)
+	}
+	gone()
+	if c := d.copied(); !c.Own {
+		t.Fatalf("what nclip put back was heard as a copy: %+v", c)
+	}
+	d.mu.Lock()
+	var forms []string
+	for _, forms = range d.put {
+	}
+	d.mu.Unlock()
+	if want := []string{ownForm, "text/html", "text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "TEXT", "STRING", emptyForm}; !reflect.DeepEqual(forms, want) {
+		t.Errorf("put back as %q", forms)
+	}
+
+	// nclip's own write is not put back a second time, and neither is the
+	// copy of a password manager, or one another clipboard history put back.
+	gone()
+	d.copy(map[string][]byte{"text/plain": []byte("hunter2"), secretForm: []byte("secret")}, "text/plain", secretForm)
+	if c := d.copied(); !c.Marked {
+		t.Fatalf("a password manager's copy: %+v", c)
+	}
+	gone()
+	d.copy(map[string][]byte{"text/plain": []byte("kept"), emptyForm: nil}, "text/plain", emptyForm)
+	gone()
+	d.copy(map[string][]byte{"text/plain": []byte("next")}, "text/plain")
+	if c := d.copied(); c.Text != "next" {
+		t.Errorf("after what another history put back: %+v", c)
+	}
+	if n := offers(); n != 1 {
+		t.Errorf("nclip put something on the clipboard %d times", n)
+	}
+}
+
 func TestClipFormsOnWayland(t *testing.T) {
 	names := func(c Clip) (out []string) {
 		for _, f := range clipForms(c, Mark{}) {

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -215,14 +216,52 @@ func enlarged(file []byte) ([]byte, error) {
 	return buf.Bytes(), err
 }
 
-// autostartFile is the entry KDE, like every desktop, starts when the user
-// logs in.
-func autostartFile() string {
-	dir := os.Getenv("XDG_CONFIG_HOME")
-	if dir == "" {
-		dir = filepath.Join(os.Getenv("HOME"), ".config")
+// The desktop knows nclip by a desktop file: that is where the tray, the
+// notifications, KDE's shortcut settings and the portals' questions take
+// its name and its icon from, and the same file among the autostart entries
+// is what starts nclipd when the user logs in.
+
+func configDir() string {
+	if dir := os.Getenv("XDG_CONFIG_HOME"); filepath.IsAbs(dir) {
+		return dir
 	}
-	return filepath.Join(dir, "autostart", AppID+".desktop")
+	return filepath.Join(os.Getenv("HOME"), ".config")
+}
+
+func dataDir() string {
+	if dir := os.Getenv("XDG_DATA_HOME"); filepath.IsAbs(dir) {
+		return dir
+	}
+	return filepath.Join(os.Getenv("HOME"), ".local", "share")
+}
+
+func autostartFile() string { return filepath.Join(configDir(), "autostart", AppID+".desktop") }
+func desktopFile() string   { return filepath.Join(dataDir(), "applications", AppID+".desktop") }
+
+// iconSizes are the sizes nclip's icon is written in, for the desktop to
+// choose from.
+var iconSizes = []int{32, 48, 64, 128, 256}
+
+func iconFile(size int) string {
+	side := strconv.Itoa(size)
+	return filepath.Join(dataDir(), "icons", "hicolor", side+"x"+side, "apps", AppID+".png")
+}
+
+// desktopEntry is the desktop file of nclipd at a path.
+func desktopEntry(nclipd string) string {
+	return "[Desktop Entry]\nType=Application\nName=nclip\nComment=Clipboard history: everything you copied, to search and paste\n" +
+		"Exec=\"" + nclipd + "\"\nIcon=" + AppID + "\nCategories=Utility;\nStartupNotify=false\n"
+}
+
+func writeEntry(file string) error {
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(file, []byte(desktopEntry(self)), 0o644)
 }
 
 // Autostart reports whether the desktop starts nclipd when the user logs in.
@@ -234,28 +273,57 @@ func Autostart() bool {
 // SetAutostart has the desktop start this program when the user logs in,
 // or no longer start any nclipd then.
 func SetAutostart(on bool) error {
-	file := autostartFile()
-	if !on {
-		if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		return nil
+	if on {
+		return writeEntry(autostartFile())
 	}
-	self, err := os.Executable()
-	if err != nil {
+	if err := os.Remove(autostartFile()); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(file, []byte(DesktopEntry(self)), 0o644)
+	return nil
 }
 
-// DesktopEntry is the desktop file of nclipd at a path: what the desktop
-// starts, and by whose name it knows nclip's hotkey and its leave to type.
-func DesktopEntry(nclipd string) string {
-	return "[Desktop Entry]\nType=Application\nName=nclip\nComment=Clipboard history: everything you copied, to search and paste\n" +
-		"Exec=\"" + nclipd + "\"\nIcon=" + AppID + "\nCategories=Utility;\nStartupNotify=false\n"
+// Setup is what ./install asks of nclipd, which knows its own name and
+// icon: "nclipd --desktop" writes the desktop file and the icons for this
+// user, and "nclipd --desktop remove" takes them away again, with the start
+// at login. It reports whether the arguments were such a call.
+func Setup(args []string) (bool, error) {
+	if len(args) == 0 || args[0] != "--desktop" {
+		return false, nil
+	}
+	if len(args) > 1 && args[1] == "remove" {
+		files := []string{desktopFile(), autostartFile()}
+		for _, size := range iconSizes {
+			files = append(files, iconFile(size))
+		}
+		for _, file := range files {
+			if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return true, err
+			}
+		}
+		return true, nil
+	}
+	if err := writeEntry(desktopFile()); err != nil {
+		return true, err
+	}
+	if Autostart() {
+		// It names the program where it is now.
+		if err := writeEntry(autostartFile()); err != nil {
+			return true, err
+		}
+	}
+	for _, size := range iconSizes {
+		var file bytes.Buffer
+		if err := png.Encode(&file, trayIcon(size, false)); err != nil {
+			return true, err
+		}
+		if err := os.MkdirAll(filepath.Dir(iconFile(size)), 0o755); err != nil {
+			return true, err
+		}
+		if err := os.WriteFile(iconFile(size), file.Bytes(), 0o644); err != nil {
+			return true, err
+		}
+	}
+	return true, nil
 }
 
 // OpenFolder shows a folder in the file manager, and EditFile a text file
