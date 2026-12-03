@@ -31,9 +31,10 @@ func TestSearchStaysFastAtTenThousand(t *testing.T) {
 	for _, q := range []string{
 		"", "invoice", "rechn", "müller frist", "connection refused timeout", "#invoice", "#type:picture", "#app:firefox error",
 		"@wojtek", "@kowalski #error", "@!yesterday", "@!now-7d invoice", "@!2026-06", "0x1f4", "0x2710", "#secret",
+		"/p", "/l", "/t invoice @!now-30d",
 		"nothinglikethis", "@wojtek #app:code git @!now-30d",
 	} {
-		parsed, err := query.Parse([]string{q}, now)
+		parsed, err := query.Parse(query.Expand([]string{q}), now)
 		if err != nil {
 			t.Fatal(err)
 		}

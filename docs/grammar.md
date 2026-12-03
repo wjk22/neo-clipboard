@@ -72,9 +72,27 @@ The backslash forms mean the same in all four shells. A term can be given as an 
 
 The command line answers one query differently from the popup, without reading it differently: a query that is one entry number and nothing else, `nclip 0xa3f2`, finds that one entry, and nclip prints it whole instead of its line. With `-l` nclip prints the newest entry a query finds, whole; a count in front, `nclip -l 2 invoice`, is the option's and not a term of the query.
 
+## Words with a slash
+
+nclip has a few words of its own, each a slash and a letter or a word. They are no terms of the grammar: nclip takes them out of what was typed, or writes them out, before it reads the rest as a query. In the grammar, as in Neo, `/p` is a word like any other.
+
+| Word | Is |
+| --- | --- |
+| `/t` | `#type:text` |
+| `/p` | `#type:picture` |
+| `/l` | `#type:link` |
+| `/f` | `#type:file` |
+| `/s` | `#type:secret` |
+| `/trash` | the query is one over the trash instead of the history |
+| `/?` | the help |
+
+The five type words are short for their tags and nothing else: they stand wherever a term stands, in the popup and on the command line, in any case, and go with every other term, as in `/p invoice` and `/l github @!today`. Two of them never hold together, since an entry has one type. `/trash` and `/?` are the popup's; the command line has the options `--trash` and `--help` for them, and takes the two words as those options. Any other word that starts with a slash is a word to search for, as `/home/wjk` is.
+
+The type words need no backslash in a shell. Git Bash and MSYS turn an argument that starts with one slash into a path, so there it is two, `nclip //p`, or the tag itself.
+
 ## In the popup
 
-The popup takes two words out of what is typed before it reads the rest as a query: `/t`, which makes the query one over the trash instead of the history, and `/?`, which brings up its help. Neither is a term of the grammar. The command line has options for both, `-t` and `--help`. A `T` between a date and its time can be typed small in the popup, where capitals are commands; it is made a capital before the query is read.
+A `T` between a date and its time can be typed small in the popup, where capitals are commands; it is made a capital before the query is read. While `/trash` is being typed, what is there of it is not searched for.
 
 ## Not in nclip
 

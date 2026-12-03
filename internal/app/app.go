@@ -61,7 +61,7 @@ type Config struct {
 	// #app: tags would have: "keepassxc".
 	Ignore []string `json:"ignore"`
 	// KeepDays is how many days an entry stays in the history; 0 keeps
-	// everything. A pinned entry stays whatever its age.
+	// everything. An entry tagged #keep or #pin stays whatever its age.
 	KeepDays int `json:"keep_days"`
 }
 

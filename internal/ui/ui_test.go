@@ -1116,14 +1116,14 @@ func TestDelAndTheTrashKeys(t *testing.T) {
 	}
 	d.u.search.SetText("")
 	d.m.SetQuery("")
-	d.typ("/t")
+	d.typ("/trash")
 	if !d.m.Trash() || !reflect.DeepEqual(d.ids(), []int64{3, 2}) {
-		t.Fatalf("/t: %v", d.ids())
+		t.Fatalf("/trash: %v", d.ids())
 	}
 	d.frame()
 	// Shift+R restores, and its letter does not get into the search.
 	d.shift("R")
-	if !reflect.DeepEqual(d.ids(), []int64{2}) || d.u.search.Text() != "/t" {
+	if !reflect.DeepEqual(d.ids(), []int64{2}) || d.u.search.Text() != "/trash" {
 		t.Errorf("Shift+R in the trash: %v, search %q", d.ids(), d.u.search.Text())
 	}
 	d.press(key.NameDeleteForward, 0)

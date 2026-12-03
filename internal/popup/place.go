@@ -10,11 +10,9 @@ import "image"
 // Its place is beside the popup, their upper edges in line, on the side that
 // has more room, and on the right where both have as much. Where the popup
 // is settles that, so the panel is on one side for as long as the popup is
-// up, whatever it shows next. Only where that side is narrower than a third
-// of the screen is it no room for a panel: then the panel gets most of the
-// screen, and lies over the popup from the right: what it leaves in view of
-// the list is how its lines begin. A panel that large, with a big picture
-// in it, covers a popup that is smaller than it altogether.
+// up, whatever it shows next. That is the one rule, on every screen: beside
+// a popup in the middle of a small screen the panel is small, and it does
+// not lie over the popup.
 //
 // Once someone has moved it, it keeps the place it was given, counted from
 // the popup's corner: it opens there wherever the popup comes up, and is as
@@ -54,15 +52,11 @@ func scale(v, a, b int) int {
 }
 
 // room is the room for the panel beside a popup at list, on a screen that
-// leaves work to programs: the side that has more of it, and how wide that
-// is. Less than a third of the screen is no room: the panel then goes over
-// the popup, from the right.
+// leaves work to programs: the side that has more of it, the right one
+// where both have as much, and how wide that is.
 func room(list, work image.Rectangle) (left bool, width int) {
 	l, r := list.Min.X-work.Min.X, work.Max.X-list.Max.X
-	switch {
-	case max(l, r)*3 < work.Dx():
-		return false, 0
-	case l > r:
+	if l > r {
 		return true, l
 	}
 	return false, r
@@ -70,18 +64,18 @@ func room(list, work image.Rectangle) (left bool, width int) {
 
 // Most is the largest the panel's window gets for a popup that is at list,
 // on a screen that leaves work to programs: the room beside the popup, all
-// the way down the screen. Where that is narrower than a third of the
-// screen, and for a panel that was moved by hand, it is 88 % of the screen.
-// And never larger than the panel was made by hand.
+// the way down the screen. For a panel that was moved by hand it is 88 % of
+// the screen. And never larger than the panel was made by hand.
 func (p Place) Most(list, work image.Rectangle, dpi int) image.Point {
-	most, beside := work.Size(), false
-	if _, width := room(list, work); !p.Moved && width > 0 {
-		most, beside = image.Pt(width-scale(gap, dpi, 96), work.Dy()), true
+	most := work.Size()
+	if !p.Moved {
+		_, width := room(list, work)
+		most.X = max(1, width-scale(gap, dpi, 96))
 	}
 	switch size := pixels(p.Size, dpi); {
 	case size.X > 0 && size.Y > 0:
 		return image.Pt(min(size.X, most.X), min(size.Y, most.Y))
-	case !beside:
+	case p.Moved:
 		return image.Pt(most.X*88/100, most.Y*88/100)
 	}
 	return most

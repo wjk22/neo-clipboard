@@ -31,6 +31,7 @@ From WSL the command is `nclip.exe`, and Windows programs do not see WSL's envir
 | "the screenshot I just copied" | `nclip -l --image -o shot.png`, then read the file |
 | "what does my screenshot say?" | `nclip -l --text` |
 | "what did I copy from Firefox yesterday?" | `nclip '#app:firefox' '@!yesterday'` |
+| "the link I copied this morning" | `nclip -v '#type:link' '@!today'` |
 | "put that on my clipboard" | `printf '%s' "$text" \| nclip '#fromkowalski'` |
 
 `nclip` alone lists the newest entries, one line each: how each one starts, and nothing else. **Add `-v` when you need the numbers**: then each line begins with the entry's number, its type, the date and the time, as in `0003f  text  2026-12-02 18:21  …`. `-vv` adds a second line with who copied it, its tags and the window title. `-n 50` shows more than the usual twenty. The same goes for a search: `nclip -v invoice`.
@@ -42,7 +43,8 @@ From WSL the command is `nclip.exe`, and Windows programs do not see WSL's envir
 Terms are separated by spaces and all must hold:
 
 - words: `invoice müller`; a word that is written in a picture finds the picture too
-- tags: `'#invoice'`, `'#app:firefox'`, `'#type:picture'` (types: text, picture, link, file), `'#format:json'` (formats nclip is sure of: json, yaml, diff, log, go, sql, shell), `'#pin'` (what the user keeps at the top of their popup)
+- tags: `'#invoice'`, `'#app:firefox'`, `'#type:picture'` (types: text, picture, link, file), `'#format:json'` (formats nclip is sure of: json, yaml, diff, log, go, sql, shell), `'#pin'` (what the user keeps at the top of their popup), `'#keep'` (what they keep for good); a tag that starts with `mem-`, as `'#mem-home'`, is something the user pastes often
+- a type, short: `/t` texts, `/p` pictures, `/l` links, `/f` files, the same as `'#type:text'` and so on. In Git Bash write the tag: a word that starts with a slash becomes a path there
 - who copied it: `'@wojtek'`, `'@kowalski'`
 - when: `'@!today'`, `'@!yesterday'`, `'@!now-2h'`, `'@!now-7d'`, `'@!2026-12-02'`
 - an entry number: `0x3f`
@@ -65,7 +67,7 @@ Pipe text in, with your tags if you have any:
 dmesg | grep -i error | nclip '#error' '#dmesg'
 ```
 
-It becomes a new entry and is put on the user's live clipboard, ready to paste. There is no other way to add an entry. `nclip tag 3f '#invoice'` adds tags to an existing entry, and `nclip untag 3f '#invoice'` takes them off. Text over 1 MB is not stored; nclip says so.
+It becomes a new entry and is put on the user's live clipboard, ready to paste. There is no other way to add an entry. `nclip tag 3f '#invoice'` adds tags to an existing entry, and `nclip untag 3f '#invoice'` takes them off. `#pin` and `#keep` are the user's way of holding on to an entry: give or take them only when asked. Text over 1 MB is not stored; nclip says so.
 
 ## #secret entries are not yours to read
 
@@ -77,7 +79,7 @@ The same goes for `nclip recovery` and `nclip restore`, with a file as without: 
 
 ## The trash is not yours either
 
-What the user threw away in the popup is in a trash until they empty it. For you it is gone: in no list and no search, and asked for by its number nclip answers `there is no entry …`. `nclip -t`, which shows the trash, and `nclip -gc`, which empties it, answer that the trash is not for AIs. Leave it at that. `nclip delete` deletes an entry for good, past the trash; use it only on an entry the user told you to delete.
+What the user threw away in the popup is in a trash until they empty it. For you it is gone: in no list and no search, and asked for by its number nclip answers `there is no entry …`. `nclip --trash`, which shows the trash, and `nclip -gc`, which empties it, answer that the trash is not for AIs. Leave it at that. `nclip delete` deletes an entry for good, past the trash; use it only on an entry the user told you to delete.
 
 ## The rest is the user's
 

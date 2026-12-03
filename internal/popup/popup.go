@@ -111,11 +111,14 @@ func (m *Model) Open(personas []string) {
 // grammar, like Neo's, takes the capital only.
 var lowerT = regexp.MustCompile(`(\d{4}-\d{2}-\d{2})t(\d{2}:\d{2})`)
 
-// What the search field takes that is no part of a search: /? brings up the
-// help, and /t makes the list the trash's.
+// What the search field takes that is no term of the grammar, each a word
+// with a slash: /? brings up the help, /trash makes the list the trash's,
+// and /t, /p, /l, /f and /s are short for the type tags, which query.Expand
+// writes out.
 const (
 	helpWord  = "/?"
-	trashWord = "/t"
+	trashWord = "/trash"
+	textWord  = "/t"
 )
 
 // SetQuery searches for what the search field holds. /? among it is not
@@ -145,15 +148,15 @@ func (m *Model) filter() (store.Filter, error) {
 		case t == trashWord:
 			f.Trash = true
 			continue
-		case t == "/":
-			continue // the start of /? or /t, not a word that can't be read
+		case t != textWord && strings.HasPrefix(trashWord, t):
+			continue // the start of /? or /trash, not a word to search for
 		case strings.HasPrefix(t, "@!"):
 			t = lowerT.ReplaceAllString(t, "${1}T${2}")
 		}
 		terms = append(terms, t)
 	}
 	var err error
-	f.Query, err = query.Parse(terms, m.Now())
+	f.Query, err = query.Parse(query.Expand(terms), m.Now())
 	return f, err
 }
 
@@ -372,14 +375,14 @@ func (m *Model) Chosen() []int64 {
 const gone = "This entry is no longer in the history."
 
 // Delete is the Del key. In the history it moves the chosen entries to the
-// trash, where /t shows them and Shift+R brings them back; in the trash it
+// trash, where /trash shows them and Shift+R brings them back; in the trash it
 // deletes them for good, with their picture files. Neither asks first.
 func (m *Model) Delete() {
 	ids := m.Chosen()
 	if len(ids) == 0 || !m.listed() || m.stale {
 		return
 	}
-	act, did := m.Store.Trash, "moved to the trash; /t shows it"
+	act, did := m.Store.Trash, "moved to the trash; /trash shows it"
 	if m.trash {
 		act, did = m.Store.Delete, "deleted for good"
 	}
@@ -459,7 +462,7 @@ func (m *Model) Command(letter rune) {
 	case 'R':
 		switch {
 		case !m.trash:
-			m.Note = "Shift+R restores an entry in the trash, which /t shows. Shift+V shows a secret."
+			m.Note = "Shift+R restores an entry in the trash, which /trash shows. Shift+V shows a secret."
 		case !m.stale:
 			m.act(m.Chosen(), m.Store.Restore, "restored")
 		}

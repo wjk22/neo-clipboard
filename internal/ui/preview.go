@@ -77,7 +77,7 @@ func (u *UI) preview(gtx C) D {
 		// One pixel of the picture on one pixel of the screen, or as much
 		// smaller as the room asks.
 		if w, h := e.Width, e.Height; w > 0 && h > 0 {
-			scale := min(1, float64(room.X-edge)/float64(w), float64(room.Y-edge)/float64(h))
+			scale := min(1, float64(max(1, room.X-edge))/float64(w), float64(max(1, room.Y-edge))/float64(h))
 			want(image.Pt(int(float64(w)*scale)+edge, int(float64(h)*scale)+edge))
 		} else {
 			want(room)

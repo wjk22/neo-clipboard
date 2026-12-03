@@ -225,6 +225,9 @@ foreach ($name in 'nclip.exe', 'nclipd.exe') {
 foreach ($name in 'LICENSE', 'README.md') {
     Copy-Item -LiteralPath (Join-Path $Clone $name) -Destination (Join-Path $Target $name) -Force
 }
+# The manual, the grammar and the skill for AIs, where the README's links
+# look for them.
+Copy-Item -LiteralPath (Join-Path $Clone 'docs') -Destination $Target -Recurse -Force
 Set-UserPath $Target $true
 if (-not $startsOff) { Set-ItemProperty -Path $RunKey -Name 'nclip' -Value ('"{0}"' -f $Watcher) }
 Start-Process -FilePath $Watcher

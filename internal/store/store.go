@@ -45,9 +45,16 @@ const (
 // SecretTag marks an entry as confidential, whatever its kind.
 const SecretTag = "secret"
 
-// PinTag keeps an entry at the top of the popup's list. It is a tag like any
-// other: whoever gives it pins the entry, whoever takes it off unpins it.
+// PinTag keeps an entry at the top of the popup's list, and in the history
+// however old it is. It is a tag like any other: whoever gives it pins the
+// entry, whoever takes it off unpins it.
 const PinTag = "pin"
+
+// KeepTag keeps an entry in the history however old it is: what deletes the
+// entries that are older than the settings keep them passes over it. It is a
+// tag like any other, and no lock: the entry is moved to the trash and
+// deleted like every other.
+const KeepTag = "keep"
 
 // trashTag is on an entry that was moved to the trash. It is nclip's own and
 // is never shown: an entry says that it is there with Trashed, and nobody
@@ -318,9 +325,11 @@ func CleanTag(tag string) (string, error) {
 func tagTime() int64 { return time.Now().UnixMicro() }
 
 // Add stores a copy as a new entry. Tags that earlier copies of the same
-// content carry go onto the new one; not #pin, which is about the one entry
-// and its place, and not the trash: a new copy of something that was thrown
-// away is a new copy. A text over MaxText is not stored.
+// content carry go onto the new one; not #pin and #keep, which are about
+// the one entry, its place and how long it stays, so that a kept address
+// copied fifty times is one kept entry and not fifty; and not the trash: a
+// new copy of something that was thrown away is a new copy. A text over
+// MaxText is not stored.
 func (s *Store) Add(n New) (Entry, error) {
 	if len(n.Content) > MaxText {
 		return Entry{}, ErrTooLong
@@ -365,7 +374,7 @@ func (s *Store) Add(n New) (Entry, error) {
 	defer tx.Rollback()
 	rows, err := tx.Query(`SELECT DISTINCT t.tag FROM entries e JOIN tags t ON t.entry = e.id
 		WHERE e.hash = ? AND t.tag NOT LIKE 'app:%' AND t.tag NOT LIKE 'type:%' AND t.tag NOT LIKE 'format:%'
-			AND t.tag NOT IN (?, ?)`, hash[:], trashTag, PinTag)
+			AND t.tag NOT IN (?, ?, ?)`, hash[:], trashTag, PinTag, KeepTag)
 	if err != nil {
 		return Entry{}, err
 	}
@@ -866,11 +875,11 @@ func (s *Store) Empty(before time.Time) (int, error) {
 }
 
 // Expire deletes for good the entries that were copied before a time, and
-// returns how many. The pinned ones stay, whatever their age, and so does the
-// trash: that is emptied by hand.
+// returns how many. Those tagged #keep or #pin stay, whatever their age, and
+// so does the trash: that is emptied by hand.
 func (s *Store) Expire(before time.Time) (int, error) {
 	return s.deleteAll(`SELECT e.id FROM entries e WHERE e.at < ?
-		AND NOT EXISTS (SELECT 1 FROM tags t WHERE t.entry = e.id AND t.tag IN (?, ?))`, before.UnixMilli(), PinTag, trashTag)
+		AND NOT EXISTS (SELECT 1 FROM tags t WHERE t.entry = e.id AND t.tag IN (?, ?, ?))`, before.UnixMilli(), KeepTag, PinTag, trashTag)
 }
 
 // deleteAll deletes the entries a statement names by their numbers.

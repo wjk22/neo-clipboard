@@ -72,6 +72,16 @@ func TestSearchAndSelection(t *testing.T) {
 		"@wojtek":                             {5, 4, 2, 1},
 		"0x2 0x4":                             {4, 2},
 		"@!today #type:picture":               {4},
+		"/p":                                  {4}, // the short words for the types
+		"/l":                                  {2},
+		"/f":                                  {5},
+		"/t":                                  {3, 1},
+		"/s":                                  nil,
+		"/t rechn":                            {1}, // with every other term
+		"conn /t @kowalski":                   {3},
+		"/l github @!today":                   {2},
+		"/p /l":                               nil, // every term must hold
+		"/x":                                  nil, // no such word: a word to search for
 		"@!2026-12-02t09:05":                  {1}, // the T of a date and time, typed in lower case
 		"@!2026-12-02t09:04/2026-12-02t09:05": {1},
 		"nothinglikethis":                     nil,
@@ -633,33 +643,59 @@ func TestPanelPlace(t *testing.T) {
 	if got := p.Beside(list, work, image.Pt(900, 400), dpi); got != image.Rect(92, 200, 992, 600) {
 		t.Errorf("the preview after them: %v", got)
 	}
-	// A side narrower than a third of the screen is no room for a panel:
-	// it gets most of the screen, and lies over the popup, from the right.
+	// A popup in the middle leaves little room on either side, and the panel
+	// has that room and no more: it never lies over the popup. With as much
+	// room on both sides it is on the right.
 	list = image.Rect(800, 200, 1760, 878)
-	if got := p.Most(list, work, dpi); got != image.Pt(2252, 1232) {
-		t.Errorf("the largest panel where there is room on neither side: %v", got)
+	if got := p.Most(list, work, dpi); got != image.Pt(792, 1400) {
+		t.Errorf("the largest panel beside a popup in the middle: %v", got)
 	}
-	if got := p.Beside(list, work, image.Pt(900, 400), dpi); got != image.Rect(1660, 200, 2560, 600) {
-		t.Errorf("with room on neither side: %v", got)
+	if got := p.Beside(list, work, image.Pt(900, 400), dpi); got != image.Rect(1768, 200, 2560, 600) {
+		t.Errorf("beside a popup in the middle: %v", got)
 	}
-	if got := p.Beside(list, work, image.Pt(9000, 9000), dpi); got != image.Rect(308, 168, 2560, 1400) {
+	if got := p.Beside(list, work, image.Pt(9000, 9000), dpi); got != image.Rect(1768, 0, 2560, 1400) {
 		t.Errorf("a panel that wants everything there: %v", got)
 	}
-	list = image.Rect(900, 200, 1860, 878) // 900 on the left, 700 on the right, a third is 854
+	list = image.Rect(900, 200, 1860, 878) // 900 on the left, 700 on the right
 	if got := p.Most(list, work, dpi); got != image.Pt(892, 1400) {
-		t.Errorf("a side a little wider than a third: %v", got)
+		t.Errorf("a little more room on the left: %v", got)
 	}
 	list = image.Rect(850, 200, 1810, 878)
-	if got := p.Beside(list, work, image.Pt(900, 400), dpi); p.Most(list, work, dpi) != image.Pt(2252, 1232) || got != image.Rect(1660, 200, 2560, 600) {
-		t.Errorf("a side a little narrower than a third, the left one: %v, %v", p.Most(list, work, dpi), got)
+	if got := p.Beside(list, work, image.Pt(900, 400), dpi); got != image.Rect(0, 200, 842, 600) {
+		t.Errorf("a preview wider than the room on the left: %v", got)
+	}
+	// The tightest there is: a popup in the middle of a small screen. The
+	// panel is small.
+	small := image.Rect(0, 0, 1366, 728)
+	list = image.Rect(203, 20, 1163, 698)
+	if got := p.Beside(list, small, image.Pt(9000, 9000), dpi); got != image.Rect(1171, 0, 1366, 728) {
+		t.Errorf("beside a popup in the middle of a small screen: %v", got)
+	}
+	// Wherever the popup comes up, on a screen of any size, and whatever the
+	// panel wants to show: the two windows share no pixel.
+	for _, screen := range []image.Rectangle{work, small, image.Rect(-1920, 0, 0, 1040), image.Rect(0, 0, 2520, 1620)} {
+		for _, scaling := range []int{96, 120} {
+			size := image.Pt(min(960*scaling/96, screen.Dx()*92/100), min(678*scaling/96, screen.Dy()*86/100))
+			for x := screen.Min.X; x <= screen.Max.X-size.X; x += 37 {
+				for _, y := range []int{screen.Min.Y, screen.Max.Y - size.Y} {
+					list := image.Rectangle{Min: image.Pt(x, y), Max: image.Pt(x, y).Add(size)}
+					for _, want := range []image.Point{{9000, 9000}, {600, 300}, {40, 40}} {
+						got := p.Beside(list, screen, want, scaling)
+						if got.Overlaps(list) || !got.In(screen) || got.Empty() {
+							t.Fatalf("a popup at %v on %v, a panel that wants %v: it is at %v", list, screen, want, got)
+						}
+					}
+				}
+			}
+		}
 	}
 	// A high panel beside a popup that is far down is moved up into the screen.
 	list = image.Rect(300, 700, 1260, 1378)
 	if got := p.Beside(list, work, image.Pt(900, 1000), dpi); got != image.Rect(1268, 400, 2168, 1400) {
 		t.Errorf("a high panel: %v", got)
 	}
-	// A screen with larger writing: the popup takes most of it. In a corner
-	// it leaves a third to one side, and anywhere else it does not.
+	// A screen with larger writing: the popup takes most of it, and the
+	// panel what is left beside it.
 	large := image.Rect(0, 0, 2560, 1528)
 	if got := p.Most(image.Rect(0, 100, 1680, 1286), large, 168); got != image.Pt(866, 1528) {
 		t.Errorf("at 175 %%, the popup at the left edge: %v", got)
@@ -667,7 +703,7 @@ func TestPanelPlace(t *testing.T) {
 	if got := p.Beside(image.Rect(880, 100, 2560, 1286), large, image.Pt(866, 700), 168); got != image.Rect(0, 100, 866, 800) {
 		t.Errorf("at 175 %%, the popup at the right edge: %v", got)
 	}
-	if got := p.Most(image.Rect(400, 100, 2080, 1286), large, 168); got != image.Pt(2252, 1344) {
+	if got := p.Most(image.Rect(400, 100, 2080, 1286), large, 168); got != image.Pt(466, 1528) {
 		t.Errorf("at 175 %%, the popup in the middle: %v", got)
 	}
 
@@ -1167,7 +1203,7 @@ func TestAFailedActionLeavesTheEntry(t *testing.T) {
 	if !reflect.DeepEqual(numbers(m), []int64{2, 1}) || m.Note == "" {
 		t.Errorf("Del on two marked that failed: %v, note %q", numbers(m), m.Note)
 	}
-	m.trash = true // as /t has it
+	m.trash = true // as /trash has it
 	m.Command('R')
 	m.Delete()
 	if !reflect.DeepEqual(numbers(m), []int64{2, 1}) || m.Note == "" || m.Done != "" {
@@ -1209,12 +1245,16 @@ func TestTrashInThePopup(t *testing.T) {
 		t.Errorf("#trash finds %v", numbers(m))
 	}
 
-	// /t shows the trash, alone or with a search in it.
-	m.SetQuery("/t")
-	if !m.Trash() || !reflect.DeepEqual(numbers(m), []int64{4, 3, 1}) || m.Note != "" {
-		t.Fatalf("/t: trash %v, %v, %q", m.Trash(), numbers(m), m.Note)
+	// /trash shows the trash, alone or with a search in it. While it is
+	// being typed it is no word to search for: /t is the texts, as anywhere,
+	// and what follows it leaves the history as it is.
+	for typed, want := range map[string][]int64{"/": {5, 2}, "/t": {5, 2}, "/tr": {5, 2}, "/tras": {5, 2}, "/trash": {4, 3, 1}} {
+		m.SetQuery(typed)
+		if m.Trash() != (typed == "/trash") || !reflect.DeepEqual(numbers(m), want) || m.Note != "" {
+			t.Fatalf("%s: trash %v, %v, %q", typed, m.Trash(), numbers(m), m.Note)
+		}
 	}
-	m.SetQuery("/t thr")
+	m.SetQuery("/trash thr")
 	if !reflect.DeepEqual(numbers(m), []int64{3}) {
 		t.Errorf("a search in the trash: %v", numbers(m))
 	}
@@ -1243,7 +1283,7 @@ func TestTrashInThePopup(t *testing.T) {
 		t.Error("the entry is still in the trash")
 	}
 	// Del there deletes for good, the marked ones together.
-	m.SetQuery("/t")
+	m.SetQuery("/trash")
 	m.ToggleMark()
 	m.ToggleMark()
 	m.Delete()
@@ -1259,7 +1299,7 @@ func TestTrashInThePopup(t *testing.T) {
 	// deletes for good.
 	m.SetQuery("")
 	m.ToggleMark()
-	m.SetQuery("/t")
+	m.SetQuery("/trash")
 	if m.MarkedCount() != 0 {
 		t.Error("marks were taken into the trash")
 	}
@@ -1331,7 +1371,7 @@ func TestPinsInThePopup(t *testing.T) {
 	}
 	m.Move(3)
 	m.Delete() // entry 4
-	m.SetQuery("/t")
+	m.SetQuery("/trash")
 	if !reflect.DeepEqual(numbers(m), []int64{4, 3}) || m.Pins() != 0 {
 		t.Errorf("the trash: %v, %d pins", numbers(m), m.Pins())
 	}
@@ -1396,7 +1436,7 @@ func TestHelp(t *testing.T) {
 	for _, l := range append(append([][2]string{}, HelpKeys...), HelpSearch...) {
 		all += l[0] + " " + l[1] + "\n"
 	}
-	for _, want := range []string{"Enter", "Ctrl+Enter", "←", "→", "Space", "Insert", "Shift+T", "#pin", "Del", "Shift+R", "Shift+V", "Shift+S", "#bank", "@wojtek", "@!today", "0x3f", `\#`, "/t", "/?"} {
+	for _, want := range []string{"Enter", "Ctrl+Enter", "←", "→", "Space", "Insert", "Shift+T", "#pin", "Del", "Shift+R", "Shift+V", "Shift+S", "#bank", "@wojtek", "@!today", "0x3f", `\#`, "/p", "/trash", "/?", "#keep", "#mem-"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("the help does not mention %s", want)
 		}

@@ -237,10 +237,37 @@ git remote set-url origin git@github-neo-clipboard:wjk22/neo-clipboard.git
 		"0x2 @!today":                       "00002",
 		"@" + app.LoadConfig(w.home).Active: "00006",
 		"facebook #app:firefox @!today":     "00004",
+		"/p":                                "00003", // the short words for the types
+		"/l":                                "00004",
+		"/f":                                "00005",
+		"/s":                                "00006",
+		"/t":                                "00002",
+		`\/P`:                               "00003",
+		"/t remote":                         "00001", // with every other term
+		"/l facebook @!today":               "00004",
+		"#app:firefox /p":                   "00003",
 	} {
 		if out := w.ok(call{}, "-v", query); !strings.HasPrefix(out, first) {
 			t.Errorf("%s: %q", query, out)
 		}
+	}
+	// Each short word is its type and no other; two of them never hold
+	// together, and a word with a slash that is none of them is a word.
+	if out := w.ok(call{}, "-v", "/t"); strings.Count(out, "\n") != 2 || strings.Contains(out, "0000"+"3") {
+		t.Errorf("/t: %q", out)
+	}
+	for _, query := range []string{"/p /l", "/p remote", "/x"} {
+		if code, out, errOut := w.run(call{}, query); code != 1 || out != "" || !strings.Contains(errOut, "nothing found") {
+			t.Errorf("%s: exit %d, %q, %q", query, code, out, errOut)
+		}
+	}
+	// The newest of a type, whole; and several terms as arguments of their own.
+	if out := w.ok(call{}, "-l", "/l") + "|" + w.ok(call{}, "/l", "facebook", `\@!today`); out != "https://www.facebook.com/DirkParkour|https://www.facebook.com/DirkParkour\n" {
+		t.Errorf("-l /l, and /l with more terms: %q", out)
+	}
+	// A short word is a search, also with something piped in: nothing is stored.
+	if out := w.ok(pipe("x"), "/f") + w.ok(call{}, "-n", "1"); out != "C:\\Users\\wjk\\Downloads\\offer.pdf (+1 more)\nghp********4a\n" {
+		t.Errorf("a short word with a pipe: %q", out)
 	}
 	if code, out, errOut := w.run(call{}, "@!yesterday"); code != 1 || out != "" || !strings.Contains(errOut, "nothing found") {
 		t.Errorf("nothing from yesterday: exit %d, %q, %q", code, out, errOut)
@@ -507,7 +534,7 @@ func TestSecretsForPeopleAndAIs(t *testing.T) {
 	if out := w.ok(ai, "-v") + w.ok(ai); out != "00003  text  2026-12-02 18:23  the invoice\nthe invoice\n" {
 		t.Errorf("an AI's list: %q", out)
 	}
-	for _, query := range []string{"#secret", "#type:secret", "bitwarden", "tokens", "0x1 0x2 0x4", "#type:picture", "bank"} {
+	for _, query := range []string{"#secret", "#type:secret", "/s", "/p", "bitwarden", "tokens", "0x1 0x2 0x4", "#type:picture", "bank"} {
 		if code, out, _ := w.run(ai, query); code != 1 || out != "" {
 			t.Errorf("an AI searching %s: exit %d, %q", query, code, out)
 		}
@@ -535,7 +562,7 @@ func TestSecretsForPeopleAndAIs(t *testing.T) {
 	if out := w.ok(call{}, "-l", "3"); out != "********" {
 		t.Errorf("a person's -l 3: %q", out)
 	}
-	for _, args := range [][]string{{"-l", "2"}, {"-l", "tokens"}, {"-l", "#secret"}, {"-l", "--image"}} {
+	for _, args := range [][]string{{"-l", "2"}, {"-l", "tokens"}, {"-l", "#secret"}, {"-l", "/s"}, {"-l", "--image"}} {
 		if code, out, _ := w.run(ai, args...); code != 1 || out != "" {
 			t.Errorf("an AI running %v: exit %d, %q", args, code, out)
 		}
@@ -593,13 +620,13 @@ func TestSecretsForPeopleAndAIs(t *testing.T) {
 			t.Errorf("an AI running %v: exit %d, %q, %q", args, code, out, errOut)
 		}
 	}
-	for _, args := range [][]string{{"-t"}, {"-t", "thrown"}, {"-t", "0x6"}, {"-t", "-l"}, {"-t", "get", "6"}, {"-t", "delete", "6"}, {"-gc"}, {"-gc", "7"}, {"-t", "-v", "#secret"}} {
+	for _, args := range [][]string{{"--trash"}, {"--trash", "thrown"}, {"--trash", "0x6"}, {"--trash", "-l"}, {"--trash", "get", "6"}, {"--trash", "delete", "6"}, {"-gc"}, {"-gc", "7"}, {"--trash", "-v", "#secret"}, {"/trash"}, {"/trash", "/t"}} {
 		code, out, errOut := w.run(ai, args...)
 		if code != 1 || out != "" || !strings.Contains(errOut, "not for AIs") {
 			t.Errorf("an AI running %v: exit %d, %q, %q", args, code, out, errOut)
 		}
 	}
-	if out := w.ok(call{}, "-t", "-v"); strings.Count(out, "\n") != 3 {
+	if out := w.ok(call{}, "--trash", "-v"); strings.Count(out, "\n") != 3 {
 		t.Errorf("an AI's -gc or delete went through: %q", out)
 	}
 }
@@ -683,36 +710,49 @@ func TestTrash(t *testing.T) {
 			t.Errorf("%v on an entry in the trash: exit %d, %q, %q", args, code, out, errOut)
 		}
 	}
-	// -t lists the trash, and looks there with everything else: a search,
+	// --trash lists the trash, and looks there with everything else: a search,
 	// a number, the newest, the tags. The tag of the trash is not shown.
-	out := w.ok(call{}, "-t", "-vv")
-	if strings.Count(out, "\n") != 6 || !strings.Contains(out, "00004  secret   2026-12-02 18:24  ghp********4a") || !strings.Contains(out, "00002  text     2026-12-02 18:22  Rechnung wegwerfen\n") || !strings.Contains(out, " #old #type:text\n") || strings.Contains(out, "trash") {
-		t.Errorf("nclip -t -vv: %q", out)
+	out := w.ok(call{}, "--trash", "-vv")
+	if w.ok(call{}, "/trash", "-vv") != out {
+		t.Error("/trash, the popup's word, is not --trash")
 	}
-	if out := w.ok(call{}, "-t"); out != "ghp********4a\nScan · 9×9\nRechnung wegwerfen\n" {
+	// -t is no option any more, and no word either: /t is the texts.
+	if code, _, errOut := w.run(call{}, "-t"); code != 2 || !strings.Contains(errOut, "unknown option -t") {
+		t.Errorf("-t: exit %d, %q", code, errOut)
+	}
+	if got := w.ok(call{}, "/t"); got != "Rechnung behalten\n" {
+		t.Errorf("/t beside a trash: %q", got)
+	}
+	if got := w.ok(call{}, "--trash", "/p") + w.ok(call{}, "--trash", "/t", "wegwerfen"); got != "Scan · 9×9\nRechnung wegwerfen\n" {
+		t.Errorf("the types in the trash: %q", got)
+	}
+	if strings.Count(out, "\n") != 6 || !strings.Contains(out, "00004  secret   2026-12-02 18:24  ghp********4a") || !strings.Contains(out, "00002  text     2026-12-02 18:22  Rechnung wegwerfen\n") || !strings.Contains(out, " #old #type:text\n") || strings.Contains(out, "trash") {
+		t.Errorf("nclip --trash -vv: %q", out)
+	}
+	if out := w.ok(call{}, "--trash"); out != "ghp********4a\nScan · 9×9\nRechnung wegwerfen\n" {
 		t.Errorf("nclip -t: %q", out)
 	}
 	// -t never stores: with something in the pipe it lists the trash all
 	// the same, as it does where nclip is started without a terminal.
-	if out := w.ok(pipe("x"), "-t"); out != "ghp********4a\nScan · 9×9\nRechnung wegwerfen\n" {
+	if out := w.ok(pipe("x"), "--trash"); out != "ghp********4a\nScan · 9×9\nRechnung wegwerfen\n" {
 		t.Errorf("echo x | nclip -t: %q", out)
 	}
-	if out := w.ok(pipe("x"), "-t", "#old"); out != "Rechnung wegwerfen\n" {
+	if out := w.ok(pipe("x"), "--trash", "#old"); out != "Rechnung wegwerfen\n" {
 		t.Errorf("echo x | nclip -t #old: %q", out)
 	}
-	if out := w.ok(call{}, "-v") + w.ok(call{}, "-t", "-v"); strings.Count(out, "\n") != 4 || strings.Contains(out, "  x\n") {
+	if out := w.ok(call{}, "-v") + w.ok(call{}, "--trash", "-v"); strings.Count(out, "\n") != 4 || strings.Contains(out, "  x\n") {
 		t.Errorf("after a pipe into nclip -t: %q", out)
 	}
-	if out := w.ok(call{}, "-t", "wegwerfen") + w.ok(call{}, "-t", "0x2") + "|" + w.ok(call{}, "-t", "-l", "--text") + "|" + w.ok(call{}, "-t", "get", "--reveal", "4"); out != "Rechnung wegwerfen\nRechnung wegwerfen|Rechnung|ghp_"+"16C7e42F292c6912E7710c838347Ae178B4a" {
+	if out := w.ok(call{}, "--trash", "wegwerfen") + w.ok(call{}, "--trash", "0x2") + "|" + w.ok(call{}, "--trash", "-l", "--text") + "|" + w.ok(call{}, "--trash", "get", "--reveal", "4"); out != "Rechnung wegwerfen\nRechnung wegwerfen|Rechnung|ghp_"+"16C7e42F292c6912E7710c838347Ae178B4a" {
 		t.Errorf("looking into the trash: %q", out)
 	}
-	if code, _, errOut := w.run(call{}, "-t", "0x1"); code != 1 || !strings.Contains(errOut, "not in the trash") {
+	if code, _, errOut := w.run(call{}, "--trash", "0x1"); code != 1 || !strings.Contains(errOut, "not in the trash") {
 		t.Errorf("-t on an entry of the history: exit %d, %q", code, errOut)
 	}
-	if code, _, errOut := w.run(call{}, "-t", "behalten"); code != 1 || !strings.Contains(errOut, "nothing found") {
+	if code, _, errOut := w.run(call{}, "--trash", "behalten"); code != 1 || !strings.Contains(errOut, "nothing found") {
 		t.Errorf("-t with a search for what is not there: exit %d, %q", code, errOut)
 	}
-	if out := w.ok(call{}, "-t", "tag", "2", "#later"); !strings.Contains(out, "#later") || strings.Contains(out, "trash") {
+	if out := w.ok(call{}, "--trash", "tag", "2", "#later"); !strings.Contains(out, "#later") || strings.Contains(out, "trash") {
 		t.Errorf("tagging in the trash: %q", out)
 	}
 	if code, _, errOut := w.run(call{}, "tag", "1", "#trash"); code != 1 || !strings.Contains(errOut, "nclip's own") {
@@ -750,16 +790,16 @@ func TestTrash(t *testing.T) {
 	}
 	w.now = time.Now()
 	w.trash(1)
-	if out := w.ok(call{}, "-gc", "7") + w.ok(call{}, "-t"); out != "nothing has been in the trash for more than 7 days\nRechnung behalten\n" {
+	if out := w.ok(call{}, "-gc", "7") + w.ok(call{}, "--trash"); out != "nothing has been in the trash for more than 7 days\nRechnung behalten\n" {
 		t.Errorf("the trash after -gc 7 and one more entry: %q", out)
 	}
 	if out := w.ok(call{}, "-gc"); out != "deleted 1 entry from the trash\n" {
 		t.Errorf("-gc: %q", out)
 	}
-	if out := w.ok(call{}, "-gc") + w.ok(call{}, "-gc=30") + w.ok(call{}, "-t"); out != "the trash is empty\nnothing has been in the trash for more than 30 days\n" {
+	if out := w.ok(call{}, "-gc") + w.ok(call{}, "-gc=30") + w.ok(call{}, "--trash"); out != "the trash is empty\nnothing has been in the trash for more than 30 days\n" {
 		t.Errorf("-gc on an empty trash: %q", out)
 	}
-	if code, _, errOut := w.run(call{}, "-t", "-l"); code != 1 || !strings.Contains(errOut, "the trash is empty") {
+	if code, _, errOut := w.run(call{}, "--trash", "-l"); code != 1 || !strings.Contains(errOut, "the trash is empty") {
 		t.Errorf("-t -l on an empty trash: exit %d, %q", code, errOut)
 	}
 	if out := w.ok(call{}); out != "Rechnung wegwerfen\n" {
@@ -1039,7 +1079,7 @@ func TestHelpAndVersion(t *testing.T) {
 	w := newWorld(t)
 	out := w.ok(call{}, "--help")
 	for _, word := range []string{"nclip recovery", "nclip restore", `\#invoice`, "@!now-7d", "--reveal", "NCLIP_AS",
-		"nclip -t", "nclip -gc", "-gc 7", "nclip config", "recovery > ", "recovery -o", "restore < ", "restore -i", "********", "/?"} {
+		"nclip --trash", "/trash", "/p pictures", "//p", "nclip -gc", "-gc 7", "nclip config", "recovery > ", "recovery -o", "restore < ", "restore -i", "********", "/?"} {
 		if !strings.Contains(out, word) {
 			t.Errorf("--help doesn't mention %s", word)
 		}

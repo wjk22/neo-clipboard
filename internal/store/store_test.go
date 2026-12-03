@@ -1315,8 +1315,9 @@ func TestExpire(t *testing.T) {
 		return add(t, s, n)
 	}
 	ancient := old(New{Content: "ancient"}, 100)
-	kept := old(New{Content: "ancient and pinned", Tags: []string{"pin"}}, 100)
-	thrown := old(New{Content: "ancient and in the trash"}, 100)
+	pinned := old(New{Content: "ancient and pinned", Tags: []string{"pin"}}, 100)
+	kept := old(New{Content: "ancient and kept", Tags: []string{"keep"}}, 99)
+	thrown := old(New{Content: "ancient and in the trash"}, 98)
 	shot := old(New{Kind: Picture, PNG: []byte("png"), Width: 8, Height: 8}, 31)
 	recent := old(New{Content: "recent"}, 29)
 	if err := s.Trash(thrown.ID); err != nil {
@@ -1326,13 +1327,58 @@ func TestExpire(t *testing.T) {
 	if n, err := s.Expire(day.Add(-30 * 24 * time.Hour)); err != nil || n != 2 {
 		t.Fatalf("expiring what is older than thirty days: %d %v", n, err)
 	}
-	if got := find(t, s, Filter{}); !reflect.DeepEqual(got, []int64{recent.ID, kept.ID}) {
+	// #keep is about time alone: the entry is where its time puts it, among
+	// the others, and it is no pin.
+	if got := find(t, s, Filter{}); !reflect.DeepEqual(got, []int64{recent.ID, kept.ID, pinned.ID}) {
 		t.Errorf("what is left: %v, without %d", got, ancient.ID)
+	}
+	if got := find(t, s, Filter{Pins: PinsOnly}); !reflect.DeepEqual(got, []int64{pinned.ID}) {
+		t.Errorf("the pins: %v", got)
 	}
 	if got := find(t, s, Filter{Trash: true}); !reflect.DeepEqual(got, []int64{thrown.ID}) {
 		t.Errorf("the trash is emptied by hand, and has %v", got)
 	}
 	if _, err := os.Stat(file); !os.IsNotExist(err) {
 		t.Errorf("an expired picture's file: %v", err)
+	}
+
+	// A new copy of what is kept takes its other tags, and not #keep: copied
+	// again and again, it is still one kept entry, and the copies go when
+	// their time is up.
+	if _, err := s.Tag(kept.ID, []string{"mem-home"}); err != nil {
+		t.Fatal(err)
+	}
+	again := old(New{Content: "ancient and kept"}, 40)
+	if !reflect.DeepEqual(again.Tags, []string{"mem-home", "type:text"}) {
+		t.Errorf("a new copy of a kept entry has %v", again.Tags)
+	}
+	if n, err := s.Expire(day.Add(-30 * 24 * time.Hour)); err != nil || n != 1 {
+		t.Fatalf("expiring the copy: %d %v", n, err)
+	}
+	if got := find(t, s, Filter{Query: q(t, "#mem-home")}); !reflect.DeepEqual(got, []int64{kept.ID}) {
+		t.Errorf("the kept entry after its copy went: %v", got)
+	}
+	// It is no lock: the trash takes it, emptying the trash deletes it, and
+	// so does a delete.
+	if err := s.Trash(kept.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.Empty(time.Time{}); err != nil || n != 2 {
+		t.Fatalf("emptying the trash with a kept entry in it: %d %v", n, err)
+	}
+	if _, err := s.Get(kept.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a kept entry after the trash was emptied: %v", err)
+	}
+	other := old(New{Content: "kept, then deleted", Tags: []string{"keep"}}, 50)
+	if err := s.Delete(other.ID); err != nil {
+		t.Errorf("deleting a kept entry: %v", err)
+	}
+	// Taken off, the entry goes with the next round.
+	last := old(New{Content: "kept for a while", Tags: []string{"keep"}}, 50)
+	if _, err := s.Untag(last.ID, []string{"keep"}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.Expire(day.Add(-30 * 24 * time.Hour)); err != nil || n != 1 {
+		t.Fatalf("expiring an entry that is not kept any more: %d %v", n, err)
 	}
 }

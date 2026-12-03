@@ -138,7 +138,7 @@ func (m *Model) rows() {
 		Row{Is: SetHotkey, Name: "Hotkey", Value: c.Hotkey, Hint: "Enter change"},
 		Row{Is: SetAutostart, Name: "Start with Windows", Value: on, Hint: "Enter switch on or off"},
 		Row{Is: SetIgnore, Name: "Apps to ignore", Value: ignore, Hint: "Enter change: copies from these programs are not recorded"},
-		Row{Is: SetKeep, Name: "Keep history", Value: keep, Hint: "Enter change: older entries are deleted for good, pinned ones stay"},
+		Row{Is: SetKeep, Name: "Keep history", Value: keep, Hint: "Enter change: older entries are deleted for good; #keep and #pin stay"},
 		Row{Is: SetWords, Name: "Recovery words", Value: words, Hint: "Enter show or hide the 24 words that open the history"},
 		Row{Is: SetPictures, Name: "Pictures folder", Value: m.Setup.Pictures, Hint: "Enter open"},
 		Row{Is: SetFile, Name: "Config file", Value: m.Setup.File, Hint: "Enter open: all of this, to edit by hand"},

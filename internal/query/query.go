@@ -1,7 +1,8 @@
 // Package query reads nclip's search language: plain words, #tag, @copier,
 // @!date and 0x entry numbers. It is a strict subset of Neo's grammar;
 // docs/grammar.md is the written form and docs/grammar-examples.json the
-// examples that the tests of this package check.
+// examples that the tests of this package check. The short words for the
+// type tags, as /p for #type:picture, are written out before that: Expand.
 package query
 
 import (
@@ -65,6 +66,30 @@ func Parse(args []string, now time.Time) (Query, error) {
 		}
 	}
 	return q, nil
+}
+
+// short are the words nclip has for its type tags.
+var short = map[string]string{
+	"/t": "#type:text", "/p": "#type:picture", "/l": "#type:link", "/f": "#type:file", "/s": "#type:secret",
+}
+
+// Expand writes out the short words for the type tags in a query, given as
+// Parse takes it: /t is #type:text, /p #type:picture, /l #type:link, /f
+// #type:file and /s #type:secret, in any case. It returns the query's terms,
+// one each. The short words are nclip's own, of its search field and its
+// command line, and no part of the grammar: Parse reads /p as a word, as
+// Neo does.
+func Expand(args []string) []string {
+	var terms []string
+	for _, arg := range args {
+		for _, term := range strings.Fields(arg) {
+			if tag, ok := short[strings.ToLower(strings.TrimPrefix(term, `\`))]; ok {
+				term = tag
+			}
+			terms = append(terms, term)
+		}
+	}
+	return terms
 }
 
 // unescape drops the backslashes that keep a shell's hands off the signs:

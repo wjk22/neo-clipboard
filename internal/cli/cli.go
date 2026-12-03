@@ -59,9 +59,9 @@ const usage = `nclip finds what you copied.
   nclip untag <number> #tag … take tags off an entry; #secret comes off too,
                               #app: and #type: stay
   nclip delete <number> …     delete entries for good
-  nclip -t                    what is in the trash, where Del in the popup
-                              moves an entry; -t with a query, a number or
-                              a command looks there instead of the history
+  nclip --trash               what is in the trash, where Del in the popup
+                              moves an entry; --trash with a query, a number
+                              or a command looks there instead of the history
   nclip -gc                   empty the trash: delete what is in it for good,
                               picture files too; -gc 7 only what has been
                               there for more than 7 days
@@ -85,9 +85,12 @@ A query is made of
   @copier      @wojtek finds wojtek and every wojtek-… persona; @kowalski
   @!date       @!today  @!yesterday  @!now-7d  @!now-2h  @!2026-12-02  @!2026-11
   0xnumber     0xa3f2 is entry 0a3f2
-and every part must hold. Shells have their own use for # @ and !, so write a
-backslash in front: nclip \#invoice \@!now-7d. In zsh and bash the ! needs
-one too: \@\!now-7d. All of it works the same in cmd and PowerShell.
+  /type        /t text  /p pictures  /l links  /f files  /s secrets, each
+               short for its tag: /p is #type:picture
+and every part must hold: nclip /l github \@!today. Shells have their own
+use for # @ and !, so write a backslash in front: nclip \#invoice \@!now-7d.
+In zsh and bash the ! needs one too: \@\!now-7d. All of it works the same in
+cmd and PowerShell. (Git Bash makes a path of /p; write //p there.)
 
 An entry printed whole is a text as it is. A picture is what is written in
 it when it goes to the terminal, and the PNG when it goes into a file or a
@@ -102,7 +105,7 @@ Options
                  nclip -b 0x2d > picture.png, nclip -l -b > shot.png
   -o <file>      write the entry to a file instead of printing it
   -i <file>      restore: read the recovery words from this file
-  -t             the trash instead of the history
+  --trash        the trash instead of the history (also /trash)
   --text         of a picture, what is written in it, into a pipe too
   --image        of a picture, the picture; with -l or last the newest one
   --reveal       show a secret in full instead of masked, as abc********yz;
@@ -132,7 +135,7 @@ type options struct {
 	bytes   bool // -b: its bytes as they are
 	out     string
 	in      string // -i: the file restore reads the words from
-	trash   bool   // -t: the trash instead of the history
+	trash   bool   // --trash: the trash instead of the history
 	gc      bool   // -gc: empty the trash
 	gcDays  int    // of what has been in it for more than so many days; 0 for all of it
 	reveal  bool
@@ -184,7 +187,7 @@ func parseOptions(args []string) (options, error) {
 			o.out, err = value(&i, "-o")
 		case name == "-i":
 			o.in, err = value(&i, "-i")
-		case arg == "-t":
+		case arg == "--trash" || arg == "/trash":
 			o.trash = true
 		case name == "-gc":
 			// The days are the option's if a number follows: nclip -gc 7.
@@ -325,8 +328,8 @@ func (r *run) misuse(err error) int {
 // make it a search, and so does an empty pipe: programs that start nclip
 // without a terminal hand it an empty input.
 func (r *run) storePiped(s *store.Store) (stored bool, code int) {
-	// -l and -b ask for an entry and -t looks into the trash: such a call
-	// never stores, and never waits.
+	// -l and -b ask for an entry and --trash looks into the trash: such a
+	// call never stores, and never waits.
 	if !r.StdinPiped || r.o.literal || r.o.last || r.o.bytes || r.o.trash {
 		return false, 0
 	}
@@ -429,7 +432,7 @@ func (r *run) search(s *store.Store) int {
 			words, nth = words[1:], n
 		}
 	}
-	q, err := query.Parse(words, r.Now())
+	q, err := query.Parse(query.Expand(words), r.Now())
 	if err != nil {
 		return r.misuse(err)
 	}
@@ -510,8 +513,8 @@ func (r *run) newest(s *store.Store, q query.Query, nth int) (store.Entry, error
 // entry reads an entry number as get, tag and delete take it: hex digits,
 // with or without 0x, or "last" for the newest (the newest picture with
 // --image or --text). An AI gets no secret entry, and a picture only once
-// it was read; see settled. An entry in the trash is given with -t only,
-// and to an AI it is not there.
+// it was read; see settled. An entry in the trash is given with --trash
+// only, and to an AI it is not there.
 func (r *run) entry(s *store.Store, word string) (store.Entry, error) {
 	if word == "last" {
 		return r.newest(s, query.Query{}, 1)
@@ -530,7 +533,7 @@ func (r *run) entry(s *store.Store, word string) (store.Entry, error) {
 	}
 	switch {
 	case e.Trashed && !r.o.trash:
-		return store.Entry{}, fmt.Errorf("entry %s is in the trash; with -t it is found there, and Shift+R in the popup's trash (/t) restores it", store.Number(id))
+		return store.Entry{}, fmt.Errorf("entry %s is in the trash; with --trash it is found there, and Shift+R in the popup's trash (/trash) restores it", store.Number(id))
 	case !e.Trashed && r.o.trash:
 		return store.Entry{}, fmt.Errorf("entry %s is not in the trash", store.Number(id))
 	}

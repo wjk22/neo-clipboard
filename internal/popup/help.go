@@ -15,7 +15,7 @@ var (
 		{"Shift+D  Shift+P", "details and preview, on and off"},
 		{"", ""},
 		{"Space  Insert", "mark the entry; right behind a search word, Space is a space"},
-		{"Shift+T", "tags of the entry or of all marked ones; #pin keeps an entry on top"},
+		{"Shift+T", "tags of the entry or of all marked ones; #pin keeps it on top, #keep however old it gets"},
 		{"Del", "move to the trash; in the trash, delete for good"},
 		{"Shift+V", "view a secret, shown as abc********yz otherwise, until the selection moves"},
 		{"Shift+R", "in the trash: restore"},
@@ -27,13 +27,15 @@ var (
 	}
 	HelpSearch = [][2]string{
 		{"invoice mai", "words, all of them: each starts a word of the content, a picture's text, the title or a tag"},
-		{"#bank", "a tag: #pin  #secret  #type:picture  #app:excel  #format:json"},
+		{"#bank", "a tag: #pin  #keep  #secret  #app:excel  #format:json"},
+		{"/p", "a type: /t text  /p pictures  /l links  /f files  /s secrets"},
 		{"@wojtek", "who copied it; finds wojtek and every wojtek-… persona"},
 		{"@!today", "when: @!yesterday  @!now-2h  @!now-7d  @!2026-12  @!2026-12-02"},
 		{"0x3f", "the entry with this number"},
 		{`\#bank  \@!today`, "the same, as a shell wants them on the command line"},
+		{"#mem-home", "a memory: tag what you paste often, and #keep; #mem-home Enter pastes it"},
 		{"", ""},
-		{"/t", "the trash: what Del moved there"},
+		{"/trash", "the trash: what Del moved there"},
 		{"/?", "this help"},
 	}
 )

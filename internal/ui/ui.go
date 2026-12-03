@@ -740,7 +740,7 @@ func (u *UI) entries(gtx C) D {
 	if len(m.Entries) == 0 {
 		words := "Nothing found."
 		switch {
-		case m.Trash() && strings.TrimSpace(m.Query) == "/t":
+		case m.Trash() && strings.TrimSpace(m.Query) == "/trash":
 			words = "The trash is empty."
 		case m.Query == "" && m.Persona == "":
 			words = "Nothing copied yet."
@@ -915,29 +915,43 @@ func (u *UI) details(gtx C) D {
 	})
 }
 
-// fact is one line of the details: what it is, and its value.
+// factsBeside is the least width at which a line of the details has its
+// value beside its name; in a narrower panel the value is under it.
+const factsBeside = unit.Dp(280)
+
+// fact is one line of the details: what it is, and its value, beside it or,
+// in a narrow panel, under it.
 func (u *UI) fact(gtx C, row popup.Detail) D {
 	t := u.Theme
+	value := func(gtx C) D {
+		// The search looks into the window's title, the tags and what is
+		// written in a picture, so what it found there is marked.
+		value := shorten(row.Value)
+		var marks []popup.Mark
+		switch {
+		case row.Name == "Window" || row.Written:
+			marks = u.M.Marks(value)
+		case row.Name == "Tags":
+			marks = u.M.TagMarks(value)
+		}
+		return t.marked(gtx, value, sizeText, t.Pal.Text, face, 4, marks)
+	}
 	return layout.Inset{Bottom: 8}.Layout(gtx, func(gtx C) D {
+		if gtx.Constraints.Max.X < gtx.Dp(factsBeside) {
+			if row.Name == "" {
+				return value(gtx) // one more line of the value above
+			}
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				layout.Rigid(func(gtx C) D { return t.label(gtx, row.Name, sizeText, t.Pal.Muted, face, 1) }),
+				layout.Rigid(value),
+			)
+		}
 		return layout.Flex{Alignment: layout.Baseline}.Layout(gtx,
 			layout.Rigid(func(gtx C) D {
 				gtx.Constraints.Min.X, gtx.Constraints.Max.X = gtx.Dp(96), gtx.Dp(96)
 				return t.label(gtx, row.Name, sizeText, t.Pal.Muted, face, 1)
 			}),
-			layout.Flexed(1, func(gtx C) D {
-				// The search looks into the window's title, the tags
-				// and what is written in a picture, so what it found
-				// there is marked.
-				value := shorten(row.Value)
-				var marks []popup.Mark
-				switch {
-				case row.Name == "Window" || row.Written:
-					marks = u.M.Marks(value)
-				case row.Name == "Tags":
-					marks = u.M.TagMarks(value)
-				}
-				return t.marked(gtx, value, sizeText, t.Pal.Text, face, 4, marks)
-			}),
+			layout.Flexed(1, value),
 		)
 	})
 }

@@ -238,7 +238,7 @@ func main() {
 		press(key.NameEscape, 0)
 		press(key.NameDeleteForward, 0)
 		shot(look + "-19-thrown-away")
-		typ("/t")
+		typ("/trash")
 		shot(look + "-20-trash")
 		press("R", key.ModShift)
 		press("R", key.ModShift)

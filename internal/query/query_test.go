@@ -112,3 +112,24 @@ func TestIsTag(t *testing.T) {
 		}
 	}
 }
+
+// The short words for the type tags are written out before a query is
+// read; Parse itself reads them as the words they are in Neo.
+func TestExpand(t *testing.T) {
+	got := Expand([]string{"/p", "invoice /L", `\/f`, "#bank", `\@\!today`, "/s /t", "/x", "/pp", "a/p", "/trash", "/?", "/"})
+	want := []string{"#type:picture", "invoice", "#type:link", "#type:file", "#bank", `\@\!today`, "#type:secret", "#type:text", "/x", "/pp", "a/p", "/trash", "/?", "/"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("expanded to %q, want %q", got, want)
+	}
+	if got := Expand(nil); got != nil {
+		t.Errorf("nothing expanded to %q", got)
+	}
+	now := time.Date(2026, 12, 2, 18, 21, 30, 0, time.UTC)
+	q, err := Parse(Expand([]string{"/p invoice"}), now)
+	if err != nil || !reflect.DeepEqual(q.Tags, []string{"type:picture"}) || !reflect.DeepEqual(q.Words, []string{"invoice"}) {
+		t.Errorf("/p invoice: %+v %v", q, err)
+	}
+	if q, err := Parse([]string{"/p"}, now); err != nil || !reflect.DeepEqual(q.Words, []string{"/p"}) || q.Tags != nil {
+		t.Errorf("/p as the grammar reads it: %+v %v", q, err)
+	}
+}
