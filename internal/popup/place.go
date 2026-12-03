@@ -12,8 +12,9 @@ import "image"
 // is settles that, so the panel is on one side for as long as the popup is
 // up, whatever it shows next. Only where that side is narrower than a third
 // of the screen is it no room for a panel: then the panel gets most of the
-// screen, and lies over the popup from the right, where it leaves in view
-// how the lines of the list begin.
+// screen, and lies over the popup from the right: what it leaves in view of
+// the list is how its lines begin. A panel that large, with a big picture
+// in it, covers a popup that is smaller than it altogether.
 //
 // Once someone has moved it, it keeps the place it was given, counted from
 // the popup's corner: it opens there wherever the popup comes up, and is as
