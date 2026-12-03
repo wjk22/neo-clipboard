@@ -47,16 +47,16 @@ type daemon struct {
 	model   *popup.Model
 	ui      *ui.UI
 	theme   *ui.Theme
-	window  *gio.Window    // nil until the popup is first asked for
-	hwnd    uintptr        // the window's handle; 0 while it is being made
-	shown   bool           // the popup is up, or coming up
-	uses    int            // counts the popup's uses; what was asked of the window for an earlier one is dropped
-	focused bool           // the popup has the keyboard
-	pasting bool           // an entry is on its way into the window the popup was called from
+	window  *gio.Window     // nil until the popup is first asked for
+	hwnd    uintptr         // the window's handle; 0 while it is being made
+	shown   bool            // the popup is up, or coming up
+	uses    int             // counts the popup's uses; what was asked of the window for an earlier one is dropped
+	focused bool            // the popup has the keyboard
+	pasting bool            // an entry is on its way into the window the popup was called from
 	reads   map[int64]asked // the pictures that are being read for Shift+Enter
-	target  uintptr        // the window the popup was called from: where Enter pastes
-	lost    time.Time      // when the popup went away because another window was clicked
-	asked   time.Time      // when the popup was first asked for, to say how long its window took
+	target  uintptr         // the window the popup was called from: where Enter pastes
+	lost    time.Time       // when the popup went away because another window was clicked
+	asked   time.Time       // when the popup was first asked for, to say how long its window took
 
 	// The preview's window, beside the popup's: as large as what it shows.
 	at       image.Point     // where the mouse pointer was when the popup was called
