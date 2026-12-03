@@ -105,6 +105,10 @@ func entry(c platform.Copy, copier string, at time.Time) store.New {
 // The moment is counted from when nclip was done with the first: a large
 // picture can take it a second or two on a busy computer, and the second
 // write waits in line all that time.
+//
+// The same thing marked as a secret is another copy than the same thing
+// unmarked: a file or a picture that comes again a moment later with a
+// password manager's mark is recorded, as the secret it now is.
 type echo struct {
 	sum   [sha256.Size]byte
 	until time.Time // the same again before this is the same copy
@@ -116,7 +120,12 @@ const echoWithin = time.Second
 // again reports whether a copy is the one before it, arriving twice.
 func (e *echo) again(n store.New) bool {
 	h := sha256.New()
+	marked := byte(0)
+	if n.Secret {
+		marked = 1
+	}
 	h.Write([]byte(n.Kind + "\x00" + n.Content + "\x00"))
+	h.Write([]byte{marked})
 	h.Write(n.PNG)
 	var sum [sha256.Size]byte
 	h.Sum(sum[:0])

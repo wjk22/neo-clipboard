@@ -18,6 +18,20 @@ if [ -f "$agent" ]; then
     [ -x "$installed/nclipd" ] || installed=
 fi
 
+# running: whether launchd has the nclipd of $bin running, and it stays. One
+# that can't open its history, or finds another nclipd at it, ends at once.
+running() {
+    pid=
+    for wait in 1 2 3 4 5 6 7 8 9 10; do
+        pid=$(launchctl print "$job" 2> /dev/null | sed -n 's/^[[:space:]]*pid = \([0-9][0-9]*\)$/\1/p' | head -n 1)
+        [ -z "$pid" ] || break
+        sleep 0.5
+    done
+    [ -n "$pid" ] || return 1
+    sleep 2
+    [ "$(ps -o comm= -p "$pid" 2> /dev/null)" = "$bin/nclipd" ]
+}
+
 # stop_watcher FOLDER: asks the nclipd installed there to go, and ends one
 # that does not. One that is run from somewhere else stays.
 stop_watcher() {
@@ -150,7 +164,26 @@ say
 say "nclip $version is installed in $bin."
 # Started as a login starts it, by launchd, in the desktop the user is
 # logged in to; from a terminal that is no window of it (over ssh) too.
-if launchctl bootstrap "gui/$(id -u)" "$agent" 2> /dev/null && { launchctl kickstart "$job" > /dev/null 2>&1 || true; }; then
+# What launchctl answers is kept for the case that nclipd is not running
+# afterwards, which is what counts.
+logged_in=no
+if launchctl print "gui/$(id -u)" > /dev/null 2>&1; then logged_in=yes; fi
+said=
+if [ "$logged_in" = yes ]; then
+    said=$(launchctl bootstrap "gui/$(id -u)" "$agent" 2>&1) || true
+    more=$(launchctl kickstart "$job" 2>&1) || true
+    said=$(printf '%s\n%s\n' "$said" "$more" | sed '/^$/d')
+fi
+if [ "$logged_in" = yes ] && ! running; then
+    say "nclipd did not start, or did not stay: nothing is recorded yet."
+    [ -z "$said" ] || say "launchctl said: $said"
+    if [ -f "$history/nclipd.log" ]; then
+        say "The last lines of $history/nclipd.log:"
+        tail -n 3 "$history/nclipd.log" | sed 's/^/  /'
+    fi
+    say "When that is put right, \"launchctl kickstart $job\" starts it, and so does running install again."
+    exit 1
+elif [ "$logged_in" = yes ]; then
     if [ "$start" = yes ]; then
         say "nclipd is running and starts with every login. What you copy from now on is in the history."
     else

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -135,14 +136,35 @@ func TestWhatStaysOnTheClipboard(t *testing.T) {
 		t.Errorf("a text tagged #secret earlier, written twice: stays %v and %v, %d entries, not 10", first, second, recorded())
 	}
 
+	// The same files and the same picture a moment later, now with a
+	// password manager's mark: that is no second write of the same copy.
+	// It is recorded, as a secret, and does not stay.
+	for name, c := range map[string]platform.Copy{
+		"files":     {Files: []string{"/home/wjk/keys.txt"}, App: "dolphin"},
+		"a picture": {PNG: []byte("a picture of a password"), Width: 8, Height: 8, App: "spectacle"},
+	} {
+		before := recorded()
+		c.At = time.Now()
+		first := d.copied(c)
+		c.At, c.Marked = time.Now(), true
+		second := d.copied(c)
+		e := newest()
+		if !first || second || recorded() != before+2 || !e.Secret() {
+			t.Errorf("%s, and the same marked right after: stays %v and %v, %d entries more, the newest secret %v", name, first, second, recorded()-before, e.Secret())
+		}
+		if got, err := s.Find(store.Filter{HideSecret: true}); err != nil || slices.ContainsFunc(got, func(o store.Entry) bool { return o.ID == e.ID }) {
+			t.Errorf("%s marked right after the same unmarked: an AI finds the entry (%v)", name, err)
+		}
+	}
+
 	// What could not be recorded does not stay, and its second write
 	// neither: not on the word of the entry before it, either.
 	if !copied(platform.Copy{Text: "recorded just before", App: "kate"}) {
 		t.Error("an ordinary text may not stay")
 	}
 	huge := platform.Copy{Text: strings.Repeat("x", store.MaxText+1), App: "kate"}
-	if first, second := twice(huge, nil); first || second || recorded() != 11 {
-		t.Errorf("a text the history does not take: stays %v and %v, %d entries, not 11", first, second, recorded())
+	if first, second := twice(huge, nil); first || second || recorded() != 15 {
+		t.Errorf("a text the history does not take: stays %v and %v, %d entries, not 15", first, second, recorded())
 	}
 	s.Close()
 	if first, second := twice(platform.Copy{Text: "into a closed history", App: "kate"}, nil); first || second {

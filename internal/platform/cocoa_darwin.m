@@ -332,20 +332,22 @@ void nclipSetHotkey(int code, int modifiers) {
 
 // nclipTray shows nclip's icon in the menu bar, or changes it.
 void nclipTray(const void *png, long len, const char *tip) {
-	NSData *file = [NSData dataWithBytes:png length:len];
-	NSString *says = [NSString stringWithUTF8String:tip];
-	onMain(^{
-		if (statusItem == nil) {
-			statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSSquareStatusItemLength];
-			statusItem.button.target = hand;
-			statusItem.button.action = @selector(clicked:);
-			[statusItem.button sendActionOn:NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp];
-		}
-		NSImage *icon = [[NSImage alloc] initWithData:file];
-		icon.size = NSMakeSize(18, 18);
-		statusItem.button.image = icon;
-		statusItem.button.toolTip = says;
-	});
+	@autoreleasepool {
+		NSData *file = [NSData dataWithBytes:png length:len];
+		NSString *says = [NSString stringWithUTF8String:tip];
+		onMain(^{
+			if (statusItem == nil) {
+				statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSSquareStatusItemLength];
+				statusItem.button.target = hand;
+				statusItem.button.action = @selector(clicked:);
+				[statusItem.button sendActionOn:NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp];
+			}
+			NSImage *icon = [[NSImage alloc] initWithData:file];
+			icon.size = NSMakeSize(18, 18);
+			statusItem.button.image = icon;
+			statusItem.button.toolTip = says;
+		});
+	}
 }
 
 // The icon's menu is put together while goTrayMenu runs, on the main thread.
@@ -395,7 +397,10 @@ void nclipPlace(uintptr_t view, int w, int h) {
 		for (NSScreen *s in NSScreen.screens) {
 			if (NSMouseInRect(mouse, s.frame, NO)) screen = s;
 		}
-		NSRect work = screen.visibleFrame, frame = NSMakeRect(0, 0, w, h);
+		if (screen == nil) screen = NSScreen.screens.firstObject; // a program without a window in front has no main screen
+		if (screen == nil) return;
+		// No larger than the screen leaves room for: a small one shows less of the list.
+		NSRect work = screen.visibleFrame, frame = NSMakeRect(0, 0, MIN(w, NSWidth(work)), MIN(h, NSHeight(work)));
 		frame.origin.x = MAX(NSMinX(work), MIN(mouse.x, NSMaxX(work) - frame.size.width));
 		frame.origin.y = MAX(NSMinY(work), MIN(mouse.y - frame.size.height, NSMaxY(work) - frame.size.height));
 		window.level = NSFloatingWindowLevel;
@@ -454,12 +459,15 @@ void nclipCmdV(void) {
 	CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStateCombinedSessionState);
 	CGEventRef down = CGEventCreateKeyboardEvent(source, kVK_ANSI_V, true);
 	CGEventRef up = CGEventCreateKeyboardEvent(source, kVK_ANSI_V, false);
-	CGEventSetFlags(down, kCGEventFlagMaskCommand);
-	CGEventSetFlags(up, kCGEventFlagMaskCommand);
-	CGEventPost(kCGSessionEventTap, down);
-	CGEventPost(kCGSessionEventTap, up);
-	CFRelease(down);
-	CFRelease(up);
+	// Both or neither: half a key press is none.
+	if (down != NULL && up != NULL) {
+		CGEventSetFlags(down, kCGEventFlagMaskCommand);
+		CGEventSetFlags(up, kCGEventFlagMaskCommand);
+		CGEventPost(kCGSessionEventTap, down);
+		CGEventPost(kCGSessionEventTap, up);
+	}
+	if (down != NULL) CFRelease(down);
+	if (up != NULL) CFRelease(up);
 	if (source != NULL) CFRelease(source);
 }
 
@@ -479,60 +487,64 @@ int nclipDark(void) {
 // over everything, for some seconds; it takes neither the keyboard nor the
 // mouse. A new one takes the place of the one before.
 void nclipHint(const char *title, const char *text, double seconds) {
-	NSString *head = [NSString stringWithUTF8String:title], *body = [NSString stringWithUTF8String:text];
-	onMain(^{
-		if (hintPanel != nil) [hintPanel orderOut:nil];
-		int number = ++hintNumber;
-		NSTextField *first = [NSTextField labelWithString:head];
-		first.font = [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold];
-		NSTextField *second = [NSTextField wrappingLabelWithString:body];
-		second.font = [NSFont systemFontOfSize:13];
-		second.textColor = NSColor.secondaryLabelColor;
-		second.preferredMaxLayoutWidth = 380;
-		NSStackView *lines = [NSStackView stackViewWithViews:@[first, second]];
-		lines.orientation = NSUserInterfaceLayoutOrientationVertical;
-		lines.alignment = NSLayoutAttributeLeading;
-		lines.spacing = 3;
-		lines.edgeInsets = NSEdgeInsetsMake(12, 16, 12, 16);
-		NSSize size = lines.fittingSize;
-		NSVisualEffectView *back = [[NSVisualEffectView alloc] initWithFrame:NSMakeRect(0, 0, size.width, size.height)];
-		back.material = NSVisualEffectMaterialHUDWindow;
-		back.state = NSVisualEffectStateActive;
-		back.blendingMode = NSVisualEffectBlendingModeBehindWindow;
-		back.wantsLayer = YES;
-		back.layer.cornerRadius = 12;
-		back.layer.masksToBounds = YES;
-		lines.frame = back.bounds;
-		[back addSubview:lines];
-		NSPanel *panel = [[NSPanel alloc] initWithContentRect:back.frame
-			styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
-		panel.opaque = NO;
-		panel.backgroundColor = NSColor.clearColor;
-		panel.hasShadow = YES;
-		panel.level = NSStatusWindowLevel;
-		panel.ignoresMouseEvents = YES;
-		panel.hidesOnDeactivate = NO;
-		panel.canHide = NO; // nclipd hides itself when its popup goes, and the note stays
-		panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
-		panel.contentView = back;
-		panel.releasedWhenClosed = NO;
-		NSPoint mouse = [NSEvent mouseLocation];
-		NSScreen *screen = NSScreen.mainScreen;
-		for (NSScreen *s in NSScreen.screens) {
-			if (NSMouseInRect(mouse, s.frame, NO)) screen = s;
-		}
-		NSRect work = screen.visibleFrame;
-		[panel setFrameOrigin:NSMakePoint(NSMidX(work) - size.width / 2, NSMaxY(work) - size.height - 24)];
-		// nclipd hid itself when its popup went, and a hidden program
-		// shows no window.
-		if (NSApp.hidden) [NSApp unhideWithoutActivation];
-		[panel orderFrontRegardless];
-		hintPanel = panel;
-		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-			if (number == hintNumber) {
-				[hintPanel orderOut:nil];
-				hintPanel = nil;
+	@autoreleasepool {
+		NSString *head = [NSString stringWithUTF8String:title], *body = [NSString stringWithUTF8String:text];
+		onMain(^{
+			if (hintPanel != nil) [hintPanel orderOut:nil];
+			int number = ++hintNumber;
+			NSTextField *first = [NSTextField labelWithString:head];
+			first.font = [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold];
+			NSTextField *second = [NSTextField wrappingLabelWithString:body];
+			second.font = [NSFont systemFontOfSize:13];
+			second.textColor = NSColor.secondaryLabelColor;
+			second.preferredMaxLayoutWidth = 380;
+			NSStackView *lines = [NSStackView stackViewWithViews:@[first, second]];
+			lines.orientation = NSUserInterfaceLayoutOrientationVertical;
+			lines.alignment = NSLayoutAttributeLeading;
+			lines.spacing = 3;
+			lines.edgeInsets = NSEdgeInsetsMake(12, 16, 12, 16);
+			NSSize size = lines.fittingSize;
+			NSVisualEffectView *back = [[NSVisualEffectView alloc] initWithFrame:NSMakeRect(0, 0, size.width, size.height)];
+			back.material = NSVisualEffectMaterialHUDWindow;
+			back.state = NSVisualEffectStateActive;
+			back.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+			back.wantsLayer = YES;
+			back.layer.cornerRadius = 12;
+			back.layer.masksToBounds = YES;
+			lines.frame = back.bounds;
+			[back addSubview:lines];
+			NSPanel *panel = [[NSPanel alloc] initWithContentRect:back.frame
+				styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
+			panel.opaque = NO;
+			panel.backgroundColor = NSColor.clearColor;
+			panel.hasShadow = YES;
+			panel.level = NSStatusWindowLevel;
+			panel.ignoresMouseEvents = YES;
+			panel.hidesOnDeactivate = NO;
+			panel.canHide = NO; // nclipd hides itself when its popup goes, and the note stays
+			panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
+			panel.contentView = back;
+			panel.releasedWhenClosed = NO;
+			NSPoint mouse = [NSEvent mouseLocation];
+			NSScreen *screen = NSScreen.mainScreen;
+			for (NSScreen *s in NSScreen.screens) {
+				if (NSMouseInRect(mouse, s.frame, NO)) screen = s;
 			}
+			if (screen == nil) screen = NSScreen.screens.firstObject;
+			if (screen == nil) return;
+			NSRect work = screen.visibleFrame;
+			[panel setFrameOrigin:NSMakePoint(NSMidX(work) - size.width / 2, NSMaxY(work) - size.height - 24)];
+			// nclipd hid itself when its popup went, and a hidden program
+			// shows no window.
+			if (NSApp.hidden) [NSApp unhideWithoutActivation];
+			[panel orderFrontRegardless];
+			hintPanel = panel;
+			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+				if (number == hintNumber) {
+					[hintPanel orderOut:nil];
+					hintPanel = nil;
+				}
+			});
 		});
-	});
+	}
 }

@@ -3,9 +3,12 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"image"
+	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -85,6 +88,9 @@ func run(home string, s *store.Store) error {
 	cfg := app.LoadConfig(home)
 	state := app.LoadState(home)
 	d := &daemon{home: home, store: s, fonts: make(chan struct{})}
+	if self, err := os.Executable(); err == nil {
+		askedOnce = askedFor(self)
+	}
 	d.place = popup.Place{Moved: state.Preview.Moved, Offset: image.Pt(state.Preview.DX, state.Preview.DY),
 		Size: image.Pt(state.Preview.Width, state.Preview.Height)}
 	// The pictures that are in the history already are read first.
@@ -216,11 +222,27 @@ func (d *daemon) setTyping(on bool) error {
 	return app.SaveState(d.home, state)
 }
 
-// asked is what state.json holds once macOS was had to ask whether nclipd
-// may type: it is asked once. macOS knows a program that was built on the
-// Mac it runs on by its very bytes, and its yes is for those: the next
-// build is a program it never let type, and is asked for once again.
+// askedOnce is what state.json holds once macOS was had to ask whether
+// nclipd may type: it is asked once. macOS knows a program that was built
+// on the Mac it runs on by its very bytes, and its yes is for those: other
+// bytes, be they of the same version, are a program it never let type, and
+// is asked for once again. So what is remembered goes by the bytes too.
 var askedOnce = "asked for " + app.Version
+
+// askedFor is that note for the nclipd in a file: the start of its bytes'
+// SHA-256. A file that can't be read is known by nclip's version.
+func askedFor(nclipd string) string {
+	f, err := os.Open(nclipd)
+	if err != nil {
+		return "asked for " + app.Version
+	}
+	defer f.Close()
+	sum := sha256.New()
+	if _, err := io.Copy(sum, f); err != nil {
+		return "asked for " + app.Version
+	}
+	return "asked for " + hex.EncodeToString(sum.Sum(nil)[:8])
+}
 
 // ask has macOS show its question, if it was not shown for this nclipd
 // before.
@@ -487,9 +509,9 @@ func (d *daemon) loop(w *gio.Window) {
 			}
 		case gio.DestroyEvent:
 			// macOS took the window away, which nothing here asks for. The
-			// next call makes another. This window's events are still taken:
-			// the window library waits, on the main thread, for whoever
-			// takes them.
+			// next call makes another. This was the window's last event:
+			// asking it for one more would have the window library make a
+			// window of its own.
 			log.Print("the popup's window is gone: ", e.Err)
 			d.mu.Lock()
 			if d.window == w {
@@ -499,9 +521,7 @@ func (d *daemon) loop(w *gio.Window) {
 				}
 			}
 			d.mu.Unlock()
-			for {
-				w.Event()
-			}
+			return
 		}
 	}
 }

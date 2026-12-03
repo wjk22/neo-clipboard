@@ -20,6 +20,10 @@ func TestEcho(t *testing.T) {
 	snip := store.New{Kind: store.Picture, PNG: []byte("a snip")}
 	text := store.New{Kind: store.Text, Content: "a snip"}
 	large := store.New{Kind: store.Picture, PNG: []byte("a large picture")}
+	marked, files := snip, store.New{Kind: store.File, Content: "/home/wjk/keys.txt"}
+	marked.Secret = true
+	markedFiles := files
+	markedFiles.Secret = true
 	var seen echo
 	for i, c := range []struct {
 		after time.Duration // since nclip was done with the copy before
@@ -39,6 +43,15 @@ func TestEcho(t *testing.T) {
 		{5 * time.Second, large, 2500 * time.Millisecond, false},
 		{120 * time.Millisecond, large, 2500 * time.Millisecond, true},
 		{3 * time.Second, large, 0, false}, // copied again by hand
+		// The same again with a password manager's mark is no second
+		// write of the same copy, and neither is the mark going away.
+		{100 * time.Millisecond, snip, 0, false},
+		{100 * time.Millisecond, marked, 0, false},
+		{100 * time.Millisecond, marked, 0, true},
+		{100 * time.Millisecond, snip, 0, false},
+		{100 * time.Millisecond, files, 0, false},
+		{100 * time.Millisecond, markedFiles, 0, false},
+		{100 * time.Millisecond, markedFiles, 0, true},
 	} {
 		at = at.Add(c.after)
 		c.n.At = at
