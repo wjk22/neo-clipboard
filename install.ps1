@@ -172,8 +172,9 @@ function Get-WslNote {
     $exe = Invoke-Wsl ('-e wslpath -u "{0}"' -f (Join-Path $Target 'nclip.exe').Replace('\', '/')) | Select-Object -First 1
     if (-not $exe -or -not $exe.StartsWith('/')) { return @() }
     # The user's own shell there, started as it starts for them, says what
-    # nclip is. The last line tells an answer from a shell that did not run.
-    $asked = Invoke-Wsl '-e sh -c "s=$(getent passwd $(id -un) | cut -d: -f7); ${s:-sh} -ic ''type nclip'' </dev/null 2>/dev/null; echo nclip-was-asked"'
+    # nclip is, in English whatever its language is. The last line tells an
+    # answer from a shell that did not run.
+    $asked = Invoke-Wsl '-e sh -c "s=$(getent passwd $(id -un) | cut -d: -f7); LC_ALL=C ${s:-sh} -ic ''type nclip'' </dev/null 2>/dev/null; echo nclip-was-asked"'
     if ($asked.Count -eq 0 -or $asked[-1] -ne 'nclip-was-asked') { return @() }
     if ($asked | Where-Object { $_ -match '^nclip is .*function' }) { return @() }
     # A path with a space or a sign in it is written in quotes.

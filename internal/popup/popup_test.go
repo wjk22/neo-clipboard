@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -305,10 +306,16 @@ func TestTagging(t *testing.T) {
 		t.Errorf("offers before anything is typed: %q %v", rest, offers)
 	}
 	m.SetTag("#inbox In")
-	// The most used first; a tag the entry has is not offered.
+	// The most used first; a tag that is in the line is not offered.
 	if rest, offers := m.Completion(); rest != "voice" || !reflect.DeepEqual(offers, []string{"invoice"}) {
 		t.Errorf("in → %q %v", rest, offers)
 	}
+	// One that was deleted from the line is offered again.
+	m.SetTag("in")
+	if _, offers := m.Completion(); !reflect.DeepEqual(offers, []string{"inbox", "invoice"}) {
+		t.Errorf("in, with #inbox deleted → %v", offers)
+	}
+	m.SetTag("#inbox In")
 	m.Complete()
 	if m.Tag != "#inbox invoice" {
 		t.Errorf("completed to %q", m.Tag)
@@ -383,6 +390,90 @@ func TestTagging(t *testing.T) {
 	m.ApplyTag()
 	if e, _ := m.Current(); e.Secret() || m.Line(e) != "the one to tag" {
 		t.Errorf("after taking #secret off: %v, %q", e.Tags, m.Line(e))
+	}
+}
+
+// The tag line is an edit of the tags it showed. A picture can be read while
+// the popup is up, and found to hold a secret: that #secret was never in
+// the line, and saving the line does not take it off.
+func TestTagLineKeepsWhatCameMeanwhile(t *testing.T) {
+	m, s := open(t)
+	shot := add(t, s, store.New{Kind: store.Picture, PNG: []byte("png"), Width: 8, Height: 8, Title: "Login", Tags: []string{"inbox"}})
+	forAIs := func() int {
+		found, err := s.Find(store.Filter{HideSecret: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(found)
+	}
+	secret := func() bool { e, _ := s.Get(shot.ID); return e.Secret() }
+	m.Open(nil)
+	if e, _ := m.Current(); e.Secret() || forAIs() != 1 {
+		t.Fatal("the picture is a secret before it was read")
+	}
+
+	// Read after the list came up, before the line opens: the line shows
+	// the tags of now, the list's entry is the one of now, and a line
+	// saved as it is, or with another tag, leaves #secret on.
+	if _, err := s.SetText(shot.ID, "user wojtek\npassword: "+"Sommer"+"2026!x"); err != nil || !secret() {
+		t.Fatalf("reading it made no secret of it: %v", err)
+	}
+	m.Command('T')
+	if e, _ := m.Current(); m.Tag != "#inbox #secret " || !e.Secret() {
+		t.Errorf("the line opened with %q, the list's entry a secret: %v", m.Tag, e.Secret())
+	}
+	m.ApplyTag()
+	m.Command('T')
+	m.SetTag("#inbox #secret #work")
+	m.ApplyTag()
+	if e, _ := m.Current(); !secret() || forAIs() != 0 || !reflect.DeepEqual(e.Tags, []string{"inbox", "secret", "type:picture", "work"}) {
+		t.Errorf("after saving the line: secret %v, %d entries for AIs, tags %v", secret(), forAIs(), e.Tags)
+	}
+	// Deleted from the line where it was shown, #secret does come off.
+	m.Command('T')
+	m.SetTag("#inbox #work")
+	m.ApplyTag()
+	if secret() || forAIs() != 1 {
+		t.Errorf("#secret deleted from the line: secret %v, %d entries for AIs", secret(), forAIs())
+	}
+
+	// Tagged while the line is open: the line never showed it. Whatever is
+	// done in the line, a tag added, one deleted, all of them deleted, it
+	// stays, and so does any other tag that came meanwhile.
+	for _, line := range []string{"#inbox #work #more", "#inbox", ""} {
+		m.Command('T')
+		if _, err := s.Tag(shot.ID, []string{"secret", "elsewhere"}); err != nil {
+			t.Fatal(err)
+		}
+		m.SetTag(line)
+		m.ApplyTag()
+		e, _ := m.Current()
+		if m.Mode != List || !secret() || forAIs() != 0 || !slices.Contains(e.Tags, "elsewhere") || !e.Secret() {
+			t.Errorf("line %q saved over a #secret that came meanwhile: mode %d, secret %v, %d entries for AIs, tags %v", line, m.Mode, secret(), forAIs(), e.Tags)
+		}
+		if _, err := s.Untag(shot.ID, []string{"secret", "elsewhere"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if e, _ := s.Get(shot.ID); !reflect.DeepEqual(e.Tags, []string{"type:picture"}) {
+		t.Errorf("at the end: %v", e.Tags)
+	}
+
+	// An entry that was deleted meanwhile: the line does not open, and one
+	// that is open says so and stays.
+	m.Command('T')
+	if err := s.Delete(shot.ID); err != nil {
+		t.Fatal(err)
+	}
+	m.SetTag("#late")
+	m.ApplyTag()
+	if m.Mode != Tagging || !strings.Contains(m.Note, "no longer in the history") {
+		t.Errorf("saving for a deleted entry: mode %d, %q", m.Mode, m.Note)
+	}
+	m.Escape()
+	m.Command('T')
+	if m.Mode == Tagging || !strings.Contains(m.Note, "no longer in the history") {
+		t.Errorf("the line for a deleted entry: mode %d, %q", m.Mode, m.Note)
 	}
 }
 

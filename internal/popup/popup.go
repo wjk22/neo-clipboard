@@ -5,6 +5,7 @@
 package popup
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -20,7 +21,8 @@ import (
 // Store is the part of the history the popup uses.
 type Store interface {
 	Find(store.Filter) ([]store.Entry, error)
-	SetTags(id int64, tags []string) (store.Entry, error)
+	Get(id int64) (store.Entry, error)
+	Retag(id int64, add, off []string) (store.Entry, error)
 	Tags() ([]string, error)
 	Path(store.Entry) string
 }
@@ -61,6 +63,8 @@ type Model struct {
 	stale    bool // the list is not what the search field asks for
 	revealed map[int64]bool
 	known    []string
+	tagged   int64    // the entry the tag line was opened on
+	shown    []string // the tags the line showed when it opened
 	words    [][]rune // the words of the search, as Marks looks for them
 	asked    []string // the tags the search names
 }
@@ -220,14 +224,28 @@ func (m *Model) Command(letter rune) {
 		}
 		// The line opens with the tags the entry has, each with its sign
 		// and a space behind the last: the next one is typed right on,
-		// and one that is deleted comes off.
-		own := ""
-		for _, t := range e.Tags {
+		// and one that is deleted comes off. They are the tags it has in
+		// the history now, not the ones the list read when it came up: a
+		// picture may have been read since and found to hold a secret.
+		now, err := m.Store.Get(e.ID)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			m.Note = "This entry is no longer in the history."
+			return
+		case err != nil:
+			m.Note = err.Error()
+			return
+		}
+		m.Replace(now)
+		own, shown := "", []string{}
+		for _, t := range now.Tags {
 			if !store.Fixed(t) {
 				own += "#" + t + " "
+				shown = append(shown, t)
 			}
 		}
 		m.known, m.back, m.Mode, m.Tag = known, m.Mode, Tagging, own
+		m.tagged, m.shown = now.ID, shown
 	case 'R':
 		if !e.Secret() {
 			m.Note = "R reveals a secret; this entry is none"
@@ -451,9 +469,8 @@ func (m *Model) Completion() (rest string, offers []string) {
 	if word == "" {
 		return "", nil
 	}
-	e, _ := m.Current()
 	for _, t := range m.known {
-		if strings.HasPrefix(t, word) && t != word && !slices.Contains(e.Tags, t) && !slices.Contains(typed, t) {
+		if strings.HasPrefix(t, word) && t != word && !slices.Contains(typed, t) {
 			if offers = append(offers, t); len(offers) == 6 {
 				break
 			}
@@ -486,23 +503,37 @@ func (m *Model) Complete() {
 	m.Tag += rest
 }
 
-// ApplyTag makes what the tag line holds the tags of the selected entry, and
-// closes the line: a tag that was typed is added, one that was deleted from
-// the line comes off, #secret too. #app: and #type: are not in the line and
-// stay. A tag that can't be one leaves the line open and says why.
+// ApplyTag saves the tag line for the entry it was opened on, and closes
+// the line: a tag that was typed is added, one that was deleted from the
+// line comes off, #secret too. Only what was changed in the line is changed
+// on the entry: a tag it got while the line was open, which the line never
+// showed, stays, as do #app: and #type:, which are not in the line. A tag
+// that can't be one leaves the line open and says why.
 func (m *Model) ApplyTag() {
-	e, ok := m.Current()
-	done, word := m.typedTags()
+	want, word := m.typedTags()
 	if word != "" {
-		done = append(done, word)
+		want = append(want, word)
 	}
-	if ok {
-		tagged, err := m.Store.SetTags(e.ID, done)
-		if err != nil {
-			m.Note = err.Error()
-			return
+	var add, off []string
+	for _, t := range want {
+		if !slices.Contains(m.shown, t) {
+			add = append(add, t)
 		}
-		m.Entries[m.Selected] = tagged
 	}
+	for _, t := range m.shown {
+		if !slices.Contains(want, t) {
+			off = append(off, t)
+		}
+	}
+	tagged, err := m.Store.Retag(m.tagged, add, off)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		m.Note = "This entry is no longer in the history."
+		return
+	case err != nil:
+		m.Note = err.Error()
+		return
+	}
+	m.Replace(tagged)
 	m.Mode, m.Tag, m.Note = m.back, "", ""
 }

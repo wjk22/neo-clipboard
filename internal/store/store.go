@@ -660,21 +660,27 @@ func (s *Store) Untag(id int64, tags []string) (Entry, error) {
 	})
 }
 
-// SetTags makes the given tags the tags of an entry and returns it as it is
-// afterwards: one it had and that is not among them comes off, #secret
-// too. Its #app: and #type: stay, named or not. A #format: tag it has may
-// stay or go. None of these three kinds can be added, as with Tag.
-func (s *Store) SetTags(id int64, tags []string) (Entry, error) {
-	return s.retag(id, func(has []string) ([]string, error) {
-		var want []string
-		for _, t := range has {
-			if Fixed(t) {
-				want = append(want, t)
-			}
+// Retag adds tags to an entry and takes others off, in one step, and returns
+// the entry as it is afterwards. It is the edit of someone who looked at the
+// entry's tags, typed these and deleted those: nothing else is touched, so
+// a tag that came onto the entry meanwhile, which they never saw, stays. A
+// picture can turn #secret that way while its tags are being edited.
+//
+// Adding is as with Tag, except that a tag the entry has by now is no
+// error, whatever it is. Taking off is as with Untag.
+func (s *Store) Retag(id int64, add, off []string) (Entry, error) {
+	plain := func(t string) string { return strings.ToLower(strings.TrimPrefix(strings.TrimSpace(t), "#")) }
+	gone := make([]string, len(off))
+	for i, t := range off {
+		if gone[i] = plain(t); Fixed(gone[i]) {
+			return Entry{}, fmt.Errorf("#%s stays: #app: and #type: can't be taken off", gone[i])
 		}
-		for _, t := range tags {
-			stored := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(t), "#"))
-			if !slices.Contains(has, stored) {
+	}
+	return s.retag(id, func(has []string) ([]string, error) {
+		want := slices.DeleteFunc(has, func(t string) bool { return slices.Contains(gone, t) })
+		for _, t := range add {
+			stored := plain(t)
+			if !slices.Contains(want, stored) {
 				var err error
 				if stored, err = CleanTag(t); err != nil {
 					return nil, err

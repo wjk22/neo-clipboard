@@ -889,46 +889,56 @@ func TestTakingTagsOff(t *testing.T) {
 	}
 }
 
-func TestSetTags(t *testing.T) {
+func TestRetag(t *testing.T) {
 	s, _, _ := open(t)
 	e := add(t, s, New{Content: `{"name": "nclip", "step": 3}`, App: "code", Tags: []string{"invoice", "urgent"}})
-	// What is given is what it has, beside #app: and #type:.
-	e, err := s.SetTags(e.ID, []string{"#urgent", "Done", "done", "#format:json"})
+	// Some go on and some come off, in one step; the rest is not touched.
+	e, err := s.Retag(e.ID, []string{"Done", "#done", "urgent"}, []string{"#invoice", "never-had"})
 	if err != nil || !reflect.DeepEqual(e.Tags, []string{"app:code", "done", "format:json", "type:text", "urgent"}) {
-		t.Fatalf("set: %v %v", e.Tags, err)
+		t.Fatalf("retag: %v %v", e.Tags, err)
 	}
 	if got, _ := s.Get(e.ID); !reflect.DeepEqual(got.Tags, e.Tags) {
 		t.Errorf("stored: %v", got.Tags)
 	}
 	if got := find(t, s, Filter{Query: q(t, "#invoice")}); len(got) != 0 {
-		t.Errorf("still found by the tag that was left out: %v", got)
+		t.Errorf("still found by the tag that was taken off: %v", got)
 	}
-	// A #format: it has not can't be given, nor a tag of two words; and
-	// then nothing changes.
-	for _, bad := range []string{"format:yaml", "two words"} {
-		if _, err := s.SetTags(e.ID, []string{"done", bad}); err == nil {
-			t.Errorf("%q was taken", bad)
+	// A tag that came onto the entry meanwhile is not in what is taken off,
+	// and stays: here #secret, as a picture gets it when it is read.
+	if _, err := s.Tag(e.ID, []string{"secret"}); err != nil {
+		t.Fatal(err)
+	}
+	e, err = s.Retag(e.ID, []string{"paid"}, []string{"done"})
+	if err != nil || !e.Secret() || !reflect.DeepEqual(e.Tags, []string{"app:code", "format:json", "paid", "secret", "type:text", "urgent"}) {
+		t.Errorf("a tag that came meanwhile: %v %v", e.Tags, err)
+	}
+	if got := find(t, s, Filter{Query: q(t, "nclip")}); len(got) != 0 {
+		t.Errorf("the secret's content is found: %v", got)
+	}
+	// #secret and a #format: come off when they are named; nothing to do is no error.
+	e, err = s.Retag(e.ID, nil, []string{"secret", "format:json"})
+	if err != nil || e.Secret() || !reflect.DeepEqual(e.Tags, []string{"app:code", "paid", "type:text", "urgent"}) || len(find(t, s, Filter{Query: q(t, "nclip")})) != 1 {
+		t.Errorf("#secret and #format: off: %v %v", e.Tags, err)
+	}
+	if e, err = s.Retag(e.ID, nil, nil); err != nil || len(e.Tags) != 4 {
+		t.Errorf("nothing to do: %v %v", e.Tags, err)
+	}
+	// What can't be a tag is not added, #app: and #type: don't come off, and
+	// then nothing changes; a tag it has already is no error to add.
+	for _, bad := range [][2][]string{{{"format:yaml"}, nil}, {{"two words"}, {"paid"}}, {{"type:picture"}, nil}, {{"app:word"}, nil},
+		{{"new"}, {"type:text"}}, {nil, {"#app:code"}}} {
+		if _, err := s.Retag(e.ID, bad[0], bad[1]); err == nil {
+			t.Errorf("add %v, take off %v: taken", bad[0], bad[1])
 		}
 	}
 	if got, _ := s.Get(e.ID); !reflect.DeepEqual(got.Tags, e.Tags) {
 		t.Errorf("a refused change changed the tags: %v", got.Tags)
 	}
-	// #app: and #type: stay, named or not, and others of their kind are not added.
-	for _, bad := range []string{"type:picture", "app:word"} {
-		if _, err := s.SetTags(e.ID, []string{bad}); err == nil {
-			t.Errorf("%q was taken", bad)
-		}
+	if e, err = s.Retag(e.ID, []string{"type:text", "paid"}, nil); err != nil || len(e.Tags) != 4 {
+		t.Errorf("adding what it has: %v %v", e.Tags, err)
 	}
-	e, err = s.SetTags(e.ID, []string{"#type:text"})
-	if err != nil || !reflect.DeepEqual(e.Tags, []string{"app:code", "type:text"}) {
-		t.Errorf("set nothing: %v %v", e.Tags, err)
-	}
-	// #secret goes on and comes off this way too.
-	if e, err = s.SetTags(e.ID, []string{"secret"}); err != nil || !e.Secret() || len(find(t, s, Filter{Query: q(t, "nclip")})) != 0 {
-		t.Errorf("set #secret: %v %v", e.Tags, err)
-	}
-	if e, err = s.SetTags(e.ID, nil); err != nil || e.Secret() || len(find(t, s, Filter{Query: q(t, "nclip")})) != 1 {
-		t.Errorf("set none: %v %v", e.Tags, err)
+	if _, err := s.Retag(999, []string{"x"}, nil); !errors.Is(err, ErrNotFound) {
+		t.Errorf("an entry that is not there: %v", err)
 	}
 }
 

@@ -57,7 +57,7 @@ What you type in lower case is the search, with the same words, `#tags`, `@copie
 | **Tab** | switch between one plain line per entry and two columns: the content on two lines (for a picture, its window and size, and below how its text starts), beside it the number in bold, the type, date and time, and the tags. The type word has its colour: picture magenta, link cyan, file blue, secret red. nclip remembers your choice. |
 | **Shift+P** | preview the whole entry in a window beside the popup: text with syntax colouring, a picture at full size. ↑ ↓ go to the previous and next entry, PgUp PgDn scroll, Esc goes back. |
 | **Shift+D** | details: the exact time, the program, the window, the size, a picture's file and the text in it, who copied it, its number and tags |
-| **Shift+T** | its tags: the line that opens has the entry's tags in it. Type more behind them (Tab completes tags you used before), delete the ones that should go, and Enter saves the line as it is. `#secret` comes off this way too; `#app:` and `#type:` are not in the line and stay. Esc changes nothing. |
+| **Shift+T** | its tags: the line that opens has the entry's tags in it. Type more behind them (Tab completes tags you used before), delete the ones that should go, and Enter saves your changes. `#secret` comes off this way too, when you delete it; `#app:` and `#type:` are not in the line and stay. Esc changes nothing. |
 | **Shift+R** | show a secret in full, until the popup closes |
 | **Shift+Tab** | whose copies: all, then each of your personas (see [Who copied](#who-copied)) |
 | **PgUp PgDn, Ctrl+Home, Ctrl+End** | move further |
