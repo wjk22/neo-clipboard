@@ -1382,3 +1382,108 @@ func TestExpire(t *testing.T) {
 		t.Fatalf("expiring an entry that is not kept any more: %d %v", n, err)
 	}
 }
+
+// The history is not the sweep's alone: nclip and nclipd go on working with
+// it while entries are deleted for their age or the trash is emptied. An
+// entry that was picked and then, before its turn came, got #keep or #pin,
+// went to the trash or came back from it, stays. A trigger does that here to
+// the later entries at the moment the first one is deleted, which is after
+// all of them were picked.
+func TestWhatChangedAfterItWasPickedStays(t *testing.T) {
+	s, _, _ := open(t)
+	old := func(n New) Entry {
+		t.Helper()
+		n.At = day.Add(-100 * 24 * time.Hour)
+		return add(t, s, n)
+	}
+	// whenGone has the history do something the moment an entry is deleted.
+	whenGone := func(e Entry, do string, args ...any) {
+		t.Helper()
+		if _, err := s.db.Exec(`DROP TRIGGER IF EXISTS meanwhile`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(fmt.Sprintf(`CREATE TRIGGER meanwhile AFTER DELETE ON entries WHEN old.id = %d BEGIN `+do+` END`, append([]any{e.ID}, args...)...)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	there := func(e Entry, tag string) {
+		t.Helper()
+		got, err := s.Get(e.ID)
+		if err != nil {
+			t.Errorf("an entry that got #%s after it was picked: %v", tag, err)
+		} else if !slices.Contains(got.Tags, tag) {
+			t.Errorf("it has no #%s: %v", tag, got.Tags)
+		}
+	}
+
+	first := old(New{Content: "the first to go"})
+	kept := old(New{Kind: Picture, PNG: []byte("png"), Width: 8, Height: 8})
+	pinned := old(New{Content: "pinned meanwhile"})
+	thrown := old(New{Content: "thrown away meanwhile"})
+	last := old(New{Content: "the last to go"})
+	whenGone(first, `INSERT INTO tags(tag, entry, at) VALUES('%s', %d, 1), ('%s', %d, 1), ('%s', %d, 1);`,
+		KeepTag, kept.ID, PinTag, pinned.ID, trashTag, thrown.ID)
+	if n, err := s.Expire(day.Add(-30 * 24 * time.Hour)); err != nil || n != 2 {
+		t.Fatalf("expiring five entries, three of them changed meanwhile: %d %v", n, err)
+	}
+	there(kept, KeepTag)
+	there(pinned, PinTag)
+	if got := find(t, s, Filter{Trash: true}); !reflect.DeepEqual(got, []int64{thrown.ID}) {
+		t.Errorf("the trash after the round: %v", got)
+	}
+	if _, err := os.Stat(s.Path(kept)); err != nil {
+		t.Errorf("the picture of an entry that stays: %v", err)
+	}
+	for _, e := range []Entry{first, last} {
+		if _, err := s.Get(e.ID); !errors.Is(err, ErrNotFound) {
+			t.Errorf("entry %d was picked and nothing changed, and it is still there: %v", e.ID, err)
+		}
+	}
+
+	// The trash: one entry is restored while it is emptied.
+	a, back, c := old(New{Content: "trash a"}), old(New{Content: "restored meanwhile"}), old(New{Content: "trash c"})
+	for _, e := range []Entry{a, back, c} {
+		if err := s.Trash(e.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	whenGone(a, `DELETE FROM tags WHERE tag = '%s' AND entry = %d;`, trashTag, back.ID)
+	if n, err := s.Empty(time.Time{}); err != nil || n != 3 { // a, c, and the one thrown away above
+		t.Fatalf("emptying the trash while one entry is restored: %d %v", n, err)
+	}
+	if got := find(t, s, Filter{Query: query.Query{Numbers: []int64{back.ID}}}); !reflect.DeepEqual(got, []int64{back.ID}) {
+		t.Errorf("the restored entry: %v", got)
+	}
+
+	// Emptied of what has been there for a while: an entry that was restored
+	// and thrown away again meanwhile has not been.
+	a, again := old(New{Content: "trash d"}), old(New{Content: "thrown away again"})
+	for _, e := range []Entry{a, again} {
+		if err := s.Trash(e.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := time.Now().Add(time.Hour)
+	whenGone(a, `UPDATE tags SET at = %d WHERE tag = '%s' AND entry = %d;`, before.Add(time.Hour).UnixMicro(), trashTag, again.ID)
+	if n, err := s.Empty(before); err != nil || n != 1 {
+		t.Fatalf("emptying the trash of what is old in it: %d %v", n, err)
+	}
+	if got := find(t, s, Filter{Trash: true}); !reflect.DeepEqual(got, []int64{again.ID}) {
+		t.Errorf("the trash afterwards: %v", got)
+	}
+
+	// A delete that someone asked for takes an entry whatever its tags, and
+	// its picture.
+	file := s.Path(kept)
+	for _, e := range []Entry{kept, pinned} {
+		if err := s.Delete(e.ID); err != nil {
+			t.Errorf("deleting entry %d: %v", e.ID, err)
+		}
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Errorf("a deleted picture's file: %v", err)
+	}
+	if err := s.Delete(kept.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("deleting what is gone: %v", err)
+	}
+}

@@ -57,7 +57,7 @@ Then try **→** on a screenshot, `/p` for the pictures alone, a word that is wr
 
 ## How it compares
 
-Checked on 3 December 2026 against each tool's own documentation and source: Ditto 3.25, Windows 11's clipboard history, CopyQ 17.0, Maccy 2.8 and Ortu 2.1. ✓ is yes, – is no, and a cell is empty where the tool's own pages don't say.
+Checked on 3 December 2026 against each tool's own documentation and source: Ditto 3.25, Windows 11's clipboard history, CopyQ 17.0, Maccy 2.8 and Ortu 2.1. ✓ is yes. – is no, which for most cells means that nothing of it is in the tool's documentation or source. A cell is empty where those don't settle it.
 
 | | nclip | Ditto | Win+V | CopyQ | Maccy | Ortu |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -74,7 +74,7 @@ Checked on 3 December 2026 against each tool's own documentation and source: Dit
 
 1. Ditto's switches open, close and paste in its running window; none lists or searches the history.
 2. CopyQ has a real command line on all three systems, with a scripting language behind it. It adds items and reads them by their position; its documentation prints a whole list with a short script.
-3. An AI calls nclip under its own name, and one skill file tells it how. What it stores is marked as its own, and your secrets and the trash don't exist for it. An AI can run CopyQ's command line as anyone can, and other people have written MCP servers for CopyQ and for Maccy; neither project has anything of its own for an AI.
+3. An AI calls nclip under its own name, and one skill file tells it how. What it stores is marked as its own, and your secrets and the trash don't exist for it. That is an agreement with the AI and no wall, as [the manual](docs/manual.md#ai-teammates) says. An AI can run CopyQ's command line as anyone can, and other people have written MCP servers for CopyQ and for Maccy; neither project has anything of its own for an AI.
 4. Windows, CopyQ and Maccy don't record a copy that a password manager marks as confidential. nclip records it, masked. To have a program's copies left out altogether, put it on nclip's ignore list.
 5. Ortu recognises secrets; masking them is a setting that is off by default.
 6. Texts, with the text read from pictures, are in the encrypted file. Pictures are plain PNG files beside it, so you can open them in Explorer.

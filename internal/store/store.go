@@ -865,26 +865,34 @@ func (s *Store) Restore(id int64) error {
 
 // Empty deletes for good what was moved to the trash before a time, picture
 // files included, and returns how many entries that were; with the zero
-// time, all that is in the trash.
+// time, all that is in the trash. What was restored meanwhile stays.
 func (s *Store) Empty(before time.Time) (int, error) {
-	q, args := `SELECT entry FROM tags WHERE tag = ?`, []any{trashTag}
+	in, args := `tags.tag = ?`, []any{trashTag}
 	if !before.IsZero() {
-		q, args = q+` AND at < ?`, append(args, before.UnixMicro())
+		in, args = in+` AND tags.at < ?`, append(args, before.UnixMicro())
 	}
-	return s.deleteAll(q, args...)
+	return s.deleteAll(`EXISTS (SELECT 1 FROM tags WHERE tags.entry = entries.id AND `+in+`)`, args...)
 }
 
 // Expire deletes for good the entries that were copied before a time, and
 // returns how many. Those tagged #keep or #pin stay, whatever their age, and
 // so does the trash: that is emptied by hand.
 func (s *Store) Expire(before time.Time) (int, error) {
-	return s.deleteAll(`SELECT e.id FROM entries e WHERE e.at < ?
-		AND NOT EXISTS (SELECT 1 FROM tags t WHERE t.entry = e.id AND t.tag IN (?, ?, ?))`, before.UnixMilli(), KeepTag, PinTag, trashTag)
+	return s.deleteAll(`entries.at < ?
+		AND NOT EXISTS (SELECT 1 FROM tags WHERE tags.entry = entries.id AND tags.tag IN (?, ?, ?))`,
+		before.UnixMilli(), KeepTag, PinTag, trashTag)
 }
 
-// deleteAll deletes the entries a statement names by their numbers.
-func (s *Store) deleteAll(q string, args ...any) (int, error) {
-	rows, err := s.db.Query(q, args...)
+// deleteAll deletes the entries a condition holds for, the oldest numbers
+// first, and returns how many it deleted.
+//
+// The history is going through them for a while, and nclip and nclipd go on
+// working with it: an entry gets #keep or #pin, or comes back from the
+// trash, after it was picked here. So the condition is asked again for each
+// entry, in the transaction that deletes it, and one it holds for no longer
+// is left alone.
+func (s *Store) deleteAll(where string, args ...any) (int, error) {
+	rows, err := s.db.Query(`SELECT id FROM entries WHERE `+where+` ORDER BY id`, args...)
 	if err != nil {
 		return 0, err
 	}
@@ -902,44 +910,64 @@ func (s *Store) deleteAll(q string, args ...any) (int, error) {
 	}
 	n := 0
 	for _, id := range ids {
-		switch err := s.Delete(id); {
-		case errors.Is(err, ErrNotFound): // deleted meanwhile
-		case err != nil:
+		gone, err := s.deleteIf(id, where, args...)
+		if err != nil {
 			return n, err
-		default:
+		}
+		if gone {
 			n++
 		}
 	}
 	return n, nil
 }
 
-// Delete removes an entry for good, with its picture file.
+// Delete removes an entry for good, with its picture file, whatever its
+// tags.
 func (s *Store) Delete(id int64) error {
-	e, err := s.Get(id)
-	if err != nil {
-		return err
+	gone, err := s.deleteIf(id, `1`)
+	if err == nil && !gone {
+		err = ErrNotFound
 	}
+	return err
+}
+
+// deleteIf removes an entry for good if a condition holds for it, and tells
+// whether it did; it does not for an entry that is not there.
+//
+// The entry's row goes first, and with the condition: the transaction's
+// first statement writes, so it has the history to itself from there on,
+// and the condition is answered by what is in it then. The picture file
+// goes when all of that is committed, and not before: a file is not taken
+// from an entry that stays.
+func (s *Store) deleteIf(id int64, where string, args ...any) (bool, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback()
+	var file sql.NullString
+	err = tx.QueryRow(`DELETE FROM entries WHERE id = ? AND `+where+` RETURNING file`, append([]any{id}, args...)...).Scan(&file)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
 	for _, q := range []string{
 		`DELETE FROM search WHERE rowid = ?`,
 		`DELETE FROM tags WHERE entry = ?`,
-		`DELETE FROM entries WHERE id = ?`,
 	} {
 		if _, err := tx.Exec(q, id); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return err
+		return false, err
 	}
-	if e.File != "" {
-		s.removeFile(s.Path(e))
+	if file.String != "" {
+		s.removeFile(filepath.Join(s.dir, filepath.FromSlash(file.String)))
 	}
-	return nil
+	return true, nil
 }
 
 // removeFile deletes a picture and the date folders it leaves empty.

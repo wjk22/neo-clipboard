@@ -189,7 +189,7 @@ Shells have their own use for `#`, `@` and `!`, so put a backslash in front: `nc
 
 A text that nclip recognises as one of a short list gets a format tag when it is copied: `#format:json`, `#format:yaml`, `#format:diff`, `#format:log`, `#format:go`, `#format:sql` or `#format:shell`. Only when it is sure: most texts get none, and `nclip \#format:json` finds the ones that did.
 
-Two shell notes. Windows PowerShell 5 turns every non-ASCII character into `?` before handing text to another program, so `Müller` arrives as `M?ller`; put `$OutputEncoding = [Text.UTF8Encoding]::new($false)` into your profile. PowerShell 7 and cmd need nothing. And since nclip stores whatever is piped into it, a script that starts `nclip` with an input that stays open makes it wait; close the input for a list: `nclip < NUL` in cmd, `nclip < /dev/null` in bash and zsh. A call with a word, a number, `-l` or `-b` never waits.
+Two shell notes. Windows PowerShell 5 turns every non-ASCII character into `?` before handing text to another program, so `Müller` arrives as `M?ller`; put `$OutputEncoding = [Text.UTF8Encoding]::new($false)` into your profile. PowerShell 7 and cmd need nothing. And since nclip stores whatever is piped into it, a script that starts `nclip` with an input that stays open makes it wait; close the input for a list: `nclip < NUL` in cmd, `nclip < /dev/null` in bash and zsh. A call with a word, a number, `-l`, `-b` or `--trash` never waits.
 
 ## Text in pictures
 
