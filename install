@@ -154,16 +154,21 @@ if [ -n "$installed" ] && [ ! -f "$autostart" ]; then start=no; fi
 if agreed "Start nclip when you log in" "$start"; then start=yes; else start=no; fi
 
 # 3. The folder on the PATH, so that "nclip" is the command in a terminal.
+# Where install runs outside one, over ssh or from a script, its own PATH is
+# not a terminal's: the user's shell is asked, started as a terminal starts it.
+on_path() {
+    case ":$PATH:" in *":$1:"*) return 0 ;; esac
+    theirs=$(timeout 10 "${SHELL:-sh}" -lic 'printf "\n%s\n" "$PATH"' 2> /dev/null < /dev/null | tail -n 1) || theirs=
+    case ":$theirs:" in *":$1:"*) return 0 ;; esac
+    return 1
+}
 path_line=
-case ":$PATH:" in
-    *":$bin:"*) ;;
-    *)
-        rc=$(rc_file)
-        if ! { [ -f "$rc" ] && grep -qF "$mark" "$rc"; } && agreed "$bin is not on your PATH. Add it in $rc" yes; then
-            path_line="export PATH=\"$bin:\$PATH\"  $mark"
-        fi
-        ;;
-esac
+if ! on_path "$bin"; then
+    rc=$(rc_file)
+    if ! { [ -f "$rc" ] && grep -qF "$mark" "$rc"; } && agreed "$bin is not on your PATH. Add it in $rc" yes; then
+        path_line="export PATH=\"$bin:\$PATH\"  $mark"
+    fi
+fi
 
 # 4. What the build needs, and what reads the text in pictures.
 packages=
@@ -323,9 +328,11 @@ if [ -n "$display" ]; then
     else
         say "nclipd is running. What you copy from now on is in the history; it does not start at login."
     fi
-    say "KDE asks you two things, once each. Now: whether nclip may have its hotkey, Ctrl+\`; say OK."
-    say "And the first time you press Enter in the popup: whether nclip may type Ctrl+V for you. Approve,"
-    say "or Enter only copies and you press Ctrl+V yourself."
+    if [ -z "$installed" ]; then
+        say "KDE asks you two things, once each. Now: whether nclip may have its hotkey, Ctrl+\`; say OK."
+        say "And the first time you press Enter in the popup: whether nclip may type Ctrl+V for you. Approve,"
+        say "or Enter only copies and you press Ctrl+V yourself."
+    fi
 elif [ "$start" = yes ]; then
     say "You are not logged in to Plasma here: nclipd starts with your next login."
 else
