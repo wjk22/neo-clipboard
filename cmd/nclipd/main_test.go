@@ -131,22 +131,33 @@ func TestReadingPictures(t *testing.T) {
 	}
 
 	// A computer where Windows has no text recognition for any language can
-	// never read a picture. There a picture is noted as looked at, without
-	// text, and the run says that this is so.
-	later := shot("says: later")
-	none := func([]byte) (string, error) { return "", platform.ErrNoReader }
-	if err := read(s, 0, none); !errors.Is(err, platform.ErrNoReader) {
-		t.Errorf("no recognition: %v", err)
+	// read no picture. There the pictures stay as they are, not looked at
+	// and so kept from AIs, and the run says why and ends at the first one:
+	// it does not go on to the others, which it could not read either.
+	later, one := shot("says: later"), shot("says: one more")
+	asked := 0
+	none := func([]byte) (string, error) { asked++; return "", platform.ErrNoReader }
+	if err := read(s, 0, none); !errors.Is(err, platform.ErrNoReader) || asked != 1 {
+		t.Errorf("no recognition: %v, asked %d times for two pictures", err, asked)
 	}
-	if e, _ := s.Get(later.ID); !e.Read || e.Text != "" {
-		t.Errorf("without any recognition a picture is %+v", e)
-	}
-	one := shot("says: one more")
 	if err := read(s, one.ID, none); !errors.Is(err, platform.ErrNoReader) {
 		t.Errorf("no recognition, one picture: %v", err)
 	}
-	if e, _ := s.Get(one.ID); !e.Read || e.Text != "" {
-		t.Errorf("without any recognition the one picture is %+v", e)
+	for _, id := range []int64{later.ID, one.ID} {
+		if e, _ := s.Get(id); e.Read || e.Text != "" {
+			t.Errorf("without any recognition a picture is %+v", e)
+		}
+	}
+	if forAIs, _ := s.Find(store.Filter{HideSecret: true, HideUnread: true}); len(forAIs) != 5 {
+		t.Errorf("an AI's list has %d pictures, want the five that were read and not the two that wait", len(forAIs))
+	}
+	// Once Windows has a language, the next run reads them.
+	works, order = true, nil
+	if err := read(s, 0, recognize); err != nil {
+		t.Fatal(err)
+	}
+	if e, _ := s.Get(later.ID); !e.Read || e.Text != "later" || strings.Join(order, " | ") != "says: one more | says: later" {
+		t.Errorf("read once there is a language: %+v, asked for %v", e, order)
 	}
 	// A text entry is no picture to read, and an entry that is gone neither.
 	note, _ := s.Add(store.New{At: time.Now(), Kind: store.Text, Copier: "wojtek", Content: "a note"})

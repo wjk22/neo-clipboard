@@ -155,12 +155,11 @@ func reading(home string, args []string) int {
 // and until one reads it, it is kept from AIs. What is written to the log
 // names the picture by its number and never says what is in it.
 //
-// On a computer where Windows has no text recognition for any language, the
-// pictures are noted as looked at, without text, and ErrNoReader is returned
-// at the end; see app.ReadPicture. For the one picture named, an error says
-// that it was not read.
+// On a computer where Windows has no text recognition for any language, no
+// picture can be read, and the run ends at the first one with ErrNoReader:
+// the pictures stay as they are, and a later run reads them once Windows has
+// a language. For the one picture named, an error says that it was not read.
 func read(s *store.Store, only int64, recognize func(png []byte) (string, error)) error {
-	var noReader error
 	for before := int64(0); ; {
 		e, found, err := s.Unread(before)
 		if only != 0 {
@@ -174,13 +173,11 @@ func read(s *store.Store, only int64, recognize func(png []byte) (string, error)
 			return err
 		}
 		if !found {
-			return noReader
+			return nil
 		}
 		_, err = app.ReadPicture(s, e, recognize)
 		switch {
-		case errors.Is(err, app.ErrNoReader):
-			noReader = err
-		case errors.Is(err, platform.ErrUnsupported):
+		case errors.Is(err, app.ErrNoReader), errors.Is(err, platform.ErrUnsupported):
 			return err
 		case errors.Is(err, store.ErrNotFound): // deleted meanwhile
 		case err != nil && only != 0:
@@ -190,7 +187,7 @@ func read(s *store.Store, only int64, recognize func(png []byte) (string, error)
 			before = e.ID // on to the older ones
 		}
 		if only != 0 {
-			return noReader
+			return nil
 		}
 	}
 }

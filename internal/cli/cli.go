@@ -491,7 +491,7 @@ func (r *run) settled(s *store.Store, e store.Entry) (store.Entry, error) {
 		return e, nil
 	}
 	read, err := app.ReadPicture(s, e, r.ReadText)
-	if err != nil && !errors.Is(err, app.ErrNoReader) {
+	if err != nil {
 		return store.Entry{}, fmt.Errorf("entry %s is a picture that could not be read, and a picture is not for AIs until it was: %w", store.Number(e.ID), err)
 	}
 	return read, nil
@@ -599,11 +599,7 @@ func (r *run) print(text string) int {
 func (r *run) written(s *store.Store, e store.Entry, shown bool) int {
 	if !e.Read {
 		read, err := app.ReadPicture(s, e, r.ReadText)
-		switch {
-		case errors.Is(err, app.ErrNoReader) && !shown:
-			fmt.Fprintln(r.Stderr, "nclip:", err)
-		case errors.Is(err, app.ErrNoReader):
-		case err != nil && !shown:
+		if err != nil && !shown {
 			return r.fail(fmt.Errorf("entry %s was not read: %w", store.Number(e.ID), err))
 		}
 		e = read

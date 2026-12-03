@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf16"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -132,6 +133,8 @@ type Desk struct {
 	mu      sync.Mutex
 	tip     string
 	paused  bool
+	title   string // of a message the icon is to show once it is in the tray
+	message string
 	inTray  bool
 	icons   [2]uintptr // recording, paused
 	created uint32     // the message that says the taskbar is new
@@ -354,6 +357,18 @@ func (d *Desk) register(hwnd uintptr) error {
 	return nil
 }
 
+// Notify has Windows show a message of nclip's at the tray icon, once. It
+// may be called from anywhere, and before the icon is there: the message
+// waits for it.
+func (d *Desk) Notify(title, message string) {
+	d.mu.Lock()
+	d.title, d.message = title, message
+	d.mu.Unlock()
+	if hwnd := d.hwnd.Load(); hwnd != 0 {
+		pPostMessageW.Call(hwnd, wmRefresh, 0, 0)
+	}
+}
+
 // tray puts the icon into the tray, or brings it up to date.
 func (d *Desk) tray(hwnd uintptr) {
 	d.mu.Lock()
@@ -377,12 +392,19 @@ func (d *Desk) tray(hwnd uintptr) {
 		tip = append(tip[:len(n.tip)-1], 0)
 	}
 	copy(n.tip[:], tip)
+	if d.message != "" {
+		n.flags |= 0x10 // NIF_INFO
+		n.infoFlags = 1 // NIIF_INFO
+		copy(n.infoTitle[:len(n.infoTitle)-1], utf16.Encode([]rune(d.title)))
+		copy(n.info[:len(n.info)-1], utf16.Encode([]rune(d.message)))
+	}
 	action := uintptr(1) // NIM_MODIFY
 	if !d.inTray {
 		action = 0 // NIM_ADD
 	}
 	if ok, _, _ := pShellNotifyIconW.Call(action, uintptr(unsafe.Pointer(&n))); ok != 0 {
 		d.inTray = true
+		d.title, d.message = "", ""
 		return
 	}
 	// Right after login the taskbar may not be there yet.

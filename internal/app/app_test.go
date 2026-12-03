@@ -46,6 +46,14 @@ func TestConfigAndState(t *testing.T) {
 	if s := LoadState(dir); !reflect.DeepEqual(s, state) {
 		t.Errorf("remembered: %+v", s)
 	}
+	// That pictures stay private is said once, and what the popup
+	// remembered stays beside it.
+	first, err := FirstNoReader(dir)
+	again, _ := FirstNoReader(dir)
+	state.ToldNoReader = true
+	if s := LoadState(dir); err != nil || !first || again || !reflect.DeepEqual(s, state) {
+		t.Errorf("told once: first %v, again %v, %v, remembered %+v", first, again, err, s)
+	}
 	// What an earlier nclip remembered of the preview, a place for each
 	// screen, is not read as a place of this one.
 	os.WriteFile(filepath.Join(dir, "state.json"), []byte(`{"view": "columns", "preview": {"\\\\.\\DISPLAY1": {"screen": "\\\\.\\DISPLAY1", "x": 5, "y": 6, "width": 700, "height": 500}}}`), 0o600)

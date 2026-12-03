@@ -34,14 +34,15 @@ import (
 // back waiting for its next event. Placing the preview's window is such a
 // thing; what is done to that window goes one after the other, in moves.
 type daemon struct {
-	home   string
-	store  *store.Store
-	desk   *platform.Desk
-	seen   echo
-	paused atomic.Bool
-	fonts  chan struct{} // closed when the fonts are read
-	unread chan struct{} // gets a token when a picture was stored: its text is to be read
-	drawn  chan struct{} // gets a token with every frame drawn
+	home    string
+	store   *store.Store
+	desk    *platform.Desk
+	seen    echo
+	paused  atomic.Bool
+	fonts   chan struct{} // closed when the fonts are read
+	unread  chan struct{} // gets a token when a picture was stored: its text is to be read
+	waiting atomic.Bool   // pictures wait for Windows to have a language to read them in
+	drawn   chan struct{} // gets a token with every frame drawn
 
 	mu      sync.Mutex // guards what follows
 	model   *popup.Model
@@ -126,7 +127,6 @@ func run(home string, s *store.Store) error {
 	// The pictures that are in the history already are read first.
 	d.unread = make(chan struct{}, 1)
 	d.unread <- struct{}{}
-	go d.reader()
 	d.moves.wake = make(chan struct{}, 1)
 	go d.moves.run()
 	d.model = &popup.Model{Store: s, Now: time.Now, Columns: state.View == "columns", Persona: state.Persona, Active: cfg.Active}
@@ -154,6 +154,7 @@ func run(home string, s *store.Store) error {
 	}()
 
 	d.desk = &platform.Desk{MaxText: store.MaxText, Copied: d.copied, Open: d.toggle, Menu: d.menu, Trouble: func(what string) { log.Print(what) }}
+	go d.reader()
 	if hotkey, err := platform.ParseHotkey(cfg.Hotkey); err != nil {
 		log.Print("no hotkey: ", err)
 	} else {
@@ -213,18 +214,49 @@ func (d *daemon) copied(c platform.Copy) {
 // Windows gives the processor only when nothing else wants it: reading a
 // picture is work, and neither copying nor anything else on the computer is
 // to wait for it. That run reads one picture after the other and ends.
+//
+// Where Windows has no language to read text in, that run ends at once and
+// the pictures stay unread: kept from AIs, and pasted as a secret is. The
+// log says so once per start, and the user is told once, ever. Nothing is
+// tried over and over: the next run comes with the next picture copied,
+// with the next time the popup opens, and with the next start, and it reads
+// them all once Windows has a language.
 func (d *daemon) reader() {
 	told := false
 	for range d.unread {
 		err := readRun(0x00000040 /* IDLE_PRIORITY_CLASS */)
+		d.waiting.Store(errors.Is(err, app.ErrNoReader))
 		switch {
-		case errors.Is(err, app.ErrNoReader) && !told:
-			log.Print("pictures are kept without their text: ", err)
-			told = true
 		case errors.Is(err, app.ErrNoReader):
+			if !told {
+				log.Print("pictures are not read and stay private: ", err)
+				told = true
+			}
+			d.tellNoReader()
 		case err != nil:
 			log.Print("reading text in pictures: ", err)
 		}
+	}
+}
+
+// What the user is told, once, where Windows can read no text in pictures.
+const (
+	noReaderTitle = "nclip keeps your pictures private"
+	noReaderText  = "Windows has no language for reading text in pictures yet, so nclip can't tell whether one shows a password. " +
+		"Until then no picture goes to an AI. Add a language in Settings, Time & language, and they are read."
+)
+
+// tellNoReader shows that message, unless it was shown before on this
+// computer.
+func (d *daemon) tellNoReader() {
+	d.mu.Lock() // the popup saves into the same file
+	first, err := app.FirstNoReader(d.home)
+	d.mu.Unlock()
+	if err != nil {
+		log.Print("that pictures stay private was not shown: ", err)
+	}
+	if first {
+		d.desk.Notify(noReaderTitle, noReaderText)
 	}
 }
 
@@ -286,8 +318,10 @@ func (d *daemon) save() {
 	if d.model.Columns {
 		view = "columns"
 	}
-	preview := app.Place{Moved: d.place.Moved, DX: d.place.Offset.X, DY: d.place.Offset.Y, Width: d.place.Size.X, Height: d.place.Size.Y}
-	if err := app.SaveState(d.home, app.State{View: view, Persona: d.model.Persona, Preview: preview}); err != nil {
+	state := app.LoadState(d.home) // what else is remembered there stays
+	state.View, state.Persona = view, d.model.Persona
+	state.Preview = app.Place{Moved: d.place.Moved, DX: d.place.Offset.X, DY: d.place.Offset.Y, Width: d.place.Size.X, Height: d.place.Size.Y}
+	if err := app.SaveState(d.home, state); err != nil {
 		log.Print("the popup's view was not remembered: ", err)
 	}
 }
@@ -326,6 +360,14 @@ func (d *daemon) toggle() {
 	if time.Since(d.lost) < 300*time.Millisecond || d.pasting {
 		d.mu.Unlock()
 		return
+	}
+	if d.waiting.Load() {
+		// Pictures wait for Windows to have a language to read them in:
+		// this is a moment to see whether it has one now.
+		select {
+		case d.unread <- struct{}{}:
+		default:
+		}
 	}
 	cfg := app.LoadConfig(d.home)
 	dark := platform.DarkMode()

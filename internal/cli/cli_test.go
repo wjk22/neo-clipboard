@@ -908,17 +908,31 @@ func TestPicturesNotReadYetAndAIs(t *testing.T) {
 	}
 
 	// On a computer where Windows has no text recognition at all, no picture
-	// can ever be read. There a picture counts as looked at, without text,
-	// and an AI gets it.
+	// can be read, and nobody knows what is written in one. There a picture
+	// stays unread: an AI gets it by no way, and is told why. A person gets
+	// the picture, and for its text is told why there is none.
 	shot("says: nobody reads this", "Photo") // 6
 	none := call{as: "kowalski", noReader: true}
-	if out := w.ok(none, "get", "6"); out != "says: nobody reads this" || unread(6) {
-		t.Errorf("an AI's get without any recognition: %q, unread %v", out, unread(6))
+	for _, args := range [][]string{{"get", "6"}, {"0x6"}, {"-b", "0x6"}, {"get", "--text", "6"}, {"-l"}, {"-l", "--image"}, {"get", "last"}, {"tag", "6", "#mine"}} {
+		code, out, errOut := w.run(none, args...)
+		if code != 1 || out != "" || !strings.Contains(errOut, "entry 00006 is a picture that could not be read") || !strings.Contains(errOut, "no text recognition") {
+			t.Errorf("an AI running %v without any recognition: exit %d, %q, %q", args, code, out, errOut)
+		}
 	}
-	shot("says: nor this", "Photo") // 7
-	code, out, errOut := w.run(call{noReader: true}, "get", "--text", "7")
-	if code != 0 || out != "" || !strings.Contains(errOut, "no text recognition") || unread(7) {
-		t.Errorf("a person's get --text without any recognition: exit %d, %q, %q", code, out, errOut)
+	if out := w.ok(none, "-v", "#type:picture"); strings.Contains(out, "00006") || !unread(6) {
+		t.Errorf("an AI's list without any recognition: %q, unread %v", out, unread(6))
+	}
+	person := call{noReader: true}
+	code, out, errOut := w.run(person, "get", "--text", "6")
+	if code != 1 || out != "" || !strings.Contains(errOut, "entry 00006 was not read") || !strings.Contains(errOut, "no text recognition") || !unread(6) {
+		t.Errorf("a person's get --text without any recognition: exit %d, %q, %q, unread %v", code, out, errOut, unread(6))
+	}
+	if out := w.ok(person, "get", "6"); out != "says: nobody reads this" || !unread(6) {
+		t.Errorf("a person's get of the picture without any recognition: %q, unread %v", out, unread(6))
+	}
+	// Once Windows has a language, it is read when an AI asks for it.
+	if out := w.ok(ai, "0x6"); out != "says: nobody reads this" || unread(6) {
+		t.Errorf("an AI's get once there is a language: %q, unread %v", out, unread(6))
 	}
 }
 

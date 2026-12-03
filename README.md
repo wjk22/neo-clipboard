@@ -146,7 +146,9 @@ nclip reads what is written in every picture you copy, with the text recognition
 - **`nclip 0x3f` prints it** on the terminal, and `nclip --text 0x3f` into a pipe or a file too. `nclip -l --text` is the text of the newest picture. With `--text`, a picture without text prints nothing.
 - **A secret stays one.** A screenshot of a password or a key is tagged `#secret` like a copied one (see [Secrets](#secrets)).
 
-The text is kept in the encrypted history with everything else. It is as good as Windows' recognition: text on the screen reads well and small text is enlarged first, while a line cut in half, handwriting or a photo may come out wrong. A picture Windows fails on stays unread and is tried again when the next picture is copied and when nclipd starts. Where Windows has no language to recognise text in (Settings, Time & language, Language & region, a language's options), no picture can be read: pictures are kept without text, `nclipd.log` says why, and they are not read later when a language is added.
+The text is kept in the encrypted history with everything else. It is as good as Windows' recognition: text on the screen reads well and small text is enlarged first, while a line cut in half, handwriting or a photo may come out wrong. A picture Windows fails on stays unread and is tried again when the next picture is copied and when nclipd starts.
+
+Windows brings the recognition for the language it was installed in, and each language you add brings its own; nclip reads in all of them and starts with yours. Should Windows have none at all, no picture can be read. Your pictures are kept all the same and stay unread, which also keeps them private: no AI gets one, and a pasted one stays out of other clipboard histories. nclip tells you so once, in a notification, and `nclipd.log` says why. Add a language (Settings, Time & language, Language & region) and the pictures are read: with the next picture you copy, the next time the popup opens, or when nclipd starts.
 
 ## WSL
 
@@ -200,7 +202,7 @@ nclip is made to share with the AIs you work with. You say "look at nclip 3f" or
 
 **They never see your secrets.** For a caller with `NCLIP_AS` or `--as`, a `#secret` entry does not exist: it is in no list and no search, asked for by its number nclip answers only that the entry is secret, `-l` passes over it, and the recovery words are not theirs to ask for. The skill tells them to stop there.
 
-A picture can be a secret without anyone knowing it yet: what makes it one is written in it. So a picture that has not been read is kept from them too. It is in none of their lists and searches, and when one of them asks for it by its number or with `-l`, nclip reads it first and decides then. A picture Windows fails to read is not given to them. The one exception is a computer where Windows can read no text at all: there a picture counts as read, without text, or no AI would ever get a picture.
+A picture can be a secret without anyone knowing it yet: what makes it one is written in it. So a picture that has not been read is kept from them too. It is in none of their lists and searches, and when one of them asks for it by its number or with `-l`, nclip reads it first and decides then. A picture Windows fails to read is not given to them. That goes for a computer where Windows can read no text at all, too: there no picture reaches an AI until Windows has a language to read it in.
 
 To be clear about what that is: an agreement with the AI, not a wall. Windows does not enforce it. A program running as you can call nclip without `NCLIP_AS`, and can read the key and the picture files, which are plain PNG files in `images\`, just as you can. And it is as good as the recognition: a password that nclip does not take for one, or that Windows misreads in a picture, is not tagged, and an AI can get it. For AIs that follow their instructions, it keeps the passwords nclip recognises out of their context.
 

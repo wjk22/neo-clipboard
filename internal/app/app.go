@@ -118,6 +118,9 @@ type State struct {
 	Persona string `json:"persona"`
 	// Preview is what is remembered of the preview's window.
 	Preview Place `json:"preview"`
+	// ToldNoReader: the user was told, once, that pictures stay private
+	// because Windows has no language to read them in.
+	ToldNoReader bool `json:"told_no_reader,omitempty"`
 }
 
 // Place is where the preview's window was left by hand: its corner, counted
@@ -145,6 +148,22 @@ func LoadState(dir string) State {
 	}
 	s.Persona = CleanName(s.Persona)
 	return s
+}
+
+// FirstNoReader says whether this is the first time that the user is to be
+// told that pictures stay private, because Windows has no language to read
+// them in; and remembers that they were told. If that can't be remembered,
+// it is not the first time: better never said than at every start.
+func FirstNoReader(dir string) (bool, error) {
+	s := LoadState(dir)
+	if s.ToldNoReader {
+		return false, nil
+	}
+	s.ToldNoReader = true
+	if err := SaveState(dir, s); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // SaveState remembers the popup's view and persona, and where its preview
@@ -292,12 +311,13 @@ var ErrNoReader = platform.ErrNoReader
 //
 // A picture that can't be read stays one that was not looked at: it is
 // tried again another time, and until then it is kept from AIs, as a
-// picture is that nobody has read yet. Two cases are different, because
-// trying again can never help. A picture whose file is gone has nothing
-// left to read, or to give to anyone: it is noted as looked at, without
-// text. And on a computer where Windows has no text recognition at all, no
-// picture can ever be read: there too it is noted as looked at, without
-// text, and ErrNoReader comes back with it to say why it has none.
+// picture is that nobody has read yet. That holds on a computer where
+// Windows has no text recognition at all, too: nobody knows what is written
+// in a picture there, so it stays unread, ErrNoReader says why, and it is
+// read once Windows has a language to read it in. One case is different,
+// because trying again can never help: a picture whose file is gone has
+// nothing left to read, or to give to anyone, and is noted as looked at,
+// without text.
 func ReadPicture(s *store.Store, e store.Entry, recognize func(png []byte) (string, error)) (store.Entry, error) {
 	if e.Kind != store.Picture || e.Read {
 		return e, nil
@@ -310,16 +330,8 @@ func ReadPicture(s *store.Store, e store.Entry, recognize func(png []byte) (stri
 		return e, err
 	}
 	text, err := recognize(png)
-	none := errors.Is(err, ErrNoReader)
-	if err != nil && !none {
-		return e, err
-	}
-	read, err := s.SetText(e.ID, text)
 	if err != nil {
 		return e, err
 	}
-	if none {
-		return read, ErrNoReader
-	}
-	return read, nil
+	return s.SetText(e.ID, text)
 }
