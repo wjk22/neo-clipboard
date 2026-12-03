@@ -191,6 +191,13 @@ func TestParseHotkey(t *testing.T) {
 			t.Errorf("%q: %+v, %v", in, got, err)
 		}
 	}
+	// However it was typed, it is written one way, which reads as the same.
+	for in, want := range map[string]string{"ctrl + alt + v": "Ctrl+Alt+V", "control+`": "Ctrl+`", "shift+WIN+c": "Shift+Win+C", "alt+space": "Alt+Space", "f9": "F9", "ctrl+alt+f12": "Ctrl+Alt+F12"} {
+		h, _ := ParseHotkey(in)
+		if again, err := ParseHotkey(h.String()); h.String() != want || err != nil || again != h {
+			t.Errorf("%q is written %q, which reads as %+v, %v", in, h.String(), again, err)
+		}
+	}
 	// What is no hotkey leaves nothing that could be taken for one: a key
 	// alone would be taken from every program's typing.
 	for _, in := range []string{"", "V", "Shift+V", "Space", "`", "F", "Ctrl+F25", "Ctrl+F0", "Ctrl+", "Ctrl+Enter", "Hyper+V", "Ctrl+V+Alt", "Ctrl+ab"} {

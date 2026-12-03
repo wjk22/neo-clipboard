@@ -59,6 +59,18 @@ type Page struct {
 	renaming string // the persona that gets a new name; none for a new persona
 }
 
+// Label is what the open line sets, to stand before it.
+func (p *Page) Label() string {
+	switch row := p.Row(); {
+	case row.Is == SetPersona:
+		return "rename @" + row.Persona
+	case row.Is == SetNewPersona:
+		return "new persona"
+	default:
+		return strings.ToLower(row.Name)
+	}
+}
+
 // back is Esc on the page: it closes the line, or puts the recovery words
 // away, and reports whether nothing of the kind was open, so that the page
 // itself is left.
@@ -204,7 +216,7 @@ func (m *Model) SettingsCommand(letter rune) {
 	p := &m.Set
 	if row := p.Row(); letter == 'R' && !p.Editing && row.Is == SetPersona {
 		m.Note = ""
-		p.Editing, p.Asks, p.Edit, p.renaming = true, "new name for @"+row.Persona, row.Persona, row.Persona
+		p.Editing, p.Asks, p.Edit, p.renaming = true, "its new name", row.Persona, row.Persona
 	}
 }
 
@@ -225,13 +237,13 @@ func (m *Model) SettingsEnter() {
 			c.Active = row.Persona
 			m.save(c)
 		case SetNewPersona:
-			p.Editing, p.Asks, p.Edit, p.renaming = true, "name of the new persona", "", ""
+			p.Editing, p.Asks, p.Edit, p.renaming = true, "its name, like wojtek-work", "", ""
 		case SetHotkey:
-			p.Editing, p.Asks, p.Edit = true, "hotkey, like Ctrl+` or Ctrl+Alt+V", c.Hotkey
+			p.Editing, p.Asks, p.Edit = true, "like ctrl+` or ctrl+alt+v", c.Hotkey
 		case SetIgnore:
-			p.Editing, p.Asks, p.Edit = true, "programs as their #app: tags name them, like keepassxc, 1password", strings.Join(c.Ignore, ", ")
+			p.Editing, p.Asks, p.Edit = true, "programs as their #app: tags name them, like keepassxc, 1password; nothing for none", strings.Join(c.Ignore, ", ")
 		case SetKeep:
-			p.Editing, p.Asks, p.Edit = true, "days to keep an entry; nothing for forever", ""
+			p.Editing, p.Asks, p.Edit = true, "days, like 90; nothing for forever", ""
 			if c.KeepDays > 0 {
 				p.Edit = strconv.Itoa(c.KeepDays)
 			}

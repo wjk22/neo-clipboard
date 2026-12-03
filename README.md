@@ -41,7 +41,7 @@ That builds `nclip.exe` and `nclipd.exe`, copies them to `%LOCALAPPDATA%\Program
 
 From bash or zsh (Git Bash, MSYS), run `./install.cmd` or `cmd //c install`: a plain `install` there is the Unix tool of the same name.
 
-To update: `git pull`, then `install` again. To remove: `install -Uninstall`; your history stays.
+To update: `git pull`, then `install` again; if you switched Start with Windows off in the [settings](#settings), it stays off. To remove: `install -Uninstall`; your history stays.
 
 On a computer with WSL, install ends with a note: the lines for your shell there that are described under [WSL](#wsl), with the place of your `nclip.exe` filled in. It asks your shell in WSL whether it has an `nclip` function already, and then says nothing. It writes nothing into WSL itself.
 
@@ -93,7 +93,7 @@ The popup follows Windows' dark or light setting.
 | | |
 | --- | --- |
 | **Personas** | Enter makes one the default: what you copy is recorded for it. **Shift+R** renames it, and its copies go along. **Del** takes it out of the switch; its copies keep their label and `@name` still finds them. **Ctrl+↑ Ctrl+↓** set the order Shift+Tab goes through. "+ New persona" makes one. One persona always stays. |
-| **Hotkey** | **Ctrl+`** by default. `Ctrl`, `Alt`, `Shift` and `Win` with a letter, a digit, `F1`–`F24` or `Space`, written as `Ctrl+Alt+V`. The `` ` `` is the key left of the 1, whatever your keyboard prints on it. A plain key, or one with Shift only, is a key you type and is refused (function keys are the exception). The new hotkey counts at once; if another program holds it already, the page says so and the old one stays. Ctrl+` is also the terminal key in VS Code and Windows Terminal; while nclipd runs, it is nclip's. |
+| **Hotkey** | **Ctrl+`** by default. `Ctrl`, `Alt`, `Shift` and `Win` with a letter, a digit, `F1`–`F24` or `Space`, typed as `ctrl+alt+v`. The `` ` `` is the key left of the 1, whatever your keyboard prints on it. A plain key, or one with Shift only, is a key you type and is refused (function keys are the exception). The new hotkey counts at once; if another program holds it already, the page says so and the old one stays. Ctrl+` is also the terminal key in VS Code and Windows Terminal; while nclipd runs, it is nclip's. |
 | **Start with Windows** | on or off |
 | **Apps to ignore** | programs whose copies are not recorded, by the name in their `#app:` tag, with commas between: `keepassxc, 1password` |
 | **Keep history** | forever by default, or a number of days. Entries older than that are deleted for good, within the hour; pinned ones stay, and so does what is in the trash. |

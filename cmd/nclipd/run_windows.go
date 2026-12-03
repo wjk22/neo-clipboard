@@ -312,6 +312,7 @@ func (d *daemon) configure(c app.Config) error {
 	if err != nil {
 		return err
 	}
+	c.Hotkey = hotkey.String() // however it was typed
 	if err := app.SaveConfig(d.home, c); err != nil {
 		return err
 	}

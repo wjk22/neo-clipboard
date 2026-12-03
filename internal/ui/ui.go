@@ -584,7 +584,12 @@ func (u *UI) top(gtx C) D {
 				case m.Mode == popup.Tagging:
 					return u.tagLine(gtx)
 				case m.Mode == popup.Settings && m.Set.Editing:
-					return u.field(gtx, &u.value, m.Set.Asks, "")
+					return layout.Flex{Alignment: layout.Baseline}.Layout(gtx,
+						layout.Rigid(func(gtx C) D {
+							return t.label(gtx, m.Set.Label()+"   ", sizeSearch, t.Pal.Muted, face, 1)
+						}),
+						layout.Flexed(1, func(gtx C) D { return u.field(gtx, &u.value, m.Set.Asks, "") }),
+					)
 				case m.Mode == popup.Settings:
 					return t.label(gtx, "Settings", sizeSearch, t.Pal.Text, face, 1)
 				}

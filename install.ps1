@@ -214,6 +214,10 @@ try {
 } finally { Pop-Location }
 
 Stop-Watcher
+# An update leaves Start with Windows as the settings page has it: where
+# nclipd was installed already and Windows does not start it, it was switched
+# off there.
+$startsOff = (Test-Path -LiteralPath $Watcher) -and -not (Get-ItemProperty -Path $RunKey -Name 'nclip' -ErrorAction SilentlyContinue)
 New-Item -ItemType Directory -Force -Path $Target | Out-Null
 foreach ($name in 'nclip.exe', 'nclipd.exe') {
     Copy-Item -LiteralPath (Join-Path $builds $name) -Destination (Join-Path $Target $name) -Force
@@ -222,7 +226,7 @@ foreach ($name in 'LICENSE', 'README.md') {
     Copy-Item -LiteralPath (Join-Path $Clone $name) -Destination (Join-Path $Target $name) -Force
 }
 Set-UserPath $Target $true
-Set-ItemProperty -Path $RunKey -Name 'nclip' -Value ('"{0}"' -f $Watcher)
+if (-not $startsOff) { Set-ItemProperty -Path $RunKey -Name 'nclip' -Value ('"{0}"' -f $Watcher) }
 Start-Process -FilePath $Watcher
 
 Write-Host ('nclip {0} is installed in {1}.' -f $version, $Target)

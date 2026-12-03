@@ -237,6 +237,23 @@ func ParseHotkey(s string) (Hotkey, error) {
 	return h, nil
 }
 
+// String is the hotkey as config.json writes it: "Ctrl+Alt+V".
+func (h Hotkey) String() string {
+	s := ""
+	for _, held := range []struct {
+		is   bool
+		name string
+	}{{h.Ctrl, "Ctrl"}, {h.Alt, "Alt"}, {h.Shift, "Shift"}, {h.Win, "Win"}} {
+		if held.is {
+			s += held.name + "+"
+		}
+	}
+	if h.Key == "SPACE" {
+		return s + "Space"
+	}
+	return s + h.Key
+}
+
 // functionKey is the number of a function key, 1 to 24, or 0.
 func functionKey(digits string) int {
 	n := 0
