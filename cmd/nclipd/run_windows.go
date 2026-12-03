@@ -53,7 +53,7 @@ type daemon struct {
 	uses    int            // counts the popup's uses; what was asked of the window for an earlier one is dropped
 	focused bool           // the popup has the keyboard
 	pasting bool           // an entry is on its way into the window the popup was called from
-	reads   map[int64]bool // the pictures that are being read for Shift+Enter
+	reads   map[int64]asked // the pictures that are being read for Shift+Enter
 	target  uintptr        // the window the popup was called from: where Enter pastes
 	lost    time.Time      // when the popup went away because another window was clicked
 	asked   time.Time      // when the popup was first asked for, to say how long its window took
@@ -397,12 +397,20 @@ func (d *daemon) paste(e store.Entry) {
 // Shift+Enter.
 const readingNote = "Reading the picture's text …"
 
+// asked is where the popup was when Shift+Enter last asked for the text of
+// a picture that is still being read.
+type asked struct {
+	uses int
+	spot popup.Spot
+}
+
 // pasteText is called by the popup for Shift+Enter: of a picture, what is
 // written in it is pasted, as a text and as safely as Enter pastes. Any other
 // entry is pasted as Enter does. A picture that was not looked at yet is
 // read right now, and its text is pasted when that is done, if the popup is
 // still where it was then: the same search, the same picture selected, the
-// same view. d.mu is held.
+// same view. Shift+Enter again meanwhile does not read it a second time; it
+// is the popup of that last asking that counts. d.mu is held.
 func (d *daemon) pasteText(e store.Entry) {
 	if !d.shown || d.pasting {
 		return
@@ -418,25 +426,26 @@ func (d *daemon) pasteText(e store.Entry) {
 		d.model.Note = "There is no text in this picture."
 	case errors.Is(err, errNoText):
 		d.model.Note = readingNote
-		if d.reads[e.ID] {
-			return // asked for a moment ago, and on its way
-		}
+		_, running := d.reads[e.ID]
 		if d.reads == nil {
-			d.reads = map[int64]bool{}
+			d.reads = map[int64]asked{}
 		}
-		d.reads[e.ID] = true
-		uses, spot := d.uses, d.model.Spot()
+		d.reads[e.ID] = asked{d.uses, d.model.Spot()}
+		if running {
+			return // asked for a moment ago, and on its way: it is read once
+		}
 		go func() {
 			err := readRun(0, store.Number(e.ID))
 			read, got := d.store.Get(e.ID)
 			d.mu.Lock()
 			defer d.redraw() // after the lock is let go
 			defer d.mu.Unlock()
+			last := d.reads[e.ID]
 			delete(d.reads, e.ID)
 			if got == nil {
 				d.model.Replace(read)
 			}
-			if !d.shown || d.uses != uses || d.model.Spot() != spot {
+			if !d.shown || d.uses != last.uses || d.model.Spot() != last.spot {
 				// The popup has gone on to something else: nothing is pasted.
 				if d.model.Note == readingNote {
 					d.model.Note = ""
