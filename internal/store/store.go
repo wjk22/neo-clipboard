@@ -31,7 +31,9 @@ import (
 	"github.com/wjk22/neo-clipboard/internal/secret"
 )
 
-// The kinds of entry, shown as a word and stored as a #type: tag.
+// The kinds of entry, shown as a word and stored as a #type: tag. Beside it
+// an entry has the #app: tag of the program it was copied from, and a text
+// whose format is plain to see has a #format: tag.
 const (
 	Text    = "text"
 	Picture = "picture"
@@ -46,7 +48,7 @@ const SecretTag = "secret"
 const (
 	dbName    = "history.db"
 	imagesDir = "images"
-	schema    = 1
+	schema    = 2
 )
 
 var (
@@ -65,6 +67,8 @@ type Entry struct {
 	App     string // the program that owned the clipboard
 	Title   string // the title of the window in front
 	Content string // the text, the URL, or the paths one per line; empty for a picture
+	Text    string // what is written in a picture, as it was read off it
+	Read    bool   // a picture was looked at for its text; one without any has none
 	Lines   int
 	File    string // a picture's file, relative to the history's folder, with slashes
 	Width   int
@@ -174,6 +178,14 @@ func (s *Store) init() error {
 		return nil
 	case version > schema:
 		return fmt.Errorf("this history was written by a newer nclip (format %d, this one knows %d)", version, schema)
+	case version == 1:
+		// Format 2 has the text of pictures.
+		_, err := s.db.Exec(`
+			BEGIN IMMEDIATE;
+			ALTER TABLE entries ADD COLUMN text TEXT;
+			PRAGMA user_version=2;
+			COMMIT`)
+		return err
 	}
 	_, err := s.db.Exec(`
 		BEGIN IMMEDIATE;
@@ -189,7 +201,8 @@ func (s *Store) init() error {
 			file    TEXT,
 			width   INTEGER NOT NULL DEFAULT 0,
 			height  INTEGER NOT NULL DEFAULT 0,
-			hash    BLOB NOT NULL                      -- SHA-256 of the content: finds earlier copies, for their tags
+			hash    BLOB NOT NULL,                     -- SHA-256 of the content: finds earlier copies, for their tags
+			text    TEXT                               -- what is written in a picture; NULL until it was looked at
 		);
 		CREATE INDEX IF NOT EXISTS entries_at ON entries(at);
 		CREATE INDEX IF NOT EXISTS entries_hash ON entries(hash);
@@ -240,14 +253,14 @@ func Classify(text string, marked bool) string {
 }
 
 // CleanTag brings a tag into its stored form: lower case, no sign. Tags have
-// no spaces, and the app: and type: families belong to nclip.
+// no spaces, and the app:, type: and format: families belong to nclip.
 func CleanTag(tag string) (string, error) {
 	tag = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(tag), "#"))
 	switch {
 	case tag == "" || strings.ContainsFunc(tag, unicode.IsSpace):
 		return "", fmt.Errorf("%q is not a tag: a tag is one word", tag)
-	case strings.HasPrefix(tag, "app:") || strings.HasPrefix(tag, "type:"):
-		return "", fmt.Errorf("#%s: nclip sets #app: and #type: itself", tag)
+	case strings.HasPrefix(tag, "app:") || strings.HasPrefix(tag, "type:") || strings.HasPrefix(tag, "format:"):
+		return "", fmt.Errorf("#%s: nclip sets #app:, #type: and #format: itself", tag)
 	}
 	return tag, nil
 }
@@ -272,6 +285,11 @@ func (s *Store) Add(n New) (Entry, error) {
 	if e.App != "" {
 		tags["app:"+e.App] = true
 	}
+	if e.Kind == Text {
+		if format := Format(e.Content); format != "" {
+			tags["format:"+format] = true
+		}
+	}
 	if n.Secret || e.Kind == Secret {
 		tags[SecretTag] = true
 	}
@@ -289,7 +307,7 @@ func (s *Store) Add(n New) (Entry, error) {
 	}
 	defer tx.Rollback()
 	rows, err := tx.Query(`SELECT DISTINCT t.tag FROM entries e JOIN tags t ON t.entry = e.id
-		WHERE e.hash = ? AND t.tag NOT LIKE 'app:%' AND t.tag NOT LIKE 'type:%'`, hash[:])
+		WHERE e.hash = ? AND t.tag NOT LIKE 'app:%' AND t.tag NOT LIKE 'type:%' AND t.tag NOT LIKE 'format:%'`, hash[:])
 	if err != nil {
 		return Entry{}, err
 	}
@@ -349,13 +367,16 @@ func (s *Store) Add(n New) (Entry, error) {
 }
 
 // index writes an entry's row in the full-text index, replacing the old one.
-// A secret is found by its tags, its app and its window title, never by its
-// content.
+// A picture's content there is the text that is written in it. A secret is
+// found by its tags, its app and its window title, never by its content.
 func index(tx *sql.Tx, e Entry) error {
 	if _, err := tx.Exec(`DELETE FROM search WHERE rowid = ?`, e.ID); err != nil {
 		return err
 	}
 	content := e.Content
+	if e.Kind == Picture {
+		content = e.Text
+	}
 	if e.Secret() {
 		content = ""
 	}
@@ -431,7 +452,7 @@ func findIn(db interface {
 		limit = 20
 	}
 	rows, err := db.Query(`SELECT e.id, e.at, e.kind, e.copier, e.app, e.title, e.content, e.lines,
-		coalesce(e.file, ''), e.width, e.height FROM entries e WHERE `+strings.Join(where, " AND ")+
+		coalesce(e.file, ''), e.width, e.height, coalesce(e.text, ''), e.text IS NOT NULL FROM entries e WHERE `+strings.Join(where, " AND ")+
 		` ORDER BY e.id DESC LIMIT ?`, append(args, limit)...)
 	if err != nil {
 		return nil, err
@@ -442,7 +463,7 @@ func findIn(db interface {
 	for rows.Next() {
 		var e Entry
 		var ms int64
-		if err := rows.Scan(&e.ID, &ms, &e.Kind, &e.Copier, &e.App, &e.Title, &e.Content, &e.Lines, &e.File, &e.Width, &e.Height); err != nil {
+		if err := rows.Scan(&e.ID, &ms, &e.Kind, &e.Copier, &e.App, &e.Title, &e.Content, &e.Lines, &e.File, &e.Width, &e.Height, &e.Text, &e.Read); err != nil {
 			return nil, err
 		}
 		e.At = time.UnixMilli(ms)
@@ -486,11 +507,60 @@ func (s *Store) Get(id int64) (Entry, error) {
 	return found[0], nil
 }
 
-// Tag adds tags to an entry and returns it as it is afterwards.
+// Unread is the newest picture that was not looked at for its text yet.
+func (s *Store) Unread() (e Entry, found bool, err error) {
+	var id int64
+	err = s.db.QueryRow(`SELECT id FROM entries WHERE kind = ? AND text IS NULL ORDER BY id DESC LIMIT 1`, Picture).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Entry{}, false, nil
+	}
+	if err == nil {
+		e, err = s.Get(id)
+	}
+	return e, err == nil, err
+}
+
+// SetText stores what is written in a picture, as it was read off it, and
+// returns the entry as it is afterwards; no text at all says that the
+// picture was looked at and has none. The text is treated as a copied text
+// is: one that looks like a secret makes the picture #secret, and a secret's
+// text is not in the search index.
+func (s *Store) SetText(id int64, text string) (Entry, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return Entry{}, err
+	}
+	defer tx.Rollback()
+	found, err := findIn(tx, Filter{Query: query.Query{Numbers: []int64{id}}, Kind: Picture, Limit: 1})
+	if err != nil {
+		return Entry{}, err
+	}
+	if len(found) == 0 {
+		return Entry{}, ErrNotFound
+	}
+	e := found[0]
+	e.Text, e.Read = text, true
+	if _, err := tx.Exec(`UPDATE entries SET text = ? WHERE id = ?`, text, id); err != nil {
+		return Entry{}, err
+	}
+	if secret.Detect(text) && !e.Secret() {
+		if _, err := tx.Exec(`INSERT INTO tags(tag, entry) VALUES(?,?)`, SecretTag, id); err != nil {
+			return Entry{}, err
+		}
+		e.Tags = append(e.Tags, SecretTag)
+		slices.Sort(e.Tags)
+	}
+	if err := index(tx, e); err != nil {
+		return Entry{}, err
+	}
+	return e, tx.Commit()
+}
+
 // Tags lists the tags people have given, the most used first. The tags
-// nclip sets itself, #app: and #type:, are not among them.
+// nclip sets itself, #app:, #type: and #format:, are not among them.
 func (s *Store) Tags() ([]string, error) {
-	rows, err := s.db.Query(`SELECT tag FROM tags WHERE tag NOT LIKE 'app:%' AND tag NOT LIKE 'type:%'
+	rows, err := s.db.Query(`SELECT tag FROM tags
+		WHERE tag NOT LIKE 'app:%' AND tag NOT LIKE 'type:%' AND tag NOT LIKE 'format:%'
 		GROUP BY tag ORDER BY count(*) DESC, tag`)
 	if err != nil {
 		return nil, err
@@ -507,6 +577,7 @@ func (s *Store) Tags() ([]string, error) {
 	return out, rows.Err()
 }
 
+// Tag adds tags to an entry and returns it as it is afterwards.
 func (s *Store) Tag(id int64, tags []string) (Entry, error) {
 	clean := make([]string, len(tags))
 	for i, t := range tags {

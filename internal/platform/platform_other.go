@@ -38,3 +38,5 @@ func DecodeInput(b []byte) string {
 	}
 	return strings.ToValidUTF8(string(b), "�")
 }
+
+func ReadText([]byte) (string, error) { return "", ErrUnsupported }

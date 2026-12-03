@@ -217,6 +217,10 @@ func fill(s *store.Store, now time.Time) {
 	add(store.New{Content: "// Move moves the selection by a number of entries, as far as the list goes.\nfunc (m *Model) Move(by int) {\n\tm.Selected = max(0, min(len(m.Entries)-1, m.Selected+by))\n\tif m.more && m.Selected >= len(m.Entries)-page/4 {\n\t\tf, err := m.filter()\n\t\tif err != nil {\n\t\t\treturn\n\t\t}\n\t\tf.Before = m.Entries[len(m.Entries)-1].ID\n\t\tolder, err := m.Store.Find(f) // a long comment that runs on and on to show how a line that does not fit is carried over to the next one\n\t\tm.Entries, m.more = append(m.Entries, older...), len(older) == page\n\t}\n}\n", App: "code", Title: "popup.go - neo-clipboard - Visual Studio Code", Tags: []string{"neo"}})
 	add(store.New{Content: "error: connection refused", Copier: "kowalski", App: "nclip", Title: "wjk@Ryzen: ~", Tags: []string{"error", "buildlog"}})
 	add(store.New{Content: "git remote set-url origin git@github.com:wjk22/neo-clipboard.git", App: "windowsterminal", Title: "wjk@Ryzen: ~/src"})
+	// The picture has been read.
+	if e, found, _ := s.Unread(); found {
+		s.SetText(e.ID, "Tasks – Roundtable\nnclip 3: text in pictures, and two leftovers\nGröße und Maße für Jörg")
+	}
 }
 
 // sample is a picture to preview.

@@ -1,13 +1,16 @@
 package main
 
 import (
+	"errors"
 	"image"
 	"log"
 	"os"
+	"os/exec"
 	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	gio "gioui.org/app"
@@ -37,6 +40,7 @@ type daemon struct {
 	seen   echo
 	paused atomic.Bool
 	fonts  chan struct{} // closed when the fonts are read
+	unread chan struct{} // gets a token when a picture was stored: its text is to be read
 	drawn  chan struct{} // gets a token with every frame drawn
 
 	mu      sync.Mutex // guards what follows
@@ -117,6 +121,10 @@ func run(home string, s *store.Store) error {
 	cfg := app.LoadConfig(home)
 	state := app.LoadState(home)
 	d := &daemon{home: home, store: s, fonts: make(chan struct{}), drawn: make(chan struct{}, 1), places: state.Preview}
+	// The pictures that are in the history already are read first.
+	d.unread = make(chan struct{}, 1)
+	d.unread <- struct{}{}
+	go d.reader()
 	if d.places == nil {
 		d.places = map[string]app.Place{}
 	}
@@ -127,6 +135,7 @@ func run(home string, s *store.Store) error {
 	d.theme.SetDark(platform.DarkMode())
 	d.ui = ui.New(d.model, d.theme)
 	d.ui.Paste, d.ui.Hide, d.ui.Remember, d.ui.Paused = d.paste, d.escape, d.remember, d.paused.Load
+	d.ui.PasteText = d.pasteText
 	d.ui.Invalidate = func() {
 		d.mu.Lock()
 		w := d.window
@@ -174,7 +183,47 @@ func (d *daemon) copied(c platform.Copy) {
 	}
 	if _, err := d.store.Add(n); err != nil {
 		log.Print("a copy was not recorded: ", err)
+		return
 	}
+	if n.Kind == store.Picture {
+		select {
+		case d.unread <- struct{}{}:
+		default: // it is asked for already
+		}
+	}
+}
+
+// reader has the text in pictures read whenever there is a picture to read.
+// The reading is done by another run of this program, "nclipd --read", that
+// Windows gives the processor only when nothing else wants it: reading a
+// picture is work, and neither copying nor anything else on the computer is
+// to wait for it. That run reads one picture after the other and ends.
+func (d *daemon) reader() {
+	for range d.unread {
+		err := readRun(0x00000040 /* IDLE_PRIORITY_CLASS */)
+		if errors.Is(err, platform.ErrNoReader) {
+			return // the other run has written why; a start of nclipd tries again
+		}
+		if err != nil {
+			log.Print("reading text in pictures: ", err)
+		}
+	}
+}
+
+// readRun starts "nclipd --read" and waits for its end.
+func readRun(priority uint32, picture ...string) error {
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	run := exec.Command(self, append([]string{"--read"}, picture...)...)
+	run.SysProcAttr = &syscall.SysProcAttr{CreationFlags: priority}
+	err = run.Run()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == readNoReader {
+		return platform.ErrNoReader
+	}
+	return err
 }
 
 // menu is the tray icon's menu: the personas, Pause and Quit.
@@ -346,6 +395,54 @@ func (d *daemon) paste(e store.Entry) {
 	default:
 		clip.Text = e.Content
 	}
+	d.send(clip)
+}
+
+// pasteText is called by the popup for Shift+Enter: of a picture, what is
+// written in it is pasted, as a text and as safely as Enter pastes. Any other
+// entry is pasted as Enter does. A picture that was not looked at yet is
+// read right now, and its text is pasted when that is done, if the popup is
+// still up with that picture selected. d.mu is held.
+func (d *daemon) pasteText(e store.Entry) {
+	switch {
+	case e.Kind != store.Picture:
+		d.paste(e)
+	case !d.shown || d.pasting:
+	case e.Read && e.Text == "":
+		d.model.Note = "There is no text in this picture."
+	case e.Read:
+		d.send(platform.Clip{Text: e.Text, Private: e.Secret()})
+	default:
+		d.model.Note = "Reading the picture's text …"
+		uses := d.uses
+		go func() {
+			err := readRun(0, store.Number(e.ID))
+			read, got := d.store.Get(e.ID)
+			d.mu.Lock()
+			defer d.redraw() // after the lock is let go
+			defer d.mu.Unlock()
+			if got == nil {
+				d.model.Replace(read)
+			}
+			if now, _ := d.model.Current(); !d.shown || d.uses != uses || now.ID != e.ID {
+				return // the popup has gone on to something else
+			}
+			switch {
+			case errors.Is(err, platform.ErrNoReader):
+				d.model.Note = "Windows has no text recognition for a language of this computer."
+			case err != nil || got != nil || !read.Read:
+				d.model.Note = "This picture's text could not be read."
+				log.Print("reading a picture's text to paste it: ", errors.Join(err, got))
+			default:
+				d.pasteText(read)
+			}
+		}()
+	}
+}
+
+// send puts something on the clipboard and types it into the window the
+// popup was called from, as paste says. d.mu is held.
+func (d *daemon) send(clip platform.Clip) {
 	d.gone()
 	d.pasting = true
 	hwnd, target := d.hwnd, d.target

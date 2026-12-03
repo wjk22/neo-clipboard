@@ -264,6 +264,39 @@ func (m *Model) Line(e store.Entry) string {
 	return e.Summary()
 }
 
+// Written is what is written in a picture, as the popup may show it: all of
+// it, and of a secret picture's text the first four and the last two
+// characters until it is revealed. It is nothing for a picture without text,
+// and for one that was not looked at yet.
+func (m *Model) Written(e store.Entry) string {
+	if e.Kind != store.Picture || e.Text == "" {
+		return ""
+	}
+	if m.Hidden(e) {
+		return secret.Mask(e.Text)
+	}
+	return e.Text
+}
+
+// WrittenMarks are Marks for a piece of what Written gives. A hidden
+// secret's text has none.
+func (m *Model) WrittenMarks(e store.Entry, text string) []Mark {
+	if m.Hidden(e) {
+		return nil
+	}
+	return m.Marks(text)
+}
+
+// Replace puts an entry as it is now in the place of the one with its
+// number: its picture's text has been read meanwhile.
+func (m *Model) Replace(e store.Entry) {
+	for i := range m.Entries {
+		if m.Entries[i].ID == e.ID {
+			m.Entries[i] = e
+		}
+	}
+}
+
 // MarksIn are Marks for a piece of an entry's content as Text and Line give
 // it. A hidden secret has none: what is left of it are a few characters and
 // a sign, and the search does not look into a secret's content.
@@ -278,23 +311,30 @@ func (m *Model) MarksIn(e store.Entry, text string) []Mark {
 func When(e store.Entry) string { return e.At.Local().Format("2006-01-02 15:04") }
 
 // TagLine is an entry's tags for the second row of the right column: the
-// tags people gave first, then the program. The type is on the row above.
+// tags people gave first, then the format and the program. The type is on
+// the row above.
 func TagLine(e store.Entry) string {
-	var given, app []string
+	var given, format, app []string
 	for _, t := range e.Tags {
 		switch {
 		case strings.HasPrefix(t, "type:"):
+		case strings.HasPrefix(t, "format:"):
+			format = append(format, "#"+t)
 		case strings.HasPrefix(t, "app:"):
 			app = append(app, "#"+t)
 		default:
 			given = append(given, "#"+t)
 		}
 	}
-	return strings.Join(append(given, app...), " ")
+	return strings.Join(slices.Concat(given, format, app), " ")
 }
 
-// Detail is one line of an entry's details.
-type Detail struct{ Name, Value string }
+// Detail is one line of an entry's details. Written says that it is a line
+// of what is written in a picture, which the search looks into.
+type Detail struct {
+	Name, Value string
+	Written     bool
+}
 
 // Details are the selected entry's particulars.
 func (m *Model) Details(e store.Entry) []Detail {
@@ -303,11 +343,11 @@ func (m *Model) Details(e store.Entry) []Detail {
 		app = "#app:" + e.App
 	}
 	d := []Detail{
-		{"Number", store.Number(e.ID)},
-		{"Type", e.Kind},
-		{"Copied", e.At.Local().Format("2006-01-02 15:04:05")},
-		{"App", app},
-		{"Window", e.Title},
+		{Name: "Number", Value: store.Number(e.ID)},
+		{Name: "Type", Value: e.Kind},
+		{Name: "Copied", Value: e.At.Local().Format("2006-01-02 15:04:05")},
+		{Name: "App", Value: app},
+		{Name: "Window", Value: e.Title},
 	}
 	switch e.Kind {
 	case store.Picture:
@@ -315,12 +355,27 @@ func (m *Model) Details(e store.Entry) []Detail {
 		if info, err := os.Stat(m.Store.Path(e)); err == nil {
 			size += ", " + bytes(info.Size())
 		}
-		d = append(d, Detail{"Size", size}, Detail{"Path", m.Store.Path(e)})
+		d = append(d, Detail{Name: "Size", Value: size}, Detail{Name: "Path", Value: m.Store.Path(e)})
+		// What is written in it, all of it, line by line.
+		switch {
+		case !e.Read:
+			d = append(d, Detail{Name: "Text", Value: "(not read yet)"})
+		case e.Text == "":
+			d = append(d, Detail{Name: "Text", Value: "(none)"})
+		default:
+			for i, line := range strings.Split(m.Written(e), "\n") {
+				name := ""
+				if i == 0 {
+					name = "Text"
+				}
+				d = append(d, Detail{Name: name, Value: line, Written: !m.Hidden(e)})
+			}
+		}
 	case store.File:
-		d = append(d, Detail{"Size", plural(e.Lines, "file")})
+		d = append(d, Detail{Name: "Size", Value: plural(e.Lines, "file")})
 		if m.Hidden(e) {
 			// The paths are this entry's content.
-			d = append(d, Detail{"Path", secret.Mask(e.Content)})
+			d = append(d, Detail{Name: "Path", Value: secret.Mask(e.Content)})
 			break
 		}
 		for i, p := range strings.Split(e.Content, "\n") {
@@ -328,16 +383,16 @@ func (m *Model) Details(e store.Entry) []Detail {
 			if i == 0 {
 				name = "Path"
 			}
-			d = append(d, Detail{name, p})
+			d = append(d, Detail{Name: name, Value: p})
 		}
 	default:
-		d = append(d, Detail{"Size", plural(len([]rune(e.Content)), "character") + ", " + plural(e.Lines, "line")})
+		d = append(d, Detail{Name: "Size", Value: plural(len([]rune(e.Content)), "character") + ", " + plural(e.Lines, "line")})
 	}
 	var tags []string
 	for _, t := range e.Tags {
 		tags = append(tags, "#"+t)
 	}
-	return append(d, Detail{"Who", "@" + e.Copier}, Detail{"Tags", strings.Join(tags, " ")})
+	return append(d, Detail{Name: "Who", Value: "@" + e.Copier}, Detail{Name: "Tags", Value: strings.Join(tags, " ")})
 }
 
 func plural(n int, what string) string {

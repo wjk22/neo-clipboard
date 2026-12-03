@@ -37,6 +37,7 @@ func main() {
 		SetClipboard:    platform.SetClipboardText,
 		Decode:          platform.DecodeInput,
 		ForegroundTitle: platform.ForegroundTitle,
+		ReadText:        platform.ReadText,
 		StartWatcher: func() {
 			if path := cli.WatcherBeside(); path != "" {
 				platform.Start(path)

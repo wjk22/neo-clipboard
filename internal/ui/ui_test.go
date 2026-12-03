@@ -33,6 +33,7 @@ type desk struct {
 	size   image.Point
 
 	pasted     []int64
+	written    []int64 // what Shift+Enter asked for
 	hidden     int
 	remembered int
 }
@@ -50,6 +51,7 @@ func newDesk(t *testing.T) *desk {
 	theme.SetDark(true)
 	d.u = New(d.m, theme)
 	d.u.Paste = func(e store.Entry) { d.pasted = append(d.pasted, e.ID) }
+	d.u.PasteText = func(e store.Entry) { d.written = append(d.written, e.ID) }
 	d.u.Hide = func() { d.hidden++ }
 	d.u.Remember = func() { d.remembered++ }
 	return d
@@ -747,5 +749,47 @@ func TestTypeWordColours(t *testing.T) {
 		if dark, light := hex(Dark.kind(e)), hex(Light.kind(e)); dark != want[0] || light != want[1] {
 			t.Errorf("%s: %s on dark and %s on light, want %s and %s", kind, dark, light, want[0], want[1])
 		}
+	}
+}
+
+func TestShiftEnterAsksForAPicturesText(t *testing.T) {
+	d := newDesk(t)
+	d.add(store.New{Content: "a note"})                                                               // 1
+	d.add(store.New{Kind: store.Picture, PNG: []byte("png"), Width: 640, Height: 480, Title: "Shot"}) // 2
+	if _, err := d.s.SetText(2, "Rechnung für Jörg\nBetrag: 148,00 €"); err != nil {
+		t.Fatal(err)
+	}
+	d.open()
+	// Enter pastes the entry, Shift+Enter asks for what is written in it;
+	// neither puts anything into the search field.
+	d.press(key.NameReturn, 0)
+	d.press(key.NameReturn, key.ModShift)
+	d.press(key.NameEnter, key.ModShift)
+	if !reflect.DeepEqual(d.pasted, []int64{2}) || !reflect.DeepEqual(d.written, []int64{2, 2}) || d.u.search.Text() != "" {
+		t.Fatalf("pasted %v, text asked of %v, search %q", d.pasted, d.written, d.u.search.Text())
+	}
+	// It is the selected entry's, whatever that is, in the details too.
+	d.press(key.NameDownArrow, 0)
+	d.shift("D")
+	d.press(key.NameReturn, key.ModShift)
+	if !reflect.DeepEqual(d.written, []int64{2, 2, 1}) {
+		t.Errorf("text asked of %v", d.written)
+	}
+	d.press(key.NameEscape, 0)
+	// Both views draw a picture with its text, found by a word of it.
+	d.typ("betrag")
+	if got := d.ids(); !reflect.DeepEqual(got, []int64{2}) {
+		t.Fatalf("found %v for %q", got, d.u.search.Text())
+	}
+	d.press(key.NameTab, 0)
+	d.frame()
+	d.shift("D")
+	d.frame()
+	d.press(key.NameEscape, 0)
+	// A search that can't be read yet has found nothing to paste.
+	d.typ(" @!2026-12-")
+	d.press(key.NameReturn, key.ModShift)
+	if len(d.written) != 3 || !d.m.Stale() {
+		t.Errorf("Shift+Enter on a stale list: %v, stale %v", d.written, d.m.Stale())
 	}
 }

@@ -558,3 +558,87 @@ func TestStaleListAndHiddenSecrets(t *testing.T) {
 		t.Error("the details of revealed secret files don't show their paths")
 	}
 }
+
+func TestWhatIsWrittenInAPicture(t *testing.T) {
+	m, s := open(t)
+	shot := func(name string) store.Entry {
+		return add(t, s, store.New{Kind: store.Picture, PNG: []byte(name), Width: 800, Height: 600, Title: name})
+	}
+	unread, blank, invoice, login := shot("unread"), shot("blank"), shot("invoice"), shot("login")
+	for id, text := range map[int64]string{blank.ID: "", invoice.ID: "Rechnung für Jörg\nBetrag: 148,00 €", login.ID: "Login\npassword: " + "Sommer2026!x"} {
+		if _, err := s.SetText(id, text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	text := func(e store.Entry) (lines []string) {
+		for _, d := range m.Details(e) {
+			if d.Name == "Text" || d.Written || d.Name == "" {
+				lines = append(lines, fmt.Sprintf("%s|%s|%v", d.Name, d.Value, d.Written))
+			}
+		}
+		return lines
+	}
+	m.Open(nil)
+	byID := map[int64]store.Entry{}
+	for _, e := range m.Entries {
+		byID[e.ID] = e
+	}
+
+	// A word that is written in a picture finds it, and is marked there.
+	m.SetQuery("betrag")
+	if got := numbers(m); !reflect.DeepEqual(got, []int64{invoice.ID}) {
+		t.Fatalf("found %v", got)
+	}
+	e, _ := m.Current()
+	if m.Written(e) != "Rechnung für Jörg\nBetrag: 148,00 €" {
+		t.Errorf("written: %q", m.Written(e))
+	}
+	if got := m.WrittenMarks(e, "Betrag: 148,00 €"); !reflect.DeepEqual(got, []Mark{{0, 6}}) {
+		t.Errorf("marks: %v", got)
+	}
+	if got := text(e); !reflect.DeepEqual(got, []string{"Text|Rechnung für Jörg|true", "|Betrag: 148,00 €|true"}) {
+		t.Errorf("details: %q", got)
+	}
+
+	// The details say when there is no text, and when nobody has looked yet.
+	if got := text(byID[blank.ID]); !reflect.DeepEqual(got, []string{"Text|(none)|false"}) || m.Written(byID[blank.ID]) != "" {
+		t.Errorf("a picture without text: %q", got)
+	}
+	if got := text(byID[unread.ID]); !reflect.DeepEqual(got, []string{"Text|(not read yet)|false"}) || m.Written(byID[unread.ID]) != "" {
+		t.Errorf("an unread picture: %q", got)
+	}
+
+	// A secret picture's text is masked, in one piece and without marks,
+	// until R reveals it.
+	m.SetQuery("0x" + store.Number(login.ID))
+	e, _ = m.Current()
+	if !e.Secret() || m.Written(e) != "Logi…!x" || m.WrittenMarks(e, "Logi…!x") != nil {
+		t.Fatalf("a secret picture's text: %q", m.Written(e))
+	}
+	if got := text(e); !reflect.DeepEqual(got, []string{"Text|Logi…!x|false"}) {
+		t.Errorf("its details: %q", got)
+	}
+	m.Command('R')
+	if got := text(e); m.Written(e) != e.Text || !reflect.DeepEqual(got, []string{"Text|Login|true", "|password: " + "Sommer2026!x" + "|true"}) {
+		t.Errorf("revealed: %q, %q", m.Written(e), got)
+	}
+
+	// A picture read while the popup is up takes its place in the list.
+	m.SetQuery("")
+	read, err := s.SetText(unread.ID, "now it is read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Replace(read)
+	if got := m.Entries[len(m.Entries)-1]; got.ID != unread.ID || m.Written(got) != "now it is read" {
+		t.Errorf("replaced: %+v", got)
+	}
+}
+
+func TestFormatInTheTagLine(t *testing.T) {
+	_, s := open(t)
+	e := add(t, s, store.New{Content: `{"name": "nclip"}`, App: "code", Tags: []string{"zeta", "alpha"}})
+	if got := TagLine(e); got != "#alpha #zeta #format:json #app:code" {
+		t.Errorf("tag line: %q", got)
+	}
+}

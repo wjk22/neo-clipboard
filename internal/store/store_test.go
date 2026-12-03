@@ -635,3 +635,151 @@ func TestTaggingFromTwoPrograms(t *testing.T) {
 		}
 	}
 }
+
+func TestTextInPictures(t *testing.T) {
+	s, _, _ := open(t)
+	shot := func(name string) Entry {
+		return add(t, s, New{Kind: Picture, PNG: []byte("png " + name), Width: 800, Height: 600, Title: name})
+	}
+	first, second, third := shot("first"), shot("second"), shot("third")
+	note := add(t, s, New{Content: "a note"})
+
+	// The newest picture is the next to be looked at; a text entry never is.
+	if e, found, err := s.Unread(); err != nil || !found || e.ID != third.ID || e.Read {
+		t.Fatalf("unread: %v %v %v", e.ID, found, err)
+	}
+	if _, err := s.SetText(note.ID, "x"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a text entry took a picture's text: %v", err)
+	}
+
+	// Its text is stored, and a word of it finds the picture, umlaut or not.
+	e, err := s.SetText(third.ID, "Rechnung für Jörg Müller\nBetrag: 148,00 €")
+	if err != nil || !e.Read || e.Secret() || e.Kind != Picture {
+		t.Fatalf("set text: %+v %v", e, err)
+	}
+	for _, word := range []string{"rechnung", "für", "fur", "müller", "betrag"} {
+		if got := find(t, s, Filter{Query: q(t, word)}); !reflect.DeepEqual(got, []int64{third.ID}) {
+			t.Errorf("%q finds %v", word, got)
+		}
+	}
+	if back, _ := s.Get(third.ID); back.Text != "Rechnung für Jörg Müller\nBetrag: 148,00 €" || !back.Read || back.Content != "" || back.Lines != 0 {
+		t.Errorf("read back: %+v", back)
+	}
+
+	// A picture without text was looked at all the same, and is not asked for again.
+	if e, err := s.SetText(second.ID, ""); err != nil || !e.Read || e.Text != "" {
+		t.Fatalf("no text: %+v %v", e, err)
+	}
+	if e, found, _ := s.Unread(); !found || e.ID != first.ID {
+		t.Fatalf("unread after two: %v %v", e.ID, found)
+	}
+
+	// A text that looks like a secret makes the picture one: it is tagged,
+	// its text is kept but found by no word of it, and an AI's search does
+	// not see the picture at all.
+	e, err = s.SetText(first.ID, "Login\npassword: "+"Sommer2026!x"+"\nOK")
+	if err != nil || !e.Secret() || e.Kind != Picture {
+		t.Fatalf("a secret's picture: %+v %v", e, err)
+	}
+	if back, _ := s.Get(first.ID); !back.Secret() || !strings.Contains(back.Text, "Sommer") {
+		t.Errorf("read back: %+v", back)
+	}
+	for _, word := range []string{"login", "sommer2026", "password"} {
+		if got := find(t, s, Filter{Query: q(t, word)}); len(got) != 0 {
+			t.Errorf("%q finds the secret picture: %v", word, got)
+		}
+	}
+	if got := find(t, s, Filter{Kind: Picture, HideSecret: true}); !reflect.DeepEqual(got, []int64{third.ID, second.ID}) {
+		t.Errorf("pictures for an AI: %v", got)
+	}
+	if got := find(t, s, Filter{Query: q(t, "first")}); !reflect.DeepEqual(got, []int64{first.ID}) {
+		t.Errorf("the secret picture by its window: %v", got)
+	}
+	if _, found, err := s.Unread(); found || err != nil {
+		t.Errorf("unread at the end: %v %v", found, err)
+	}
+
+	// A picture someone tags #secret afterwards is no longer found by its text.
+	if _, err := s.Tag(third.ID, []string{"secret"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := find(t, s, Filter{Query: q(t, "rechnung")}); len(got) != 0 {
+		t.Errorf("a tagged secret is found by its text: %v", got)
+	}
+	if _, err := s.SetText(99, "x"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("no such entry: %v", err)
+	}
+}
+
+func TestHistoryOfTheFormatBefore(t *testing.T) {
+	s, dir, key := open(t)
+	text := add(t, s, New{Content: "from before"})
+	shot := add(t, s, New{Kind: Picture, PNG: []byte("png"), Width: 8, Height: 8})
+	// Make it the history that nclip wrote before pictures had a text.
+	if _, err := s.db.Exec(`ALTER TABLE entries DROP COLUMN text; PRAGMA user_version=1`); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	s, err := Open(dir, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if got := find(t, s, Filter{}); !reflect.DeepEqual(got, []int64{shot.ID, text.ID}) {
+		t.Fatalf("entries after the change of format: %v", got)
+	}
+	if e, found, err := s.Unread(); err != nil || !found || e.ID != shot.ID {
+		t.Fatalf("its picture is to be read: %v %v %v", e.ID, found, err)
+	}
+	if _, err := s.SetText(shot.ID, "found again"); err != nil {
+		t.Fatal(err)
+	}
+	if got := find(t, s, Filter{Query: q(t, "again")}); !reflect.DeepEqual(got, []int64{shot.ID}) {
+		t.Errorf("found by its text: %v", got)
+	}
+}
+
+func TestFormatTags(t *testing.T) {
+	s, _, _ := open(t)
+	has := func(e Entry, tag string) bool {
+		for _, t := range e.Tags {
+			if t == tag {
+				return true
+			}
+		}
+		return false
+	}
+	js := add(t, s, New{Content: `{"name": "nclip", "step": 3}`})
+	if !has(js, "format:json") || !has(js, "type:text") {
+		t.Errorf("JSON: %v", js.Tags)
+	}
+	code := add(t, s, New{Content: "func main() {\n\tfmt.Println(\"hello\")\n}"})
+	if !has(code, "format:go") {
+		t.Errorf("Go: %v", code.Tags)
+	}
+	if got := find(t, s, Filter{Query: q(t, "#format:json")}); !reflect.DeepEqual(got, []int64{js.ID}) {
+		t.Errorf("#format:json finds %v", got)
+	}
+	// Writing has no format, and neither has what is no text: a secret that
+	// happens to be JSON is a secret.
+	for _, n := range []New{
+		{Content: "just words"},
+		{Content: `{"api_key": "` + "0123456789abcdef0123" + `"}`},
+		{Kind: File, Content: `C:\a.json`},
+	} {
+		if e := add(t, s, n); strings.Contains(strings.Join(e.Tags, " "), "format:") {
+			t.Errorf("%q has a format: %v", n.Content, e.Tags)
+		}
+	}
+	// The family is nclip's own: nobody gives such a tag, and it is not
+	// offered among the tags people gave.
+	if _, err := s.Tag(js.ID, []string{"format:yaml"}); err == nil {
+		t.Error("#format:yaml was given by hand")
+	}
+	if _, err := s.Tag(js.ID, []string{"mine"}); err != nil {
+		t.Fatal(err)
+	}
+	if tags, _ := s.Tags(); !reflect.DeepEqual(tags, []string{"mine", "secret"}) {
+		t.Errorf("tags people gave: %v", tags)
+	}
+}

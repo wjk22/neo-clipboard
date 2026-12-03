@@ -39,7 +39,8 @@ type Env struct {
 	SetClipboard    func(text string, private bool) error
 	Decode          func([]byte) string // piped bytes to text
 	ForegroundTitle func() string
-	StartWatcher    func() // start nclipd if it is installed beside nclip
+	StartWatcher    func()                           // start nclipd if it is installed beside nclip
+	ReadText        func(png []byte) (string, error) // read what is written in a picture
 }
 
 const usage = `nclip finds what you copied.
@@ -50,6 +51,7 @@ const usage = `nclip finds what you copied.
                               tags, and put it on the clipboard
   nclip get <number>          print an entry; "last" is the newest
   nclip get --image last      the newest picture
+  nclip get --text last       what is written in the newest picture
   nclip tag <number> #tag …   add tags to an entry
   nclip delete <number> …     delete entries for good
   nclip recovery              show the 24 recovery words of the history's key
@@ -59,8 +61,9 @@ const usage = `nclip finds what you copied.
                               login with the 24 recovery words
 
 A query is made of
-  words        each starts a word in the content, the window title or a tag
-  #tag         #invoice   #app:firefox   #type:picture   #secret
+  words        each starts a word in the content, in what is written in a
+               picture, in the window title or in a tag
+  #tag         #invoice   #app:firefox   #type:picture   #format:json   #secret
   @copier      @wojtek finds wojtek and every wojtek-… persona; @kowalski
   @!date       @!today  @!yesterday  @!now-7d  @!now-2h  @!2026-12-02  @!2026-11
   0xnumber     0xa3f2 is entry 0a3f2
@@ -72,6 +75,7 @@ Options
   -n <count>     how many entries to show (20)
   -l             a second line per entry: who copied it, its tags, its window
   -o <file>      get: write the entry to a file instead of printing it
+  --text         get: of a picture, what is written in it, as text
   --reveal       get: show a secret in full; a secret picture needs it
   --as <name>    say who you are for this call; AIs set NCLIP_AS instead
   --             everything after it is a search word: nclip -- get
@@ -97,6 +101,7 @@ type options struct {
 	out     string
 	reveal  bool
 	image   bool
+	text    bool
 	copy    bool
 	help    bool
 	version bool
@@ -147,6 +152,8 @@ func parseOptions(args []string) (options, error) {
 			o.reveal = true
 		case arg == "--image":
 			o.image = true
+		case arg == "--text":
+			o.text = true
 		case arg == "--copy":
 			o.copy = true
 		case arg == "--help" || arg == "-h" || arg == "/?":
@@ -351,11 +358,11 @@ func (r *run) search(s *store.Store) int {
 
 // entry reads an entry number as get, tag and delete take it: hex digits,
 // with or without 0x, or "last" for the newest (the newest picture with
-// --image). An AI gets no secret entry.
+// --image or --text). An AI gets no secret entry.
 func (r *run) entry(s *store.Store, word string) (store.Entry, error) {
 	if word == "last" {
 		f := store.Filter{HideSecret: r.ai, Limit: 1}
-		if r.o.image {
+		if r.o.image || r.o.text {
 			f.Kind = store.Picture
 		}
 		found, err := s.Find(f)
@@ -363,7 +370,7 @@ func (r *run) entry(s *store.Store, word string) (store.Entry, error) {
 			return store.Entry{}, err
 		}
 		if len(found) == 0 {
-			if r.o.image {
+			if r.o.image || r.o.text {
 				return store.Entry{}, errors.New("there is no picture in the history")
 			}
 			return store.Entry{}, errors.New("the history is empty")
@@ -395,9 +402,15 @@ func (r *run) get(s *store.Store) int {
 	if len(r.o.words) != 2 {
 		return r.misuse(errors.New("get takes one entry number, or last"))
 	}
+	if r.o.image && r.o.text {
+		return r.misuse(errors.New("get gives a picture with --image or what is written in it with --text, not both"))
+	}
 	e, err := r.entry(s, r.o.words[1])
 	if err != nil {
 		return r.fail(err)
+	}
+	if e.Kind == store.Picture && r.o.text {
+		return r.written(s, e)
 	}
 	if e.Kind == store.Picture {
 		// A picture can't be shown as four characters and two: a secret one
@@ -431,6 +444,11 @@ func (r *run) get(s *store.Store) int {
 	if e.Secret() && !r.o.reveal {
 		text = secret.Mask(text)
 	}
+	return r.print(text)
+}
+
+// print gives a text out: into the file -o names, or as it is.
+func (r *run) print(text string) int {
 	if r.o.out != "" {
 		if err := os.WriteFile(r.o.out, []byte(text), 0o644); err != nil {
 			return r.fail(err)
@@ -442,6 +460,35 @@ func (r *run) get(s *store.Store) int {
 	}
 	io.WriteString(r.Stdout, text)
 	return ok
+}
+
+// written is get --text for a picture: what is written in it, and nothing
+// for a picture without text. A picture the watcher has not looked at yet is
+// read now, and its text stored, before anything of it is given out: what
+// is read can be a secret, and then an AI gets none of it, and a person the
+// first four and last two characters unless --reveal asks for all.
+func (r *run) written(s *store.Store, e store.Entry) int {
+	if !e.Read {
+		png, err := os.ReadFile(s.Path(e))
+		if err != nil {
+			return r.fail(err)
+		}
+		text, err := r.ReadText(png)
+		if err != nil {
+			return r.fail(fmt.Errorf("entry %s was not read: %w", store.Number(e.ID), err))
+		}
+		if e, err = s.SetText(e.ID, text); err != nil {
+			return r.fail(err)
+		}
+	}
+	text := e.Text
+	switch {
+	case e.Secret() && r.ai:
+		return r.fail(fmt.Errorf("entry %s is secret", store.Number(e.ID)))
+	case e.Secret() && !r.o.reveal && text != "":
+		text = secret.Mask(text)
+	}
+	return r.print(text)
 }
 
 func (r *run) tag(s *store.Store) int {

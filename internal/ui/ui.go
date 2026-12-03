@@ -29,6 +29,7 @@ type UI struct {
 
 	// What the program around the popup does for it.
 	Paste      func(store.Entry) // Enter: paste this entry where the popup was called from
+	PasteText  func(store.Entry) // Shift+Enter: paste what is written in this picture; any other entry as Enter does
 	Hide       func()            // Esc on the list
 	Remember   func()            // the view or the persona changed
 	Invalidate func()            // draw again: a picture has been read
@@ -67,6 +68,7 @@ func New(m *popup.Model, t *Theme) *UI {
 	u.search.SingleLine, u.tag.SingleLine = true, true
 	u.list.Axis, u.body.Axis, u.facts.Axis = layout.Vertical, layout.Vertical, layout.Vertical
 	u.Paste, u.Hide, u.Remember, u.Invalidate = func(store.Entry) {}, func() {}, func() {}, func() {}
+	u.PasteText = func(e store.Entry) { u.Paste(e) }
 	u.Paused = func() bool { return false }
 	return u
 }
@@ -87,7 +89,8 @@ var keys = func() []event.Filter {
 		key.Filter{Name: key.NameUpArrow}, key.Filter{Name: key.NameDownArrow},
 		key.Filter{Name: key.NamePageUp}, key.Filter{Name: key.NamePageDown},
 		key.Filter{Name: key.NameHome, Required: key.ModCtrl}, key.Filter{Name: key.NameEnd, Required: key.ModCtrl},
-		key.Filter{Name: key.NameEscape}, key.Filter{Name: key.NameReturn}, key.Filter{Name: key.NameEnter},
+		key.Filter{Name: key.NameEscape},
+		key.Filter{Name: key.NameReturn, Optional: key.ModShift}, key.Filter{Name: key.NameEnter, Optional: key.ModShift},
 		key.Filter{Name: key.NameTab, Optional: key.ModShift},
 	}
 	for _, letter := range "PDTR" {
@@ -272,7 +275,7 @@ func (u *UI) key(gtx C, k key.Event) {
 			u.Hide()
 		}
 	case key.NameReturn, key.NameEnter:
-		u.paste()
+		u.paste(k.Modifiers.Contain(key.ModShift))
 	case key.NameTab:
 		if k.Modifiers.Contain(key.ModShift) {
 			m.CyclePersona()
@@ -289,10 +292,16 @@ func (u *UI) key(gtx C, k key.Event) {
 	}
 }
 
-// paste pastes the selected entry, unless the list is not what the search
-// field asks for: then there is nothing this search has found.
-func (u *UI) paste() {
-	if e, ok := u.M.Current(); ok && !u.M.Stale() {
+// paste pastes the selected entry, or with Shift what is written in it if
+// it is a picture; unless the list is not what the search field asks for:
+// then there is nothing this search has found.
+func (u *UI) paste(written bool) {
+	e, ok := u.M.Current()
+	switch {
+	case !ok || u.M.Stale():
+	case written:
+		u.PasteText(e)
+	default:
 		u.Paste(e)
 	}
 }
@@ -516,7 +525,7 @@ func (u *UI) entries(gtx C) D {
 			m.Selected, u.shownID = i, m.Entries[i].ID
 			u.shownAt = i
 			if click.NumClicks >= 2 {
-				u.paste()
+				u.paste(false)
 			}
 			gtx.Execute(op.InvalidateCmd{})
 		}
@@ -537,9 +546,21 @@ func (u *UI) row(gtx C, e store.Entry, selected bool, height int) D {
 		}
 		// The two columns: the content on two lines, and beside it, always
 		// as wide, the number, the type and the time over the tags. The
-		// number is bold, and the type word has the colour of its type.
+		// number is bold, and the type word has the colour of its type. A
+		// picture's second line is the start of what is written in it.
 		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-			layout.Flexed(1, func(gtx C) D { return t.marked(gtx, line, sizeText, t.Pal.Text, face, 2, m.MarksIn(e, line)) }),
+			layout.Flexed(1, func(gtx C) D {
+				written := shorten(m.Written(e))
+				if written == "" {
+					return t.marked(gtx, line, sizeText, t.Pal.Text, face, 2, m.MarksIn(e, line))
+				}
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+					layout.Rigid(func(gtx C) D { return t.marked(gtx, line, sizeText, t.Pal.Text, face, 1, m.MarksIn(e, line)) }),
+					layout.Rigid(func(gtx C) D {
+						return t.marked(gtx, written, sizeText, t.Pal.Text, face, 1, m.WrittenMarks(e, written))
+					}),
+				)
+			}),
 			layout.Rigid(layout.Spacer{Width: edge}.Layout),
 			layout.Rigid(func(gtx C) D {
 				gtx.Constraints.Min.X, gtx.Constraints.Max.X = gtx.Dp(rightWidth), gtx.Dp(rightWidth)
@@ -599,14 +620,15 @@ func (u *UI) details(gtx C) D {
 						return t.label(gtx, rows[i].Name, sizeText, t.Pal.Muted, face, 1)
 					}),
 					layout.Flexed(1, func(gtx C) D {
-						// The search looks into the window's title and the
-						// tags, so what it found there is marked.
+						// The search looks into the window's title, the tags
+						// and what is written in a picture, so what it found
+						// there is marked.
 						value := shorten(rows[i].Value)
 						var marks []popup.Mark
-						switch rows[i].Name {
-						case "Window":
+						switch {
+						case rows[i].Name == "Window" || rows[i].Written:
 							marks = u.M.Marks(value)
-						case "Tags":
+						case rows[i].Name == "Tags":
 							marks = u.M.TagMarks(value)
 						}
 						return t.marked(gtx, value, sizeText, t.Pal.Text, face, 4, marks)
@@ -631,9 +653,9 @@ func (u *UI) foot(gtx C) D {
 		}
 		words += "Tab complete   Enter tag   Esc cancel"
 	case m.Mode == popup.List:
-		words = "Enter paste   Tab view   Shift+Tab persona   Shift+P preview   Shift+D details   Shift+T tag   Shift+R reveal   Esc close"
+		words = "Enter paste   Shift+Enter paste a picture's text   Tab view   Shift+Tab persona   Shift+P preview   Shift+D details   Shift+T tag   Shift+R reveal   Esc close"
 	default:
-		words = "↑ ↓ previous, next   PgUp PgDn scroll   Enter paste   Shift+P preview   Shift+D details   Shift+T tag   Shift+R reveal   Esc back"
+		words = "↑ ↓ previous, next   PgUp PgDn scroll   Enter paste   Shift+Enter paste a picture's text   Shift+P preview   Shift+D details   Shift+T tag   Shift+R reveal   Esc back"
 	}
 	where := ""
 	if len(m.Entries) > 0 {

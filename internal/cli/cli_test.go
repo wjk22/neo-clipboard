@@ -18,6 +18,7 @@ import (
 type world struct {
 	t       *testing.T
 	home    string
+	reads   int // how many pictures were read for their text
 	now     time.Time
 	clip    string
 	private bool
@@ -66,6 +67,15 @@ func (w *world) run(c call, args ...string) (code int, out, errOut string) {
 		Decode:          func(b []byte) string { return string(b) },
 		ForegroundTitle: func() string { return "Windows PowerShell" },
 		StartWatcher:    func() { w.started++ },
+		// A picture of these tests "says" what its file holds behind "says: ".
+		ReadText: func(png []byte) (string, error) {
+			w.reads++
+			text, ok := strings.CutPrefix(string(png), "says: ")
+			if !ok {
+				return "", errors.New("no picture")
+			}
+			return text, nil
+		},
 	}
 	if c.stdin != nil {
 		env.Stdin, env.StdinPiped = strings.NewReader(*c.stdin), true
@@ -425,6 +435,7 @@ func TestSecretsForPeopleAndAIs(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{{"get", "1"}, {"get", "--reveal", "1"}, {"get", "2"}, {"get", "4"}, {"get", "4", "-o", filepath.Join(t.TempDir(), "x.png")},
+		{"get", "--text", "4"}, {"get", "--text", "--reveal", "4"}, {"get", "--text", "1"},
 		{"tag", "1", "#mine"}, {"delete", "1"}, {"delete", "4"}} {
 		code, out, errOut := w.run(ai, args...)
 		if code != 1 || out != "" || !strings.Contains(errOut, "is secret") || strings.Contains(errOut, "ghp_") {
@@ -433,6 +444,9 @@ func TestSecretsForPeopleAndAIs(t *testing.T) {
 	}
 	if code, _, errOut := w.run(ai, "get", "--image", "last"); code != 1 || !strings.Contains(errOut, "no picture") {
 		t.Errorf("an AI's newest picture: exit %d, %q", code, errOut)
+	}
+	if code, out, errOut := w.run(ai, "get", "--text", "last"); code != 1 || out != "" || !strings.Contains(errOut, "no picture") || w.reads != 0 {
+		t.Errorf("an AI's newest picture's text: exit %d, %q, %q, %d read", code, out, errOut, w.reads)
 	}
 	if out := w.ok(ai, "get", "last"); out != "the invoice" {
 		t.Errorf("an AI's get last: %q", out)
@@ -447,7 +461,7 @@ func TestSecretsForPeopleAndAIs(t *testing.T) {
 	}
 	// What an AI pipes in and nclip takes for a secret is stored, and hidden.
 	out = w.ok(call{stdin: ptr(token), as: "kowalski"})
-	if out != "00005  secret  2026-12-02 18:"+w.now.Add(-time.Minute).Format("04")+"  (hidden from AIs)\n" {
+	if out != "00005  secret  2026-12-02 "+w.now.Add(-time.Minute).Format("15:04")+"  (hidden from AIs)\n" {
 		t.Errorf("an AI storing a token: %q", out)
 	}
 	// The recovery words open everything, so they are not for AIs either.
@@ -610,5 +624,95 @@ func TestSilentPipe(t *testing.T) {
 	env.Stdin = strings.NewReader("in time")
 	if code := Run(env); code != 0 || stderr.Len() != 0 {
 		t.Errorf("exit %d, %q", code, stderr.String())
+	}
+}
+
+func TestGetText(t *testing.T) {
+	w := newWorld(t)
+	setText := func(id int64, text string) {
+		t.Helper()
+		s, err := app.OpenStore(w.home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		if _, err := s.SetText(id, text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	shot := func(content, title string) store.Entry {
+		return w.copy(store.New{Kind: store.Picture, PNG: []byte(content), Width: 9, Height: 9, Title: title})
+	}
+	read := shot("says: never asked", "Invoice") // 1: the watcher has read it
+	setText(read.ID, "Rechnung für Jörg\nBetrag: 148,00 €")
+	blank := shot("says: ", "Photo") // 2: read, and nothing in it
+	setText(blank.ID, "")
+	w.copy(store.New{Content: "a note", App: "word"})  // 3
+	shot("says: Größe 12", "Fresh")                    // 4: not looked at yet
+	shot("says: password: "+"Sommer2026!x", "Login")   // 5: not looked at yet, and a secret
+	w.copy(store.New{Content: "the newest is a text"}) // 6
+
+	// What the watcher has read is printed as it is; a terminal gets its line end.
+	if out := w.ok(call{}, "get", "--text", "1"); out != "Rechnung für Jörg\nBetrag: 148,00 €" || w.reads != 0 {
+		t.Errorf("get --text 1: %q, %d read", out, w.reads)
+	}
+	if out := w.ok(call{terminal: true}, "get", "--text", "1"); out != "Rechnung für Jörg\nBetrag: 148,00 €\n" {
+		t.Errorf("get --text 1 on a terminal: %q", out)
+	}
+	file := filepath.Join(t.TempDir(), "text.txt")
+	w.ok(call{}, "get", "--text", "1", "-o", file)
+	if got, _ := os.ReadFile(file); string(got) != "Rechnung für Jörg\nBetrag: 148,00 €" {
+		t.Errorf("get --text -o: %q", got)
+	}
+	// A picture without text gives nothing, and that is no error.
+	if out := w.ok(call{}, "get", "--text", "2"); out != "" || w.reads != 0 {
+		t.Errorf("a picture without text: %q", out)
+	}
+	// A word that is written in a picture finds it.
+	if out := w.ok(call{as: "kowalski"}, "rechnung"); !strings.HasPrefix(out, "00001  picture  ") {
+		t.Errorf("search by a picture's text: %q", out)
+	}
+	// Of an entry that is no picture, --text changes nothing.
+	if out := w.ok(call{}, "get", "--text", "3"); out != "a note" {
+		t.Errorf("get --text on a text: %q", out)
+	}
+
+	// A picture not looked at yet is read now, once, and its text kept.
+	if out := w.ok(call{as: "kowalski"}, "get", "--text", "4"); out != "Größe 12" || w.reads != 1 {
+		t.Errorf("an unread picture: %q, %d read", out, w.reads)
+	}
+	if out := w.ok(call{}, "get", "--text", "4"); out != "Größe 12" || w.reads != 1 {
+		t.Errorf("the same again: %q, %d read", out, w.reads)
+	}
+	// "last" is the newest picture. For an AI that is 5 until it is read:
+	// its text is a secret, so the AI gets none of it, and the picture is
+	// gone for it from then on.
+	code, out, errOut := w.run(call{as: "kowalski"}, "get", "--text", "last")
+	if code != 1 || out != "" || !strings.Contains(errOut, "entry 00005 is secret") || strings.Contains(errOut, "Sommer") {
+		t.Errorf("an AI reading a secret's picture: exit %d, %q, %q", code, out, errOut)
+	}
+	if out := w.ok(call{as: "kowalski"}, "get", "--text", "last"); out != "Größe 12" {
+		t.Errorf("an AI's newest picture after that: %q", out)
+	}
+	for _, args := range [][]string{{"get", "--text", "5"}, {"get", "5"}, {"login"}, {"#type:picture", "0x5"}} {
+		if code, out, _ := w.run(call{as: "kowalski"}, args...); code != 1 || out != "" {
+			t.Errorf("an AI running %v on the secret picture: exit %d, %q", args, code, out)
+		}
+	}
+	// A person gets it masked, and whole with --reveal.
+	if out := w.ok(call{}, "get", "--text", "last"); out != "pass…!x" {
+		t.Errorf("a person's get --text on a secret picture: %q", out)
+	}
+	if out := w.ok(call{}, "get", "--text", "--reveal", "5"); out != "password: "+"Sommer2026!x" {
+		t.Errorf("with --reveal: %q", out)
+	}
+
+	// A picture that can't be read says so and stays unread.
+	shot("unreadable", "Broken") // 7
+	if code, out, errOut := w.run(call{}, "get", "--text", "7"); code != 1 || out != "" || !strings.Contains(errOut, "entry 00007 was not read") {
+		t.Errorf("an unreadable picture: exit %d, %q, %q", code, out, errOut)
+	}
+	if code, _, errOut := w.run(call{}, "get", "--text", "--image", "1"); code != 2 || !strings.Contains(errOut, "not both") {
+		t.Errorf("--text with --image: exit %d, %q", code, errOut)
 	}
 }
