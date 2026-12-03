@@ -8,9 +8,10 @@
   nclipd start at login, and starts it now. It asks nothing and needs no
   administrator rights. Running it again after `git pull` updates nclip.
 
-  On a computer with WSL it ends with a note: the two lines for the shell
-  there that make `nclip` the command and pass NCLIP_AS across. It writes
-  nothing into WSL itself.
+  On a computer with WSL it ends with a note: the lines for the shell there
+  that make `nclip` the command, with the place of nclip.exe filled in, and
+  pass NCLIP_AS across. It asks the shell in WSL whether it has an nclip
+  function already, and then says nothing. It writes nothing into WSL itself.
 
   Building takes Go. If Go is not on the PATH, the current Go is downloaded
   from go.dev into builds\go inside this clone, checked against the checksum
@@ -134,6 +135,59 @@ function Test-Wsl {
         Where-Object { $_.GetValue('DistributionName') })
 }
 
+function Invoke-Wsl([string]$Arguments) {
+    # What a command in the user's default Linux prints, as lines; nothing if
+    # WSL does not start it, fails, or takes longer than twenty seconds. The
+    # Linux side writes UTF-8, and it gets no input.
+    $info = New-Object System.Diagnostics.ProcessStartInfo
+    $info.FileName = Join-Path ([Environment]::SystemDirectory) 'wsl.exe'
+    $info.Arguments = $Arguments
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardInput = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $info.StandardOutputEncoding = [Text.Encoding]::UTF8
+    try { $run = [System.Diagnostics.Process]::Start($info) } catch { return @() }
+    try {
+        $run.StandardInput.Close()
+        $out = $run.StandardOutput.ReadToEndAsync()
+        $null = $run.StandardError.ReadToEndAsync()
+        if (-not $run.WaitForExit(20000)) {
+            try { $run.Kill() } catch { }
+            return @()
+        }
+        if ($run.ExitCode -ne 0) { return @() }
+        return @($out.Result -split "`n" | ForEach-Object { $_.TrimEnd("`r") } | Where-Object { $_ })
+    } finally { $run.Dispose() }
+}
+
+function Get-WslNote {
+    # The lines for the user's shell in WSL, or nothing: if that shell has an
+    # nclip function already, or if WSL can't be asked.
+    #
+    # Where nclip.exe is, as WSL sees it. wslpath is started without a shell
+    # in between (-e), and the path is given with forward slashes, so nothing
+    # reads its backslashes as something else.
+    $exe = Invoke-Wsl ('-e wslpath -u "{0}"' -f (Join-Path $Target 'nclip.exe').Replace('\', '/')) | Select-Object -First 1
+    if (-not $exe -or -not $exe.StartsWith('/')) { return @() }
+    # The user's own shell there, started as it starts for them, says what
+    # nclip is. The last line tells an answer from a shell that did not run.
+    $asked = Invoke-Wsl '-e sh -c "s=$(getent passwd $(id -un) | cut -d: -f7); ${s:-sh} -ic ''type nclip'' </dev/null 2>/dev/null; echo nclip-was-asked"'
+    if ($asked.Count -eq 0 -or $asked[-1] -ne 'nclip-was-asked') { return @() }
+    if ($asked | Where-Object { $_ -match '^nclip is .*function' }) { return @() }
+    # A path with a space or a sign in it is written in quotes.
+    if ($exe -notmatch '^[A-Za-z0-9/._-]+$') { $exe = "'" + $exe.Replace("'", "'\''") + "'" }
+    return @(
+        'unalias nclip 2>/dev/null',
+        'function nclip {',
+        ('  local exe={0}' -f $exe),
+        '  if [[ -t 0 && ! -t 1 ]]; then "$exe" "$@" </dev/null; else "$exe" "$@"; fi',
+        '}',
+        'export WSLENV=NCLIP_AS:$WSLENV'
+    )
+}
+
 if ($Uninstall) {
     Stop-Watcher
     Remove-ItemProperty -Path $RunKey -Name 'nclip' -ErrorAction SilentlyContinue
@@ -174,9 +228,13 @@ Write-Host ('nclip {0} is installed in {1}.' -f $version, $Target)
 Write-Host 'nclipd is running and starts with every login. What you copy from now on is in the history.'
 Write-Host 'Open a new terminal and type: nclip'
 if (Test-Wsl) {
-    Write-Host ''
-    Write-Host 'A note for WSL: nclip works there too, as nclip.exe. With these two lines in your'
-    Write-Host '~/.bashrc or ~/.zshrc it is nclip there as well, and NCLIP_AS reaches it:'
-    Write-Host '  alias nclip=nclip.exe'
-    Write-Host '  export WSLENV=NCLIP_AS:$WSLENV'
+    $note = @(Get-WslNote)
+    if ($note.Count -gt 0) {
+        Write-Host ''
+        Write-Host 'A note for WSL: nclip works there too, as nclip.exe. With these lines in your'
+        Write-Host '~/.zshrc or ~/.bashrc it is nclip there as well, also in front of a pipe as in'
+        Write-Host 'nclip | tail, and NCLIP_AS reaches it:'
+        Write-Host ''
+        foreach ($line in $note) { Write-Host $line }
+    }
 }

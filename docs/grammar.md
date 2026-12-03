@@ -70,6 +70,8 @@ nclip '#invoice' '@kowalski' '@!now-7d'    bash, zsh: quotes do the same
 
 The backslash forms mean the same in all four shells. A term can be given as an argument of its own or several in one quoted argument; `nclip "invoice #paid"` and `nclip invoice \#paid` are the same query. To search for a word that is also a command of nclip, put `--` first: `nclip -- get`.
 
+The command line answers one query differently from the popup, without reading it differently: a query that is one entry number and nothing else, `nclip 0xa3f2`, finds that one entry, and nclip prints it whole instead of its line. With `-l` nclip prints the newest entry a query finds, whole; a count in front, `nclip -l 2 invoice`, is the option's and not a term of the query.
+
 ## Not in nclip
 
 Neo's grammar has more: quoted phrases, `-` for "not", `OR`, properties with values. nclip reads none of them as operators; a query that only uses the terms above means the same in both.

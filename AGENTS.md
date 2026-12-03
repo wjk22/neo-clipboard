@@ -2,7 +2,7 @@
 
 Notes for anyone, human or AI, who changes this repository.
 
-**To use nclip as an AI** (read the user's clipboard history, search it, put text into it), read [docs/ai/nclip/SKILL.md](docs/ai/nclip/SKILL.md). In short: set `NCLIP_AS` to your name; "look at nclip 3f" is `nclip get 3f`; "search nclip for invoice" is `nclip invoice`; pipe things in with your tags; `#secret` entries are not yours to read.
+**To use nclip as an AI** (read the user's clipboard history, search it, put text into it), read [docs/ai/nclip/SKILL.md](docs/ai/nclip/SKILL.md). In short: set `NCLIP_AS` to your name; "look at nclip 3f" is `nclip 0x3f`; "what did I copy last?" is `nclip -l`; "search nclip for invoice" is `nclip invoice`; pipe things in with your tags; `#secret` entries are not yours to read.
 
 ## What this is
 
@@ -10,11 +10,14 @@ A clipboard history for Windows in two programs. `nclipd.exe` records every copy
 
 ## Ground rules
 
-- **Every copy is its own entry.** Nothing is merged or skipped as a duplicate. nclipd skips only what nclip itself put on the clipboard, which carries the clipboard format `nclip`. The same content put on the clipboard again within a second is a program writing its copy twice, and is recorded once.
+- **Every copy is its own entry.** Nothing is merged or skipped as a duplicate. nclipd skips only what nclip itself put on the clipboard, which carries the clipboard format `nclip`. The same content put on the clipboard again within a second is a program writing its copy twice, and is recorded once; the second counts from when nclipd was done with the first, which for a large picture on a busy computer is later than when it arrived.
 - **Numbers are never reused.** A deleted entry leaves a gap.
-- **Secrets stay from AIs.** A caller with `NCLIP_AS` or `--as` gets no `#secret` entry: not in a list, a search, `get`, `tag` or `delete`, with no option. The text read from a picture is content like any other: it goes through the same detection, so a picture with a secret written in it is `#secret`, and its text is masked and withheld like the picture. Until a picture was read nobody knows whether it is one, so an AI gets no unread picture either: none in a list or a search, and one asked for by number or as `last` is read first, and not given if that fails. A failed reading is not a reading: the picture stays unread and is tried again. Only where Windows has no recognition language at all does a picture count as read, without text. A new command or output has to keep that; `TestSecretsForPeopleAndAIs` is where it is checked.
+- **Secrets stay from AIs.** A caller with `NCLIP_AS` or `--as` gets no `#secret` entry: not in a list, a search, by its number, with `-l`, `-b`, `get`, `tag`, `untag` or `delete`, with no option. The text read from a picture is content like any other: it goes through the same detection, so a picture with a secret written in it is `#secret`, and its text is masked and withheld like the picture. Until a picture was read nobody knows whether it is one, so an AI gets no unread picture either: none in a list or a search, and one asked for by number, with `-l` or as `last` is read first, and not given if that fails; with `-l 3`, the pictures on the way down to the third are read too. A failed reading is not a reading: the picture stays unread and is tried again. Only where Windows has no recognition language at all does a picture count as read, without text. A new command or output has to keep that; `TestSecretsForPeopleAndAIs` is where it is checked.
 - **Content is written to one place, the encrypted history.** The text read from pictures included. Not to nclipd.log, not to an error message, not to a temp file. Pictures are the one exception, by design: plain PNG files under `images\`.
 - **Files are never copied**, only their paths.
+- **A text keeps two more forms, and no others.** The **HTML Format** and the **Rich Text Format** a copy offers are kept beside its plain text, in the same encrypted entry, as the copying program wrote them, and Enter gives all three back. No Excel formats, no OLE objects, no list of formats to choose from. The list, the search and the command line go by the plain text; Shift+Enter pastes the plain text alone.
+- **A text over 1 MB is not recorded**, copied or piped. The watcher reads no more of a text than that, asks for the HTML and RTF only once the text is in and within the limit (a program like Excel makes them when asked, and that can take it seconds), and leaves out a form that is over 8 MB. nclipd.log gets one line, without the content. Pictures have no limit.
+- **`nclip` alone prints the clips and nothing else.** One line per entry, how it starts: no number, no type, no date. Those are `-v`, and the second line is `-vv`. What prints one entry whole (`-l`, a lone `0x` number, `get`) gives a picture to a terminal as the text in it and to a file or a pipe as the PNG; `-b` gives the bytes as they are, and never to a terminal.
 - **nclip never brings up the recovery words by itself.** Only `--help` and the message of a locked history mention them.
 - **A history without its key stays locked.** No new key is made over an existing history.
 - **The grammar is a subset of Neo's.** `docs/grammar.md` is the written form and `docs/grammar-examples.json` the contract; a change to the grammar changes both, and nothing is added that Neo reads differently.
@@ -22,7 +25,7 @@ A clipboard history for Windows in two programs. `nclipd.exe` records every copy
 - **The keys are the popup's, also while the preview's window is up.** Windows gives the keyboard to a window that is made, clicked or moved; the preview's gives it back at once, and the popup goes away only when neither of nclip's windows is in front. A change to the preview is checked on that, with the preview over the popup and beside it, and on screens with different scaling.
 - **A paste goes by the history, not by the list.** The popup's list is as old as its last search. What Enter and Shift+Enter put on the clipboard, and whether it is kept out of other clipboard histories, is decided on the entry as the history has it at that moment; a picture that was not read yet goes as a secret does.
 - **The popup opens with the keyboard in the search field, and Enter pastes into the window it was called from.** Every change to the popup is checked on these two first, on a watcher that was just started too: its first popup is made differently from the later ones. If that window can't be brought back to the front, nothing is typed anywhere.
-- **`#type:`, `#app:` and `#format:` are nclip's own tags.** Nobody else sets them. A `#format:` tag is set only for a text that is surely that format: a missed tag costs nothing, a wrong one is noise.
+- **`#type:`, `#app:` and `#format:` are nclip's own tags.** Nobody else sets them. `#type:` and `#app:` never come off; every other tag can be taken off, `#secret` and a `#format:` included, with `nclip untag` or by deleting it from the line Shift+T opens, which saves what it holds. A `#format:` tag is set only for a text that is surely that format: a missed tag costs nothing, a wrong one is noise.
 - **Copying is never slowed down.** Pictures are read in a run of their own, `nclipd --read`, which the watcher starts at idle priority after a picture is stored; one picture at a time, the newest first.
 - **Real dates and times everywhere**, as `2026-12-02 18:21`. No "2h ago".
 - **No settings window and no notifications.**
@@ -34,10 +37,10 @@ A clipboard history for Windows in two programs. `nclipd.exe` records every copy
 | Path | What it holds |
 | --- | --- |
 | `cmd/nclip`, `cmd/nclipd` | the two programs; a few lines each that wire the packages together. `nclipd --read` is the run that reads the text in pictures |
-| `internal/cli` | the nclip command: options, list, search, pipe, get, tag, delete, recovery, restore |
+| `internal/cli` | the nclip command: options, list, search, one entry whole, pipe, tag, untag, delete, recovery, restore |
 | `internal/popup` | what the popup knows and does, without a window: search, selection, views, personas, preview and where its window goes, details, tagging, revealing |
 | `internal/ui` | the popup drawn with Gio, and its keys; it knows no window either, so its tests send keys on any system |
-| `internal/store` | the history: schema, encryption, full-text index, picture files, the text read from them, format tags, the sweep |
+| `internal/store` | the history: schema, encryption, full-text index, picture files, the text read from them, a text's HTML and RTF, tags, format tags, the sweep |
 | `internal/query` | the search grammar |
 | `internal/secret` | what counts as a secret, and how one is masked |
 | `internal/bip39` | the key as 24 words and back |
