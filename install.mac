@@ -52,7 +52,9 @@ if [ "$uninstall" = 1 ]; then
             say "Your history is still in $history; delete that folder if you want it gone too."
         fi
     fi
-    say "macOS still lists nclipd in System Settings, Privacy & Security, Accessibility, if you let it type; remove it there if you like."
+    say "If you let nclipd type, macOS still lists it in the System Settings, Privacy & Security, Accessibility"
+    say "(Device Control and Data Access, as macOS 27 calls it); remove it there if you like. The item nclip in"
+    say "your login keychain is what the history's key opens with: it stays as long as the history does."
     exit 0
 fi
 
@@ -160,9 +162,10 @@ if launchctl bootstrap "gui/$(id -u)" "$agent" 2> /dev/null && { launchctl kicks
         say "control this Mac, which is what typing Cmd+V takes. Open the System Settings from its question and"
         say "switch nclipd on. Until then Enter copies, and you press Cmd+V yourself."
     elif [ "$same" = no ]; then
-        say "macOS knows a program that was built here by its very bytes, and this is a new one: if you let"
-        say "nclipd type before, it asks again the first time you press Enter. In the System Settings, Privacy &"
-        say "Security, Accessibility, switch nclipd off and on again. Until then Enter copies."
+        say "macOS knows a program that was built here by its very bytes, and this is a new one. If you let"
+        say "nclipd type before, that was the old one: in the System Settings, Privacy & Security, Accessibility"
+        say "(Device Control and Data Access, as macOS 27 calls it), select nclipd and remove it with the minus"
+        say "button. The next Enter in the popup has macOS ask again, as the first time. Until then Enter copies."
     fi
 elif [ "$start" = yes ]; then
     say "You are not logged in at this Mac's screen: nclipd starts with your next login."

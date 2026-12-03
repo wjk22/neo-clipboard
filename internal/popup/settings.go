@@ -36,7 +36,7 @@ type Setup struct {
 // them takes, for the row of the settings that says what Enter does.
 var PasteKeys, pasteLeave = func() (string, string) {
 	if runtime.GOOS == "darwin" {
-		return "Cmd+V", "the leave of macOS, under Accessibility in its settings, which it asks you for once"
+		return "Cmd+V", "the leave of macOS, under Privacy & Security in its settings, which it asks you for once"
 	}
 	return "Ctrl+V", "the desktop's leave, which it asks you for once"
 }()

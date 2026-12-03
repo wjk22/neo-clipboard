@@ -8,6 +8,7 @@ Everything nclip does, in one place: every key of the popup, every term of the s
 - [Text in pictures](#text-in-pictures)
 - [WSL](#wsl)
 - [Linux](#linux): what is different on KDE Plasma
+- [macOS](#macos): what is different on a Mac
 - [AI teammates](#ai-teammates)
 - [Who copied](#who-copied)
 - [Secrets](#secrets)
@@ -15,7 +16,7 @@ Everything nclip does, in one place: every key of the popup, every term of the s
 
 ## Install
 
-nclip runs on Windows 10 and 11, and on Linux with KDE Plasma 6 on Wayland.
+nclip runs on Windows 10 and 11, on Linux with KDE Plasma 6 on Wayland, and on a Mac.
 
 ### On Windows
 
@@ -52,6 +53,26 @@ Everything goes into your own account. The one exception are packages, through a
 To update: `git pull`, then `./install` again; it suggests what you chose the last time. To remove: `./install --uninstall`, which stops nclipd and takes the programs away; it asks whether your history goes too, and keeps it unless you say yes.
 
 Right after the install KDE asks you one thing, and at your first paste a second; both are described under [Linux](#linux).
+
+### On a Mac
+
+Tried on macOS 27.2 on a Mac with Apple silicon.
+
+```
+git clone https://github.com/wjk22/neo-clipboard
+cd neo-clipboard
+./install
+```
+
+The same guided installer as on Linux: the folder for the two programs (`~/.local/bin`), whether nclip starts when you log in, whether that folder goes onto your PATH, in `~/.zshrc`, if it is not there. Then it shows what it is going to do, and does it after one last Enter, **Deploy**. `./install --yes` takes every suggestion and asks nothing.
+
+It builds `nclip` and `nclipd` on your Mac, copies them to that folder, writes the launch agent by which macOS starts `nclipd`, and starts it now. The build takes Apple's command line tools, for their C compiler; where they are missing, macOS installs them in a window of its own once you agreed, and the installer goes on when that is done. If Go is not installed, it fetches Go from go.dev into the clone for the build. Everything goes into your own account, and nothing asks for a password.
+
+macOS says in a notification of its own that "nclipd" can run in the background, and lists it under Login Items & Extensions in its settings.
+
+To update: `git pull`, then `./install` again; it suggests what you chose the last time. After an update macOS asks once more whether nclipd may type; see [macOS](#macos). To remove: `./install --uninstall`, which stops nclipd and takes the programs and the launch agent away; it asks whether your history goes too, and keeps it unless you say yes.
+
+The first time you press Enter in the popup, macOS asks you one thing; it is described under [macOS](#macos).
 
 ## The popup
 
@@ -130,12 +151,12 @@ The popup follows the system's dark or light setting, and the screen's scaling u
 | --- | --- |
 | **Personas** | Enter makes one the default: what you copy is recorded for it. **Shift+R** renames it, and its copies go along. **Del** takes it out of the switch; its copies keep their label and `@name` still finds them. **Ctrl+↑ Ctrl+↓** set the order Shift+Tab goes through. "+ New persona" makes one. One persona always stays. |
 | **Hotkey** | **Ctrl+`** by default. `Ctrl`, `Alt`, `Shift` and `Win` with a letter, a digit, `F1`–`F24` or `Space`, typed as `ctrl+alt+v`. The `` ` `` is the key left of the 1, whatever your keyboard prints on it. A plain key, or one with Shift only, is a key you type and is refused (function keys are the exception). The new hotkey counts at once; if another program holds it already, the page says so and the old one stays. Ctrl+` is also the terminal key in VS Code and Windows Terminal; while nclipd runs, it is nclip's. |
-| **Start with Windows** | on or off; on Linux the row is **Start at login** |
+| **Start with Windows** | on or off; on Linux and on a Mac the row is **Start at login** |
 | **Apps to ignore** | programs whose copies are not recorded, by the name in their `#app:` tag, with commas between: `keepassxc, 1password` |
 | **Keep history** | forever by default, or a number of days. Entries older than that are deleted for good, within the hour. What is tagged `#keep` or `#pin` stays (see [Pins and kept entries](#pins-and-kept-entries)), and so does what is in the trash. |
 | **Recovery words** | Enter shows the 24 words on the page, Enter again hides them; see [The recovery words](#the-recovery-words) |
-| **Pictures folder** | Enter opens it in Explorer, on Linux in your file manager |
-| **Config file** | Enter opens it in Notepad, on Linux in the program you have for such files |
+| **Pictures folder** | Enter opens it in Explorer, on Linux in your file manager, on a Mac in the Finder |
+| **Config file** | Enter opens it in Notepad, on Linux in the program you have for such files, on a Mac in the one for text |
 
 Underneath is a plain file, `%LOCALAPPDATA%\nclip\config.json`, which you can edit by hand. `nclip config` says where it is and opens it:
 
@@ -216,7 +237,7 @@ Two shell notes. Windows PowerShell 5 turns every non-ASCII character into `?` b
 
 ## Text in pictures
 
-nclip reads what is written in every picture you copy, with the text recognition that is part of Windows, in the languages Windows has it for on your computer; on Linux with Tesseract, see [Linux](#linux). Nothing is downloaded and nothing leaves the computer. It happens in the background a moment after the copy and never slows a copy down; the pictures that were in your history before are read once, newest first.
+nclip reads what is written in every picture you copy, with the text recognition that is part of Windows, in the languages Windows has it for on your computer; on Linux with Tesseract, see [Linux](#linux), and on a Mac with the recognition of macOS, see [macOS](#macos). Nothing is downloaded and nothing leaves the computer. It happens in the background a moment after the copy and never slows a copy down; the pictures that were in your history before are read once, newest first.
 
 - **Search finds it.** A word that is written in a picture finds the picture, in the popup and on the command line. The details (Shift+D) show the whole text with the found words in yellow, and the Tab view shows how it starts.
 - **Shift+Enter pastes it**, the text instead of the picture, into the window you came from and with the same care as Enter. On a picture that has not been read yet, it reads it first and pastes then. On a picture without text it pastes nothing, and the last row says so. On a text entry it does what Enter does.
@@ -284,6 +305,38 @@ On KDE Plasma 6 on Wayland nclip is the same program: the same popup with the sa
 
 **The same history on both systems.** A history made on Windows opens on Linux and the other way round: copy `history.db` and the `images` folder into nclip's folder there, without the `key`, and run `nclip restore` with your [recovery words](#the-recovery-words).
 
+## macOS
+
+On a Mac nclip is the same program: the same popup with the same keys, the same command line in zsh and bash, the same history file. Everything in this manual holds there. This section is what differs, and why.
+
+**The keys are the same ones, Ctrl included.** The hotkey is **Ctrl+`**, Ctrl+Enter pastes on one line, Ctrl+↑ and Ctrl+↓ order the personas: Ctrl, not Cmd. In the **Hotkey** row of the [settings](#settings), `Cmd` and `Option` are written as that, `ctrl+option+v`. A Mac's keyboard has no Insert key, so Space marks; on one without Del, Del is **Fn+Delete**, and PgUp, PgDn, Home and End are Fn with the arrows.
+
+**macOS asks you one thing, once: whether nclipd may type.** The first time you press Enter in the popup, macOS says that "nclipd" would like to control this Mac. Choose **Open System Settings** there and switch nclipd on in the list it shows, which is in Privacy & Security and is called Accessibility (Device Control and Data Access on macOS 27); macOS asks for your password for that. From then on Enter types Cmd+V into the program you came from, also after nclipd was started anew. Cmd+V is all nclip ever types.
+
+**Until then, and if you say Deny, Enter copies**: the entry is on the clipboard, and a short note at the top of the screen says "nclip copied it. Press Cmd+V to paste." The row **Enter** in the settings says which of the two it is, "types Cmd+V into the window" or "copies only: you press Cmd+V", and Enter on it switches; in `config.json` it is `"paste": "copy"`. While it says "copies only", macOS is not asked. Enter also only copies, with the same note, when the program you came from is no longer in front, when no program was in front as you called the popup, when something else was copied meanwhile, or when you keep Shift, Ctrl, Option or Cmd held down for more than a moment after Enter. macOS gives what is typed to the program in front, so that is what nclip looks at; it never types into another one.
+
+**After an update macOS asks again.** nclip is built on your Mac and signed by nobody, and macOS knows such a program by its very bytes: an updated nclipd is another program to it. The entry of the old one stays in that list, switched on, and counts for nothing; switching it off and on does not help. Select it and remove it with the **−** button under the list. The next Enter in the popup then has macOS ask as the first time, and you switch the new nclipd on. nclip has macOS ask once for each version; if it has asked already, before you removed the old entry, switch the row **Enter** of nclip's settings to "copies only" and back, and the next Enter asks again.
+
+**The note is nclip's own.** macOS shows notifications only for an app it knows by a name, which two bare programs are not. What nclip has to tell you, it shows in a small dark note at the top of the screen that goes by itself.
+
+**The popup and its panel are one window.** As on Plasma, the panel is the part of it that grows out to the side with more room, and goes again; the list does not move, and the panel can't be dragged or resized. The window comes up at the mouse pointer, moved inward as far as it takes to be on the screen, and follows the light or dark look of macOS.
+
+**The icon is in the menu bar**, and nclipd has none in the Dock. A click opens the popup; a right click, or a click with Ctrl held, offers your personas, **Settings…**, **Pause** and **Quit**.
+
+**A copy is noticed within a fifth of a second.** macOS tells no program that something was copied; nclipd looks five times a second whether the clipboard has changed. Two copies within that time are one to it, the later one.
+
+**`#app:` is there only when the program names itself.** macOS does not tell which program made a copy, and nclip does not guess from the one in front. A copy has an `#app:` tag when the copying program put its own name beside it, as some tools do; most copies have none, and App and Window in the details are empty. So **Apps to ignore** in the settings can only leave out programs that name themselves.
+
+**Password managers.** A copy that is marked the way password managers on a Mac mark theirs, as concealed or as transient, is recorded as a `#secret` and shown masked. What nclip itself puts on the clipboard for a secret carries the same mark, so that other clipboard histories that go by it leave it out.
+
+**Text in pictures is read by macOS itself**, on your Mac, in the languages macOS recognises, which it tells apart by itself. There is nothing to install, so what the section [Text in pictures](#text-in-pictures) says about a computer that can read none does not come up. The text is taken as it is written, without a correction of spelling, which would make other words of names and code.
+
+**The command line** needs nothing in front or around it: `nclip`, `nclip /p`, `make 2>&1 | nclip \#build`. What you pipe in is on the clipboard, and stays there when nclip has ended. In a session from another computer, over ssh, the history is locked: its key opens with your login keychain, which is closed there. `security unlock-keychain` opens it for that session, with your password.
+
+**Where it is kept:** `~/Library/Application Support/nclip`, with the same files as on Windows. The `key` is locked to your login as it is on Windows: it is encrypted with a secret that is in your login keychain, as the item "nclip", and nowhere else. macOS opens that keychain when you log in. A program that runs as you, in your session, can ask for it, as it can ask Windows for the key there. Start at login is the launch agent `~/Library/LaunchAgents/net.sn-s.nclip.plist`. The file is there whether the row **Start at login** says on or off; the row changes one line in it. Through it nclipd is started in its own name, which is the name macOS asks you about.
+
+**The same history on all three systems.** A history made on Windows or Linux opens on a Mac and the other way round: copy `history.db` and the `images` folder into nclip's folder there, without the `key`, and run `nclip restore` with your [recovery words](#the-recovery-words).
+
 ## AI teammates
 
 nclip is made to share with the AIs you work with. You say "look at nclip 3f" or "search nclip for the invoice", and they run `nclip 0x3f` or `nclip invoice`. You copy an error in a browser, and your coding agent reads it without you pasting it into the chat. They copy a result for you, and it is on your clipboard and in your history, under their name.
@@ -306,7 +359,7 @@ nclip is made to share with the AIs you work with. You say "look at nclip 3f" or
 
 A picture can be a secret without anyone knowing it yet: what makes it one is written in it. So a picture that has not been read is kept from them too. It is in none of their lists and searches, and when one of them asks for it by its number or with `-l`, nclip reads it first and decides then. A picture Windows fails to read is not given to them. That goes for a computer where Windows can read no text at all, too: there no picture reaches an AI until Windows has a language to read it in.
 
-To be clear about what that is: an agreement with the AI, not a wall. Neither Windows nor Linux enforces it. A program running as you can call nclip without `NCLIP_AS`, and can read the key and the picture files, which are plain PNG files in `images\`, just as you can. And it is as good as the recognition: a password that nclip does not take for one, or that Windows misreads in a picture, is not tagged, and an AI can get it. For AIs that follow their instructions, it keeps the passwords nclip recognises out of their context.
+To be clear about what that is: an agreement with the AI, not a wall. No system enforces it. A program running as you can call nclip without `NCLIP_AS`, and can read the key and the picture files, which are plain PNG files in `images\`, just as you can. And it is as good as the recognition: a password that nclip does not take for one, or that Windows misreads in a picture, is not tagged, and an AI can get it. For AIs that follow their instructions, it keeps the passwords nclip recognises out of their context.
 
 ## Who copied
 
@@ -318,16 +371,16 @@ Out of the box, everything you copy belongs to your user name on the computer. T
 
 What looks like a password, a key or a token is tagged `#secret`, and so is whatever a password manager marks as confidential when it copies. A picture is tagged too, when the text in it looks like one: a screenshot of a login, a key in a terminal. Recognition is a best effort: it knows the common token formats, a Neo Remote relay address with its key, and what a password usually looks like. A link is a secret only when it carries one: a name and password before the `@`, a token of a known format, or a parameter named like one, `?token=…`, `&api_key=…`. In a picture it sees only what Windows read there, which can be wrong for a line cut in half or small type. Anything it misses you tag yourself, `nclip tag a3f2 \#secret` or Shift+T. Something it took for a secret that is none, you untag the same way: `nclip untag a3f2 \#secret`, or delete `#secret` from the line Shift+T opens. From then on it is shown in full and AIs can read it.
 
-You see a secret masked: its first three characters, eight stars and its last two, as `s^2********3t`, in the list, the details, the preview and on the command line. The stars are always eight, and nothing else tells how large it is either: no count of characters, lines or files. A secret of fewer than ten characters is the stars alone, `********`. Shift+V in the popup shows the selected one for real until you move on, and `nclip --reveal 0xa3f1` prints it whole. A picture tagged `#secret` is shown only while Shift+V has it up, its text is masked like any other secret, and the command line gives the picture, or its text in full, only with `--reveal`. A secret you pipe into nclip or paste from the popup goes onto the clipboard the way a password manager puts it there: kept out of Windows' clipboard history, its cloud clipboard and other clipboard managers, KDE's Klipper among them. So does a picture you paste before it has been read. The popup goes by what the history says at the moment you press Enter, not by what it listed when it came up.
+You see a secret masked: its first three characters, eight stars and its last two, as `s^2********3t`, in the list, the details, the preview and on the command line. The stars are always eight, and nothing else tells how large it is either: no count of characters, lines or files. A secret of fewer than ten characters is the stars alone, `********`. Shift+V in the popup shows the selected one for real until you move on, and `nclip --reveal 0xa3f1` prints it whole. A picture tagged `#secret` is shown only while Shift+V has it up, its text is masked like any other secret, and the command line gives the picture, or its text in full, only with `--reveal`. A secret you pipe into nclip or paste from the popup goes onto the clipboard the way a password manager puts it there: kept out of Windows' clipboard history, its cloud clipboard and other clipboard managers, KDE's Klipper among them, and on a Mac those that go by the mark password managers set. So does a picture you paste before it has been read. The popup goes by what the history says at the moment you press Enter, not by what it listed when it came up.
 
 ## Where it is kept
 
-Everything is in `%LOCALAPPDATA%\nclip`, on Linux in `~/.local/share/nclip`:
+Everything is in `%LOCALAPPDATA%\nclip`, on Linux in `~/.local/share/nclip`, on a Mac in `~/Library/Application Support/nclip`:
 
 | | |
 | --- | --- |
 | `history.db` | the history, with the HTML and rich text of what was copied with them, the text read from pictures and the search index, the whole file encrypted |
-| `key` | the key to it, locked by Windows (DPAPI) to your login; on Linux a file that only you can read |
+| `key` | the key to it, locked by Windows (DPAPI) to your login; on a Mac locked to it through your login keychain; on Linux a file that only you can read |
 | `images\2026\12\2026-12-02 18-21-07 0a3f4.png` | pictures, one PNG each, a folder per month, **not encrypted**, so you can open them like any other picture |
 | `config.json` | the [settings](#settings): your personas, the hotkey, apps to ignore, how long to keep |
 | `state.json` | the popup's view and persona as you left them, and the place and size you gave the panel |
@@ -358,4 +411,4 @@ PowerShell has no `<`. There it is `nclip restore -i neo-clipboard-recovery.txt`
 
 To bring the history back, download the attachment and run `nclip restore < neo-clipboard-recovery.txt`, then delete the file again. Without a file at all: `nclip recovery --copy`, and paste the words straight into a Secure Note.
 
-Restore reads the words forgivingly: any mix of spaces and line breaks, capitals or not, Windows line ends, and a file in UTF-16 as PowerShell 5 writes it with `>`. If the words are wrong, be it one of them, it says so in one line and changes nothing. nclip will never remind you of the words. To move to a new computer, copy `history.db` and `images\` into `%LOCALAPPDATA%\nclip` there, or into `~/.local/share/nclip` on Linux, and restore. The key file stays behind: it opens nothing on another computer.
+Restore reads the words forgivingly: any mix of spaces and line breaks, capitals or not, Windows line ends, and a file in UTF-16 as PowerShell 5 writes it with `>`. If the words are wrong, be it one of them, it says so in one line and changes nothing. nclip will never remind you of the words. To move to a new computer, copy `history.db` and `images\` into `%LOCALAPPDATA%\nclip` there, or into `~/.local/share/nclip` on Linux or `~/Library/Application Support/nclip` on a Mac, and restore. The key file stays behind: it opens nothing on another computer.
