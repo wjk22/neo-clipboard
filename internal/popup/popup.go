@@ -20,7 +20,7 @@ import (
 // Store is the part of the history the popup uses.
 type Store interface {
 	Find(store.Filter) ([]store.Entry, error)
-	Tag(id int64, tags []string) (store.Entry, error)
+	SetTags(id int64, tags []string) (store.Entry, error)
 	Tags() ([]string, error)
 	Path(store.Entry) string
 }
@@ -218,7 +218,16 @@ func (m *Model) Command(letter rune) {
 			m.Note = err.Error()
 			return
 		}
-		m.known, m.back, m.Mode, m.Tag = known, m.Mode, Tagging, ""
+		// The line opens with the tags the entry has, each with its sign
+		// and a space behind the last: the next one is typed right on,
+		// and one that is deleted comes off.
+		own := ""
+		for _, t := range e.Tags {
+			if !store.Fixed(t) {
+				own += "#" + t + " "
+			}
+		}
+		m.known, m.back, m.Mode, m.Tag = known, m.Mode, Tagging, own
 	case 'R':
 		if !e.Secret() {
 			m.Note = "R reveals a secret; this entry is none"
@@ -477,16 +486,18 @@ func (m *Model) Complete() {
 	m.Tag += rest
 }
 
-// ApplyTag gives the selected entry the tags in the tag line and closes the
-// line. A tag that can't be one leaves the line open and says why.
+// ApplyTag makes what the tag line holds the tags of the selected entry, and
+// closes the line: a tag that was typed is added, one that was deleted from
+// the line comes off, #secret too. #app: and #type: are not in the line and
+// stay. A tag that can't be one leaves the line open and says why.
 func (m *Model) ApplyTag() {
 	e, ok := m.Current()
 	done, word := m.typedTags()
 	if word != "" {
 		done = append(done, word)
 	}
-	if ok && len(done) > 0 {
-		tagged, err := m.Store.Tag(e.ID, done)
+	if ok {
+		tagged, err := m.Store.SetTags(e.ID, done)
 		if err != nil {
 			m.Note = err.Error()
 			return

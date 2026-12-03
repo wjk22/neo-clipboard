@@ -288,7 +288,9 @@ func (u *UI) key(gtx C, k key.Event) {
 	default: // P, D, T or R with Shift
 		m.Command(command(k))
 		if m.Mode == popup.Tagging {
-			u.tag.SetText("")
+			// The line has the entry's tags; typing goes on behind them.
+			u.tag.SetText(m.Tag)
+			u.tag.SetCaret(u.tag.Len(), u.tag.Len())
 		}
 	}
 }

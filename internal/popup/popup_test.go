@@ -297,27 +297,31 @@ func TestTagging(t *testing.T) {
 	if m.Mode != Tagging {
 		t.Fatal("T didn't open the tag line")
 	}
+	// The line has the entry's own tags, and not its #type:.
+	if m.Tag != "#inbox " {
+		t.Errorf("the tag line opened with %q", m.Tag)
+	}
 	if rest, offers := m.Completion(); rest != "" || offers != nil {
 		t.Errorf("offers before anything is typed: %q %v", rest, offers)
 	}
-	m.SetTag("In")
+	m.SetTag("#inbox In")
 	// The most used first; a tag the entry has is not offered.
 	if rest, offers := m.Completion(); rest != "voice" || !reflect.DeepEqual(offers, []string{"invoice"}) {
 		t.Errorf("in → %q %v", rest, offers)
 	}
 	m.Complete()
-	if m.Tag != "invoice" {
+	if m.Tag != "#inbox invoice" {
 		t.Errorf("completed to %q", m.Tag)
 	}
-	m.SetTag("invoice #e")
+	m.SetTag("#inbox invoice #e")
 	if rest, _ := m.Completion(); rest != "rror" {
 		t.Errorf("second word → %q", rest)
 	}
-	m.SetTag("invoice #newtag ")
+	m.SetTag("#inbox invoice #newtag ")
 	if rest, _ := m.Completion(); rest != "" {
 		t.Errorf("after a space → %q", rest)
 	}
-	m.SetTag("invoice #newtag")
+	m.SetTag("#inbox invoice #newtag")
 	m.ApplyTag()
 	e, _ := m.Current()
 	if m.Mode != List || !reflect.DeepEqual(e.Tags, []string{"inbox", "invoice", "newtag", "type:text"}) {
@@ -335,18 +339,32 @@ func TestTagging(t *testing.T) {
 		t.Error("Esc on the tag line should return to the preview")
 	}
 	m.Command('T')
-	if m.Tag != "" {
-		t.Errorf("the tag line kept %q", m.Tag)
+	if m.Tag != "#inbox #invoice #newtag " {
+		t.Errorf("the tag line opened with %q after Esc", m.Tag)
 	}
-	m.SetTag("app:evil")
+	m.SetTag("#inbox #invoice #newtag app:evil")
 	m.ApplyTag()
 	if m.Mode != Tagging || !strings.Contains(m.Note, "#app:") {
 		t.Errorf("a reserved tag: mode %d, %q", m.Mode, m.Note)
 	}
+	// A tag deleted from the line comes off; the others stay, and the
+	// entry is no longer found by the one that went.
+	m.SetTag("#inbox  #newtag")
+	m.ApplyTag()
+	if e, _ := m.Current(); m.Mode != Preview || !reflect.DeepEqual(e.Tags, []string{"inbox", "newtag", "type:text"}) {
+		t.Errorf("after deleting a tag from the line: mode %d, tags %v", m.Mode, e.Tags)
+	}
+	m.SetQuery("#invoice")
+	if got := numbers(m); !reflect.DeepEqual(got, []int64{2, 1}) {
+		t.Errorf("#invoice still finds %v, want the two others", got)
+	}
+	m.SetQuery("the")
+	// An emptied line takes all of them off.
+	m.Command('T')
 	m.SetTag("")
 	m.ApplyTag()
-	if m.Mode != Preview {
-		t.Error("an empty tag line should just close")
+	if e, _ := m.Current(); m.Mode != Preview || !reflect.DeepEqual(e.Tags, []string{"type:text"}) {
+		t.Errorf("after emptying the line: mode %d, tags %v", m.Mode, e.Tags)
 	}
 	// Tagging something #secret masks it at once.
 	m.Escape()
@@ -355,6 +373,16 @@ func TestTagging(t *testing.T) {
 	m.ApplyTag()
 	if e, _ := m.Current(); m.Line(e) != "the …ag" {
 		t.Errorf("after #secret: %q", m.Line(e))
+	}
+	// And taking #secret out of the line shows it again.
+	m.Command('T')
+	if m.Tag != "#secret " {
+		t.Errorf("the tag line of a secret opened with %q", m.Tag)
+	}
+	m.SetTag("")
+	m.ApplyTag()
+	if e, _ := m.Current(); e.Secret() || m.Line(e) != "the one to tag" {
+		t.Errorf("after taking #secret off: %v, %q", e.Tags, m.Line(e))
 	}
 }
 

@@ -337,6 +337,24 @@ func TestTagLine(t *testing.T) {
 	if d.m.Mode != popup.List || d.hidden != 0 {
 		t.Errorf("Esc on the tag line: mode %d, hidden %d", d.m.Mode, d.hidden)
 	}
+	// Shift+T opens the line with the entry's tags in it and the caret
+	// behind them; what Esc dropped is not there. A tag that is deleted
+	// from the line comes off with Enter, and one typed behind goes on.
+	d.shift("T")
+	if start, end := d.u.tag.Selection(); d.u.tag.Text() != "#invoice #urgent " || d.m.Tag != "#invoice #urgent " || start != 17 || end != 17 {
+		t.Fatalf("Shift+T on a tagged entry: field %q, tag %q, caret %d to %d", d.u.tag.Text(), d.m.Tag, start, end)
+	}
+	d.typ("paid")
+	d.router.Queue(key.EditEvent{Range: key.Range{Start: 0, End: 9}, Text: ""}, key.SelectionEvent{Start: 0, End: 0})
+	d.frame()
+	if d.m.Tag != "#urgent paid" {
+		t.Errorf("after deleting the first tag: %q", d.m.Tag)
+	}
+	d.press(key.NameReturn, 0)
+	d.frame()
+	if e, _ := d.m.Current(); d.m.Mode != popup.List || !reflect.DeepEqual(e.Tags, []string{"paid", "type:text", "urgent"}) {
+		t.Errorf("Enter on the edited line: mode %d, tags %v", d.m.Mode, e.Tags)
+	}
 }
 
 func TestEveryViewDraws(t *testing.T) {
