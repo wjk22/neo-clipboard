@@ -206,10 +206,12 @@ type pasteDesk struct {
 	front    uintptr
 	sequence uint32
 	mark     Mark // of the write that is on the clipboard; the zero one for another program's copy
+	busy     bool // another program holds the clipboard
 	held     int  // for so many looks a key is still down
 	typed    []uintptr
 	waits    int
 	during   func(waits int) // what happens while paste waits
+	reading  func()          // what happens while paste reads the mark
 }
 
 func (d *pasteDesk) typing() typing {
@@ -217,8 +219,19 @@ func (d *pasteDesk) typing() typing {
 		held:     func() bool { d.held--; return d.held >= 0 },
 		front:    func() uintptr { return d.front },
 		sequence: func() uint32 { return d.sequence },
-		mine:     func(m Mark) bool { return d.mark != (Mark{}) && d.mark == m },
-		send:     func() error { d.typed = append(d.typed, d.front); return nil },
+		mine: func(m Mark) error {
+			if d.reading != nil {
+				defer d.reading()
+			}
+			switch {
+			case d.busy:
+				return errors.New("held by another program")
+			case d.mark == (Mark{}) || d.mark != m:
+				return errChanged
+			}
+			return nil
+		},
+		send: func() error { d.typed = append(d.typed, d.front); return nil },
 		wait: func(time.Duration) {
 			d.waits++
 			if d.during != nil {
@@ -252,6 +265,8 @@ func TestPasteTypesIntoTheTargetOnly(t *testing.T) {
 		// read: the number is that write's, and so is the mark.
 		"another nclip's write": {front: target, sequence: 7, mark: theirs},
 		"keys held on":          {front: target, sequence: 7, mark: ours, held: 1000},
+		// The mark can't be read right now: it is not waited for.
+		"the clipboard is held by another program": {front: target, sequence: 7, mark: ours, busy: true},
 	} {
 		if name == "another window in front" {
 			d.during = func(int) { d.front = other }
@@ -265,6 +280,19 @@ func TestPasteTypesIntoTheTargetOnly(t *testing.T) {
 	d.during = func(int) { d.held = 1 }
 	if err := d.typing().paste(target, 7, ours); err == nil || len(d.typed) != 0 {
 		t.Errorf("a key pressed meanwhile: %v, typed into %v", err, d.typed)
+	}
+	// Reading the mark takes a moment. What changes in that moment is seen:
+	// the mark was this write's, and still nothing is typed.
+	for name, change := range map[string]func(d *pasteDesk){
+		"another window came to the front": func(d *pasteDesk) { d.front = other },
+		"a key was pressed":                func(d *pasteDesk) { d.held = 1 },
+		"something else was copied":        func(d *pasteDesk) { d.sequence++ },
+	} {
+		d := &pasteDesk{front: target, sequence: 7, mark: ours}
+		d.reading = func() { change(d) }
+		if err := d.typing().paste(target, 7, ours); err == nil || len(d.typed) != 0 {
+			t.Errorf("while the mark was read, %s: %v, typed into %v", name, err, d.typed)
+		}
 	}
 }
 

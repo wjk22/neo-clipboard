@@ -257,23 +257,25 @@ func SetClipboard(c Clip) (Mark, error) {
 	}, func() { pEmptyClipboard.Call() })
 }
 
-// clipboardMark is the mark of nclip's write that is on the clipboard, if
-// what is there is one.
-func clipboardMark() (mark Mark, ok bool) {
+// mine reports whether what is on the clipboard is nclip's write with a
+// mark: nil if it is. It does not wait for the clipboard. If another program
+// holds it in this moment, the answer is no: a paste is not to stand still
+// between its last look at the desktop and its keys.
+func mine(mark Mark) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	if err := openClipboard(0); err != nil {
-		return mark, false
+	if ok, _, _ := pOpenClipboard.Call(0); ok == 0 {
+		return errors.New("another program held the clipboard in that moment, so nothing was typed; the entry is on the clipboard")
 	}
 	defer pCloseClipboard.Call()
 	if !available(fmtOwn()) {
-		return mark, false
+		return errChanged
 	}
-	b := data(fmtOwn())
-	if len(b) < len(mark) { // Windows may hand out more bytes than were put in, never fewer
-		return mark, false
+	// Windows may hand out more bytes than were put in, never fewer.
+	if b := data(fmtOwn()); len(b) < len(mark) || Mark(b[:len(mark)]) != mark {
+		return errChanged
 	}
-	return Mark(b[:len(mark)]), true
+	return nil
 }
 
 // clipForms are the forms a Clip goes onto the clipboard in. nclip's marker,

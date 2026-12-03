@@ -734,10 +734,7 @@ var desktop = typing{
 		return front
 	},
 	sequence: ClipboardSequence,
-	mine: func(mark Mark) bool {
-		on, ok := clipboardMark()
-		return ok && on == mark
-	},
+	mine:     mine,
 	send: func() error {
 		const control, keyUp = 0x11, 2
 		keys := []keyInput{

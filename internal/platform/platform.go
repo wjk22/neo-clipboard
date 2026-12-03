@@ -105,11 +105,11 @@ func publish(forms []form, set func(form) error, empty func()) error {
 // typing is what pasting asks of the desktop. Windows answers in nclipd; the
 // tests have a desktop of their own.
 type typing struct {
-	held     func() bool     // Ctrl, Shift, Alt or the Windows key is down
-	front    func() uintptr  // the window in front
-	sequence func() uint32   // counts the changes of the clipboard
-	mine     func(Mark) bool // what is on the clipboard is nclip's write with this mark
-	send     func() error    // types Ctrl+V into the window in front
+	held     func() bool      // Ctrl, Shift, Alt or the Windows key is down
+	front    func() uintptr   // the window in front
+	sequence func() uint32    // counts the changes of the clipboard
+	mine     func(Mark) error // nil if what is on the clipboard is nclip's write with this mark
+	send     func() error     // types Ctrl+V into the window in front
 	wait     func(time.Duration)
 }
 
@@ -119,10 +119,14 @@ type typing struct {
 // Ctrl+V. The clipboard is untouched if it still holds the write with the
 // given mark and has not changed since the given sequence number was read.
 // The number alone would not do: another nclip can write between this one's
-// write and the reading of the number, and the number would be that one's. Otherwise it types nothing and says why; the
-// entry is on the clipboard then. It looks at the last moment before it
-// types. Windows gives no way to type into one window only, so a window that
-// comes to the front in that very instant can still get the keys.
+// write and the reading of the number, and the number would be that one's.
+// Otherwise it types nothing and says why.
+//
+// The mark is read first, because reading it opens the clipboard, which
+// takes a moment. The keys, the window in front and the sequence number are
+// looked at after it, and nothing comes between them and the typing.
+// Windows gives no way to type into one window only, so a window that comes
+// to the front in that very instant can still get the keys.
 func (t typing) paste(target uintptr, sequence uint32, mark Mark) error {
 	for tries := 0; t.held(); tries++ {
 		if tries == 70 {
@@ -131,16 +135,22 @@ func (t typing) paste(target uintptr, sequence uint32, mark Mark) error {
 		t.wait(10 * time.Millisecond)
 	}
 	t.wait(40 * time.Millisecond) // the window takes the keyboard
+	if err := t.mine(mark); err != nil {
+		return err
+	}
 	switch {
 	case t.held():
 		return errors.New("a key was pressed meanwhile, so nothing was typed; the entry is on the clipboard")
 	case t.front() != target:
 		return errors.New("another window came to the front, so nothing was typed; the entry is on the clipboard")
-	case t.sequence() != sequence || !t.mine(mark):
-		return errors.New("the clipboard was changed meanwhile, so nothing was typed")
+	case t.sequence() != sequence:
+		return errChanged
 	}
 	return t.send()
 }
+
+// errChanged: the clipboard no longer holds what the popup put there.
+var errChanged = errors.New("the clipboard was changed meanwhile, so nothing was typed")
 
 // inward is where a window of a size goes that is to have its upper left
 // corner at a point: there, or as far inward as it takes for all of it to be

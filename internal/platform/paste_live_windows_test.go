@@ -19,7 +19,8 @@ import (
 //	GOOS=windows go test -c -tags live -o platform-live.test.exe ./internal/platform
 //	platform-live.test.exe -test.run TestLivePaste -test.v
 //
-// The clipboard's text is put back at the end.
+// Everything the clipboard holds is kept first and put back at the end; see
+// keep. If it can't be kept whole, the test does not start.
 
 var (
 	pPeekMessageW      = user32.NewProc("PeekMessageW")
@@ -90,9 +91,15 @@ func front(t *testing.T, hwnd uintptr) {
 func TestLivePaste(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	if before, ok := readText(); ok {
-		defer SetClipboardText(before, false)
+	held, err := keep()
+	if err != nil {
+		t.Fatal("the test did not start, and the clipboard is as it was: ", err)
 	}
+	defer func() {
+		if err := held.putBack(); err != nil {
+			t.Error("the clipboard does not hold again what it held before the test: ", err)
+		}
+	}()
 	a, b := field(t, 120), field(t, 600)
 	blank := func() {
 		empty, _ := windows.UTF16PtrFromString("")
@@ -134,7 +141,7 @@ func TestLivePaste(t *testing.T) {
 			front(t, b)
 		}
 	}
-	err := stolen.paste(a, sequence, mark)
+	err = stolen.paste(a, sequence, mark)
 	pump(400 * time.Millisecond)
 	if err == nil || text(a) != "" || text(b) != "" {
 		t.Errorf("another window came to the front: %v, A has %q, B has %q", err, text(a), text(b))
@@ -182,17 +189,4 @@ func TestLivePaste(t *testing.T) {
 	if text(a) != "written by another nclip" {
 		t.Errorf("the other write's own paste: A has %q", text(a))
 	}
-}
-
-// readText is the clipboard's text, if it holds one.
-func readText() (string, bool) {
-	if err := openClipboard(0); err != nil {
-		return "", false
-	}
-	defer pCloseClipboard.Call()
-	raw := data(cfUnicodeText)
-	if len(raw) < 2 {
-		return "", false
-	}
-	return windows.UTF16ToString(unsafe.Slice((*uint16)(unsafe.Pointer(&raw[0])), len(raw)/2)), true
 }

@@ -63,11 +63,11 @@ builds\nclipd.exe
 builds\nclip.exe
 ```
 
-`GOOS=windows go test -c -tags live -o builds/platform-live.test.exe ./internal/platform` builds the one test that pastes for real: into two windows of its own, with the clipboard's text put back afterwards. Run it on such a computer too, as `platform-live.test.exe -test.run TestLivePaste -test.v`.
+`GOOS=windows go test -c -tags live -o builds/platform-live.test.exe ./internal/platform` builds the one test that pastes for real: into two windows of its own. It keeps everything the clipboard holds first, in memory, and puts it back afterwards; if something there can't be kept, it does not start. Run it on such a computer too, as `platform-live.test.exe -test.run TestLivePaste -test.v`. `TestLiveKeep` in the same program keeps the clipboard that way while you try something else there: it makes the file `NCLIP_KEEP` names once everything is kept, and puts it all back when that file is removed.
 
 `NCLIP_HOME` moves the whole history, key included. A watcher started this way runs beside the installed one, with a tray icon of its own; stop it when you are done (Quit in its tray menu). Only one program can have a hotkey: the watcher that starts second writes into its `nclipd.log` that the hotkey is taken, and opens its popup from its tray icon only. `go run ./tools/fixture 10000` fills an empty `NCLIP_HOME` with ten thousand entries.
 
-The clipboard is the user's. A test that copies puts back what was there.
+The clipboard is the user's. A test that copies keeps what was there first, all of it and not only its text, does not copy if it can't, and puts it back.
 
 `go run -tags shots,novulkan ./tools/shots temp/shots` draws the popup's views, dark and light, into PNG files. It is the one thing here that needs cgo and a graphics driver (EGL on Linux), which is why it sits behind a build tag; the programs and the tests need neither. The fonts are not Windows' own, so the pictures show the layout, not the last pixel.
 
