@@ -389,3 +389,11 @@ func TestUpToZero(t *testing.T) {
 		t.Errorf("the limit for a form of a 1 MB text: %d", RichLimit(1<<20))
 	}
 }
+
+func TestScaling(t *testing.T) {
+	for dpi, want := range map[int]int{0: 96, 96: 96, 120: 120, 144: 120, 168: 120, 192: 120} {
+		if got := scaling(dpi); got != want {
+			t.Errorf("scaling(%d) = %d, want %d", dpi, got, want)
+		}
+	}
+}

@@ -124,6 +124,16 @@ func publish(forms []form, set func(form) error, empty func()) error {
 	return nil
 }
 
+// MostDPI is as far as nclip's windows grow with a screen's scaling: 125 %,
+// which is 120 dots to the inch. On a screen that is scaled further they
+// are drawn as at 125 %, and take less of it: at 175 % or 200 % they would
+// fill most of a laptop's screen.
+const MostDPI = 120
+
+// scaling is the dots to the inch nclip's windows go by, on a screen that
+// Windows gives dpi of them.
+func scaling(dpi int) int { return max(96, min(dpi, MostDPI)) }
+
 // typing is what pasting asks of the desktop. Windows answers in nclipd; the
 // tests have a desktop of their own.
 type typing struct {

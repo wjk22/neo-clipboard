@@ -14,6 +14,7 @@ import (
 	"time"
 
 	gio "gioui.org/app"
+	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/unit"
 
@@ -826,7 +827,7 @@ func (d *daemon) besideLoop(w *gio.Window) {
 				d.moves.do(d.keyboardBack)
 			}
 		case gio.FrameEvent:
-			gtx := gio.NewContext(&ops, e)
+			gtx := scaled(gio.NewContext(&ops, e))
 			d.mu.Lock()
 			if d.shown && d.model.Panel() {
 				d.ui.LayoutPanel(gtx)
@@ -893,7 +894,7 @@ func (d *daemon) loop(w *gio.Window) {
 			}
 			d.mu.Unlock()
 		case gio.FrameEvent:
-			gtx := gio.NewContext(&ops, e)
+			gtx := scaled(gio.NewContext(&ops, e))
 			d.mu.Lock()
 			if d.shown {
 				d.ui.Layout(gtx)
@@ -922,4 +923,14 @@ func (d *daemon) loop(w *gio.Window) {
 			return
 		}
 	}
+}
+
+// scaled is a frame of one of nclip's windows, drawn no larger than at
+// 125 %: Gio counts by the scaling of the screen the window is on, and the
+// places of the windows by platform.Screen's DPI, which stops there.
+func scaled(gtx layout.Context) layout.Context {
+	most := float32(platform.MostDPI) / 96
+	gtx.Metric.PxPerDp = min(gtx.Metric.PxPerDp, most)
+	gtx.Metric.PxPerSp = min(gtx.Metric.PxPerSp, most)
+	return gtx
 }

@@ -517,7 +517,8 @@ func DarkMode() bool {
 }
 
 // The popup's size in the units of a screen at 100%: wide enough for the two
-// columns, and as high as twenty plain lines or twelve of two.
+// columns, and as high as twenty plain lines or twelve of two. A unit is as
+// many pixels as the screen's scaling says, up to MostDPI.
 const (
 	popupWidth  = 960
 	popupHeight = 678
@@ -582,7 +583,7 @@ func pixels(f func()) {
 type Screen struct {
 	Name string          // Windows' name for it, as in \\.\DISPLAY1
 	Work image.Rectangle // the part programs may use, without the taskbar, in real pixels
-	DPI  int             // 96 at 100 %
+	DPI  int             // what nclip's windows go by there: 96 at 100 %, and MostDPI at most
 }
 
 type rect struct{ left, top, right, bottom int32 }
@@ -605,7 +606,7 @@ func screen(monitor uintptr) (Screen, bool) {
 	}
 	var dpi, dpiY uint32 = 96, 96
 	pGetDpiForMonitor.Call(monitor, 0 /* MDT_EFFECTIVE_DPI */, uintptr(unsafe.Pointer(&dpi)), uintptr(unsafe.Pointer(&dpiY)))
-	return Screen{Name: windows.UTF16ToString(info.device[:]), Work: info.work.image(), DPI: max(96, int(dpi))}, true
+	return Screen{Name: windows.UTF16ToString(info.device[:]), Work: info.work.image(), DPI: scaling(int(dpi))}, true
 }
 
 // Screens are the monitors that are there now.
