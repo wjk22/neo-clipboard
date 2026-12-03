@@ -105,8 +105,8 @@ Options
   -t             the trash instead of the history
   --text         of a picture, what is written in it, into a pipe too
   --image        of a picture, the picture; with -l or last the newest one
-  --reveal       show a secret in full instead of ********; a secret
-                 picture needs it
+  --reveal       show a secret in full instead of masked, as abc********yz;
+                 a secret picture needs it
   --as <name>    say who you are for this call; AIs set NCLIP_AS instead
   --             everything after it is a search word: nclip -- get
   --version, --help (also -h and /?)
@@ -325,8 +325,9 @@ func (r *run) misuse(err error) int {
 // make it a search, and so does an empty pipe: programs that start nclip
 // without a terminal hand it an empty input.
 func (r *run) storePiped(s *store.Store) (stored bool, code int) {
-	// -l and -b ask for an entry: such a call never stores, and never waits.
-	if !r.StdinPiped || r.o.literal || r.o.last || r.o.bytes {
+	// -l and -b ask for an entry and -t looks into the trash: such a call
+	// never stores, and never waits.
+	if !r.StdinPiped || r.o.literal || r.o.last || r.o.bytes || r.o.trash {
 		return false, 0
 	}
 	var tags []string
@@ -576,7 +577,7 @@ func (r *run) get(s *store.Store) int {
 }
 
 // whole prints one entry whole. A text is printed as it is, a secret as
-// eight stars unless --reveal asks for it. A picture depends on where it goes:
+// its mask unless --reveal asks for it. A picture depends on where it goes:
 // into a file or a pipe it is the PNG, and on a terminal, which can't show
 // one, what is written in it, or its line of the list if nothing is.
 func (r *run) whole(s *store.Store, e store.Entry) int {
@@ -586,7 +587,7 @@ func (r *run) whole(s *store.Store, e store.Entry) int {
 	case e.Kind != store.Picture:
 		text := e.Content
 		if e.Secret() && !r.o.reveal {
-			text = secret.Mask
+			text = secret.Mask(text)
 		}
 		return r.print(text)
 	case r.o.text:
@@ -658,7 +659,7 @@ func (r *run) print(text string) int {
 // line of the list instead, and it stays a line when the picture can't be
 // read just now. A picture the watcher has not looked at yet is read now,
 // and its text stored, before anything of it is given out: what is read can
-// be a secret, and then an AI gets none of it, and a person eight stars
+// be a secret, and then an AI gets none of it, and a person its mask
 // unless --reveal asks for it.
 func (r *run) written(s *store.Store, e store.Entry, shown bool) int {
 	if !e.Read {
@@ -676,7 +677,7 @@ func (r *run) written(s *store.Store, e store.Entry, shown bool) int {
 		r.list([]store.Entry{e}, r.o.verbose)
 		return ok
 	case e.Secret() && !r.o.reveal && text != "":
-		text = secret.Mask
+		text = secret.Mask(text)
 	}
 	return r.print(text)
 }
@@ -898,13 +899,16 @@ var kindColor = map[string]string{
 // cut by other programs. On a terminal that reads colours, a line has the
 // colour of its type. With verbose 1 the line begins with the number, the
 // type, the date and the time; a text of three lines or more shows its line
-// count. With verbose 2 a second line says who copied it, its tags and the
+// count, unless it is a secret. With verbose 2 a second line says who copied it, its tags and the
 // window it came from.
 func (r *run) list(entries []store.Entry, verbose int) {
 	kinds := make([]string, len(entries))
 	pad := 0
 	for i, e := range entries {
 		kinds[i] = e.KindLabel()
+		if e.Secret() {
+			kinds[i] = e.Kind // a list shows a secret masked: nothing tells its size
+		}
 		pad = max(pad, len(kinds[i]))
 	}
 	paint := func(code, text string) string {
@@ -949,7 +953,7 @@ func (r *run) summary(e store.Entry) string {
 	case r.ai:
 		return "(hidden from AIs)"
 	}
-	return secret.Mask
+	return secret.Mask(e.Content)
 }
 
 // fit cuts a line to a width, counted in characters.

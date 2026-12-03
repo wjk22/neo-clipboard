@@ -69,7 +69,6 @@ type daemon struct {
 	bhwnd    uintptr         // its handle; 0 while it is being made
 	bfocused bool            // it has the keyboard: it was just made, or is clicked or moved
 	place    popup.Place     // what is remembered of it: where it was moved and how large it was made
-	side     popup.Side      // the side of the popup it came up on in this use of the popup, where it stays
 	list     image.Rectangle // where the popup was when the panel was put beside it
 	placed   image.Rectangle // where the panel's window was put last; empty while it is not shown
 	want     image.Point     // the size the panel asked for then
@@ -474,8 +473,9 @@ func (d *daemon) call(settings bool) {
 	// The popup comes up at the mouse pointer, on the pointer's screen.
 	d.at, d.on = platform.Pointer()
 	at, on := d.at, d.on
-	d.want, d.side = image.Point{}, popup.AnySide
-	d.ui.PanelMax = d.place.Most(on.Work, on.DPI)
+	d.want = image.Point{}
+	// The panel gets the room beside the popup, where that is going to be.
+	d.ui.PanelMax = d.place.Most(platform.PopupRect(on, at), on.Work, on.DPI)
 	if d.window == nil {
 		// The first time: the window is made, and shows itself when it is there.
 		w := new(gio.Window)
@@ -710,8 +710,7 @@ func (d *daemon) placeBeside(hwnd uintptr, uses int, want image.Point) {
 		return
 	}
 	d.left(found)
-	to, side := d.place.Beside(list, d.on.Work, want, d.on.DPI, d.side)
-	d.side = side
+	to := d.place.Beside(list, d.on.Work, want, d.on.DPI)
 	dark, w := d.theme.Dark, d.beside
 	d.mu.Unlock()
 	// A preview that was moved far from the popup can be on another screen.
@@ -761,7 +760,7 @@ func (d *daemon) left(found image.Rectangle) {
 	}
 	d.place = d.place.Left(d.list, d.placed, found, d.on.DPI)
 	d.placed = found
-	d.ui.PanelMax = d.place.Most(d.on.Work, d.on.DPI)
+	d.ui.PanelMax = d.place.Most(d.list, d.on.Work, d.on.DPI)
 	d.save()
 }
 

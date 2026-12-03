@@ -3,26 +3,24 @@ package popup
 import "image"
 
 // The panel, with the preview or the details, has a window of its own beside
-// the popup's. It is as large as what it shows, up to a largest size: most
-// of the screen, until someone makes the window another size by hand; from
-// then on that size.
+// the popup's. It is as large as what it shows, up to a largest size: the
+// room beside the popup, so that the popup stays in view. A picture that is
+// larger is made smaller to fit there, and a text wraps.
 //
-// Its place is beside the popup, their upper edges in line: on the right if
-// it has room there, otherwise on the left, and over the popup only if
-// neither side has room. On the side it first came up on, it stays while
-// the popup is up, whatever it shows next: what has no room there any more
-// reaches over the popup, and does not go to the other side. Once someone
-// has moved it, it keeps the place it was given, counted from the popup's
-// corner: it opens there wherever the popup comes up.
+// Its place is beside the popup, their upper edges in line, on the side that
+// has more room, and on the right where both have as much. Where the popup
+// is settles that, so the panel is on one side for as long as the popup is
+// up, whatever it shows next. Only where that side is narrower than a third
+// of the screen is it no room for a panel: then the panel gets most of the
+// screen, and lies over the popup from that side.
+//
+// Once someone has moved it, it keeps the place it was given, counted from
+// the popup's corner: it opens there wherever the popup comes up, and is as
+// large as most of the screen at most. And once someone has made it another
+// size by hand, it gets no larger than that.
 
-// Side is the side of the popup the panel is on.
-type Side int
-
-const (
-	AnySide Side = iota // not on one yet: the one that has room
-	RightSide
-	LeftSide
-)
+// gap is what is left free between the popup and the panel, in units.
+const gap = 8
 
 // Place is what is remembered of the panel's window between its uses.
 // Offset and Size are counted in the units of a screen without scaling, 96
@@ -53,41 +51,53 @@ func scale(v, a, b int) int {
 	return (v*a + b/2) / b
 }
 
-// Most is the largest the panel's window gets on a screen that leaves
-// work to programs: 88 % of that, or as large as it was made by hand.
-func (p Place) Most(work image.Rectangle, dpi int) image.Point {
-	if size := pixels(p.Size, dpi); size.X > 0 && size.Y > 0 {
-		return image.Pt(min(size.X, work.Dx()), min(size.Y, work.Dy()))
+// side is the side of a popup at list that has more room on a screen that
+// leaves work to programs, and how much room that is.
+func side(list, work image.Rectangle) (left bool, room int) {
+	l, r := list.Min.X-work.Min.X, work.Max.X-list.Max.X
+	if l > r {
+		return true, l
 	}
-	return image.Pt(work.Dx()*88/100, work.Dy()*88/100)
+	return false, r
+}
+
+// Most is the largest the panel's window gets for a popup that is at list,
+// on a screen that leaves work to programs: the room beside the popup, all
+// the way down the screen. Where that is narrower than a third of the
+// screen, and for a panel that was moved by hand, it is 88 % of the screen.
+// And never larger than the panel was made by hand.
+func (p Place) Most(list, work image.Rectangle, dpi int) image.Point {
+	most, beside := work.Size(), false
+	if _, room := side(list, work); !p.Moved && room*3 >= work.Dx() {
+		most, beside = image.Pt(room-scale(gap, dpi, 96), work.Dy()), true
+	}
+	switch size := pixels(p.Size, dpi); {
+	case size.X > 0 && size.Y > 0:
+		return image.Pt(min(size.X, most.X), min(size.Y, most.Y))
+	case !beside:
+		return image.Pt(most.X*88/100, most.Y*88/100)
+	}
+	return most
 }
 
 // Beside is where the panel's window goes for a popup that is at list, on
 // a screen that leaves work to programs: as large as its content wants, no
-// larger than Most, with a small gap between the two windows; and the side
-// it is on then. on is the side it is on already, which it keeps. A panel
-// that was moved by hand is on no side, and may come to lie outside that
-// screen; Inward brings it into the screen it is on then.
-func (p Place) Beside(list, work image.Rectangle, want image.Point, dpi int, on Side) (image.Rectangle, Side) {
-	gap := scale(8, dpi, 96)
-	most := p.Most(work, dpi)
+// larger than Most, with a small gap between the two windows. A panel that
+// was moved by hand may come to lie outside that screen; Inward brings it
+// into the screen it is on then.
+func (p Place) Beside(list, work image.Rectangle, want image.Point, dpi int) image.Rectangle {
+	most := p.Most(list, work, dpi)
 	size := image.Pt(min(want.X, most.X), min(want.Y, most.Y))
-	right, left := list.Max.X+gap, list.Min.X-gap-size.X
 	if p.Moved {
 		at := list.Min.Add(pixels(p.Offset, dpi))
-		return image.Rectangle{Min: at, Max: at.Add(size)}, AnySide
+		return image.Rectangle{Min: at, Max: at.Add(size)}
 	}
-	if on == AnySide {
-		on = RightSide
-		if right+size.X > work.Max.X && left >= work.Min.X {
-			on = LeftSide
-		}
+	gap := scale(gap, dpi, 96)
+	at := image.Pt(list.Max.X+gap, list.Min.Y)
+	if left, _ := side(list, work); left {
+		at.X = list.Min.X - gap - size.X
 	}
-	at := image.Pt(right, list.Min.Y)
-	if on == LeftSide {
-		at.X = left
-	}
-	return Inward(image.Rectangle{Min: at, Max: at.Add(size)}, work), on
+	return Inward(image.Rectangle{Min: at, Max: at.Add(size)}, work)
 }
 
 // Inward moves a window as far as it takes for all of it to be in what a

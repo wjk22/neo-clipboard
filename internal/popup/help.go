@@ -17,7 +17,7 @@ var (
 		{"Space  Insert", "mark the entry; right behind a search word, Space is a space"},
 		{"Shift+T", "tags of the entry or of all marked ones; #pin keeps an entry on top"},
 		{"Del", "move to the trash; in the trash, delete for good"},
-		{"Shift+V", "view a secret, shown as ******** otherwise, until the selection moves"},
+		{"Shift+V", "view a secret, shown as abc********yz otherwise, until the selection moves"},
 		{"Shift+R", "in the trash: restore"},
 		{"", ""},
 		{"Tab", "plain lines or two columns"},

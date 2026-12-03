@@ -34,8 +34,8 @@ type shownText struct {
 	fit    image.Point // the room it wants of that
 }
 
-// The preview's window is never narrower than this: the row above the
-// content says what entry it is.
+// The preview's window is not narrower than this where it has the room:
+// the row above the content says what entry it is.
 const previewLeast = unit.Dp(600)
 
 // Writing makes the preview's window no wider than this, where its lines are

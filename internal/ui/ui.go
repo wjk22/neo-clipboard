@@ -613,7 +613,7 @@ func (u *UI) heading(gtx C) D {
 			return t.label(gtx, store.Number(e.ID)+"  ", sizeSearch, t.Pal.Muted, mono, 1)
 		}),
 		layout.Rigid(func(gtx C) D {
-			return t.label(gtx, e.KindLabel()+"   "+popup.When(e)+"   ", sizeSearch, t.Pal.Text, face, 1)
+			return t.label(gtx, u.M.Kind(e)+"   "+popup.When(e)+"   ", sizeSearch, t.Pal.Text, face, 1)
 		}),
 		layout.Flexed(1, func(gtx C) D {
 			tags := popup.TagLine(e)
@@ -844,7 +844,7 @@ func (u *UI) row(gtx C, e store.Entry, selected bool, height int) D {
 					layout.Rigid(func(gtx C) D {
 						return layout.Flex{Alignment: layout.Baseline}.Layout(gtx,
 							cell(54, store.Number(e.ID), t.Pal.Text, font.Font{Typeface: mono, Weight: font.Bold}),
-							cell(96, e.KindLabel(), t.Pal.kind(e), font.Font{Typeface: face}),
+							cell(96, m.Kind(e), t.Pal.kind(e), font.Font{Typeface: face}),
 							cell(142, popup.When(e), t.Pal.Muted, font.Font{Typeface: face}))
 					}),
 					layout.Rigid(layout.Spacer{Height: 3}.Layout),
@@ -875,10 +875,11 @@ func shorten(s string) string {
 
 // factsKey is what the details were measured for.
 type factsKey struct {
-	id    int64
-	rows  int
-	width int
-	max   image.Point
+	id     int64
+	hidden bool // a secret is: shown for real its lines are other lines
+	rows   int
+	width  int
+	max    image.Point
 }
 
 // details lists the selected entry's particulars, in the panel. It says how
@@ -896,7 +897,7 @@ func (u *UI) details(gtx C) D {
 		// ask for.
 		around := u.window.Sub(gtx.Constraints.Max).Add(image.Pt(2*gtx.Dp(edge), 2*gtx.Dp(edge)))
 		width := min(gtx.Dp(previewLeast), u.PanelMax.X)
-		if k := (factsKey{e.ID, len(rows), width, u.PanelMax}); k != u.factsFor {
+		if k := (factsKey{e.ID, u.M.Hidden(e), len(rows), width, u.PanelMax}); k != u.factsFor {
 			m := op.Record(gtx.Ops)
 			gtx := gtx
 			gtx.Constraints = layout.Constraints{Max: image.Pt(width-around.X, 1<<20)}

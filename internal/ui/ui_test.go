@@ -401,12 +401,12 @@ func TestEveryViewDraws(t *testing.T) {
 		d.shift("P")
 		d.press(key.NameEscape, 0)
 	}
-	// The secret, eight stars in the list and whole after Shift+V, until
-	// the selection moves.
+	// The secret, masked in the list and whole after Shift+V, until the
+	// selection moves.
 	d.size = image.Pt(900, 560)
 	d.press(key.NameEnd, key.ModCtrl)
 	e, _ := d.m.Current()
-	if d.m.Line(e) != "********" {
+	if d.m.Line(e) != "ghp********4a" {
 		t.Errorf("the secret shows as %q", d.m.Line(e))
 	}
 	d.shift("V")
@@ -415,7 +415,7 @@ func TestEveryViewDraws(t *testing.T) {
 	}
 	d.press(key.NameUpArrow, 0)
 	d.press(key.NameDownArrow, 0)
-	if d.m.Line(e) != "********" {
+	if d.m.Line(e) != "ghp********4a" {
 		t.Errorf("after the selection moved away and back: %q", d.m.Line(e))
 	}
 	// The help and the settings, in both palettes.
@@ -864,6 +864,72 @@ func TestShiftEnterAsksForAPicturesText(t *testing.T) {
 	d.press(key.NameReturn, key.ModShift)
 	if len(d.written) != 3 || !d.m.Stale() {
 		t.Errorf("Shift+Enter on a stale list: %v, stale %v", d.written, d.m.Stale())
+	}
+}
+
+// In a room narrower than the panel likes to be, it is as wide as the room:
+// a picture is made smaller to fit, its proportions kept, and a text wraps.
+func TestPanelInANarrowRoom(t *testing.T) {
+	d := newDesk(t)
+	d.add(store.New{Content: strings.Repeat("A long line of ordinary writing that goes on. ", 40)})               // 1
+	d.add(store.New{Kind: store.Picture, PNG: []byte("not a picture"), Width: 1500, Height: 3000, Title: "High"}) // 2
+	d.add(store.New{Kind: store.Picture, PNG: []byte("not a picture"), Width: 4000, Height: 1000, Title: "Wide"}) // 3
+	d.open()
+	room := image.Pt(500, 900)
+	d.u.PanelMax = room
+	d.shift("P")
+	d.frame()
+	// 4000×1000 in a width of 500, less the edge around it: 484×121.
+	if got := d.u.PanelWant; got.X != 500 || got.Y < 121+16+40 || got.Y > 121+16+60 {
+		t.Errorf("a picture of 4000×1000 wants %v", got)
+	}
+	d.press(key.NameDownArrow, 0)
+	d.frame()
+	// 1500×3000 in what the height leaves: as high as the room, and half
+	// as wide as its picture is high; the panel is no narrower than its
+	// top row needs, up to the room.
+	if got := d.u.PanelWant; got != room {
+		t.Errorf("a picture of 1500×3000 wants %v", got)
+	}
+	d.press(key.NameDownArrow, 0)
+	d.frame()
+	if got := d.u.PanelWant; got.X != 500 || got.Y < 200 || got.Y > 900 {
+		t.Errorf("a long text wants %v", got)
+	}
+	d.press(key.NameLeftArrow, 0)
+	d.press(key.NameLeftArrow, 0)
+	d.frame()
+	if got := d.u.PanelWant; d.m.Mode != popup.Details || got.X != 500 || got.Y < 100 || got.Y > 500 {
+		t.Errorf("the details want %v", got)
+	}
+}
+
+// The details are measured anew when Shift+V shows a secret and when it
+// hides it again: the rows are as many, and other lines.
+func TestDetailsOfASecretShownAndHidden(t *testing.T) {
+	d := newDesk(t)
+	d.add(store.New{Kind: store.Picture, PNG: []byte("png"), Width: 80, Height: 60, Title: "Bank", Tags: []string{"secret"}})
+	if _, err := d.s.SetText(1, strings.Repeat("a long line that is written in the picture ", 12)); err != nil {
+		t.Fatal(err)
+	}
+	d.open()
+	d.u.PanelMax = image.Pt(1600, 1000)
+	d.press(key.NameLeftArrow, 0)
+	d.frame()
+	e, _ := d.m.Current()
+	hidden, rows := d.u.PanelWant, len(d.m.Details(e))
+	if d.m.Mode != popup.Details || hidden == (image.Point{}) {
+		t.Fatalf("the details of a secret picture: mode %d, the panel wants %v", d.m.Mode, hidden)
+	}
+	d.shift("V")
+	d.frame()
+	if shown := d.u.PanelWant; d.m.Hidden(e) || len(d.m.Details(e)) != rows || shown.Y <= hidden.Y {
+		t.Errorf("shown: hidden %v, %d rows for %d, the panel wants %v after %v", d.m.Hidden(e), len(d.m.Details(e)), rows, shown, hidden)
+	}
+	d.shift("V")
+	d.frame()
+	if d.u.PanelWant != hidden {
+		t.Errorf("hidden again the panel wants %v, not %v", d.u.PanelWant, hidden)
 	}
 }
 

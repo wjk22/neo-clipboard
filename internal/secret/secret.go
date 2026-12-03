@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Formats that mark a secret wherever they appear in a text.
@@ -29,7 +30,10 @@ var anywhere = []*regexp.Regexp{
 	regexp.MustCompile(`\bAGE-SECRET-KEY-1[A-Z0-9]{50,}`),                                 // age
 	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`), // JWT
 	regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/-]{20,}`),
-	regexp.MustCompile(`\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s/:@]+:[^\s/@]+@`), // URL with a password
+	// A link with a name and a password before its host. They end where the
+	// path, the query or the fragment begins: a port and an @ further on,
+	// as in http://host:8080?x=@name, are none.
+	regexp.MustCompile(`\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s/:@?#]+:[^\s/@?#]+@`),
 	// A Neo Remote relay address with its key, host:port#key, and with a
 	// group's token behind it, host:port#key!token.
 	regexp.MustCompile(`(?i)\b[a-z0-9.-]+:[0-9]{1,5}#(sha256:)?[0-9a-f]{64}([^0-9a-z]|$)`),
@@ -79,7 +83,7 @@ func Detect(text string) bool {
 			return true
 		}
 	}
-	if slices.ContainsFunc(sk.FindAllString(text, -1), mixed) {
+	if slices.ContainsFunc(sk.FindAllString(text, -1), func(key string) bool { return mixed(key[len("sk-"):]) }) {
 		return true
 	}
 	if slices.ContainsFunc(link.FindAllString(text, -1), parameter.MatchString) {
@@ -154,7 +158,38 @@ func randomLike(word string) bool {
 	return bits >= 4
 }
 
-// Mask is what is shown in a secret's place while it is hidden: eight
-// stars, whatever the secret and however long it is. Nothing of it shows;
-// what tells two secrets apart is where and when they were copied.
-const Mask = "********"
+// Stars stand for what of a secret is not shown: always eight, so that they
+// don't tell how long it is.
+const Stars = "********"
+
+// Mask is how a secret is shown while it is hidden: its first three
+// characters, eight stars and its last two, as s^2********3t. That is
+// enough to tell one secret from another. A secret of fewer than ten
+// characters would give too much of itself away, and is the stars alone.
+// A line break or a tab among the five is shown as a space.
+func Mask(text string) string {
+	text = strings.TrimSpace(text)
+	// Ten characters are at most forty bytes: a long text is not counted
+	// to its end.
+	if len(text) < 40 && utf8.RuneCountInString(text) < 10 {
+		return Stars
+	}
+	head, tail := 0, len(text)
+	for range 3 {
+		_, n := utf8.DecodeRuneInString(text[head:])
+		head += n
+	}
+	for range 2 {
+		_, n := utf8.DecodeLastRuneInString(text[:tail])
+		tail -= n
+	}
+	plain := func(part string) string {
+		return strings.Map(func(c rune) rune {
+			if unicode.IsControl(c) {
+				return ' '
+			}
+			return c
+		}, strings.ToValidUTF8(part, "?"))
+	}
+	return plain(text[:head]) + Stars + plain(text[tail:])
+}

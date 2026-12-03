@@ -682,18 +682,23 @@ func Pointer() (at image.Point, on Screen) {
 	return at, on
 }
 
-// PlacePopup puts the popup, in its ordinary size, with its upper left
-// corner at a point of a screen, moved inward where it would stick out of
-// that screen, and gives its frame Windows' dark or light look. It does not
-// show it.
-func PlacePopup(hwnd uintptr, on Screen, at image.Point, dark bool) {
+// PopupRect is where the popup goes that is called at a point of a screen:
+// in its ordinary size, with its upper left corner there, moved inward
+// where it would stick out of that screen.
+func PopupRect(on Screen, at image.Point) image.Rectangle {
 	size := image.Pt(min(popupWidth*on.DPI/96, on.Work.Dx()*92/100), min(popupHeight*on.DPI/96, on.Work.Dy()*86/100))
+	return inward(at, size, on.Work)
+}
+
+// PlacePopup puts the popup where PopupRect says, and gives its frame
+// Windows' dark or light look. It does not show it.
+func PlacePopup(hwnd uintptr, on Screen, at image.Point, dark bool) {
 	flag := uint32(0)
 	if dark {
 		flag = 1
 	}
 	pDwmSetWindowAttribute.Call(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, uintptr(unsafe.Pointer(&flag)), 4)
-	MoveWindow(hwnd, inward(at, size, on.Work))
+	MoveWindow(hwnd, PopupRect(on, at))
 }
 
 // ShowPopup shows the popup and gives it the keyboard.

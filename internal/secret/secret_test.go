@@ -87,11 +87,39 @@ func TestDetect(t *testing.T) {
 		"'http://192.168.1.10:8080/files/Setup_1.2.3-x64.exe",
 		"https://example.com:8080/@scope/pkg/setup.exe",
 		"download it from https://example.com/get/secret=santa-2026.exe today",
-		"sk-learn-contrib-something-rather-long", // a name, not a key
+		"sk-learn-contrib-something-rather-long",                        // a name, not a key
+		"https://example.com/files/sk-RELEASE-2026-BUILD-12345-X64.exe", // what follows sk- has no lower case
+		"http://192.168.1.10:8080?x=@name",                              // a port, and an @ in the query
+		"https://example.com:8443/find#a:b@c",                           // and in the fragment
 	}
 	for _, s := range plain {
 		if Detect(s) {
 			t.Errorf("taken for a secret: %q", s)
 		}
+	}
+}
+
+func TestMask(t *testing.T) {
+	for text, want := range map[string]string{
+		"s^2uT!kd93t":        "s^2********3t",
+		"0123456789":         "012********89", // ten characters
+		"012345678":          "********",      // nine: too short to show any of it
+		"":                   "********",
+		"hunter2":            "********",
+		"  Xk9$mP2!qR7w\r\n": "Xk9********7w", // without what is around it
+		"-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkq\n-----END PRIVATE KEY-----": "---********--",
+		"ab\ncdefghij\tk": "ab ********\x20k", // no line break and no tab gets into a line
+		"äöü€éèàçñß":      "äöü********ñß",    // characters, not bytes
+		"äöü€éèàçñ":       "********",
+		"https://example.com/get?token=" + "abcdefgh12345678": "htt********78",
+	} {
+		if got := Mask(text); got != want {
+			t.Errorf("Mask(%q) = %q, not %q", text, got, want)
+		}
+	}
+	// The stars are eight, however long the secret is.
+	long := Mask("a1!" + string(make([]byte, 1<<20)) + "z9")
+	if long != "a1!********z9" {
+		t.Errorf("a long secret: %q", long)
 	}
 }

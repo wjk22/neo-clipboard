@@ -38,11 +38,13 @@ import (
 
 const scale = 1.5
 
-// The list's window, and the largest the panel's may be: the popup's
-// size and 88 % of a screen of 1920×1080 at 150 %.
+// The list's window, and the largest the panel's may be: beside a popup
+// that leaves it much room, and beside one that leaves it a narrow strip
+// down the screen.
 var (
-	listSize = image.Pt(1350, 840)
-	panelMax = image.Pt(1689, 908)
+	listSize    = image.Pt(1350, 840)
+	panelMax    = image.Pt(1689, 908)
+	panelNarrow = image.Pt(480, 1040)
 )
 
 func main() {
@@ -278,6 +280,26 @@ func main() {
 		if w, err = headless.NewWindow(size.X, size.Y); err != nil {
 			log.Fatal(err)
 		}
+		// The panel in a narrow room beside the popup: code wraps, a
+		// picture is made smaller.
+		u.PanelMax = panelNarrow
+		m.Open([]string{"wojtek-work", "wojtek-private"})
+		u.Opened()
+		frame()
+		typ("m #neo")
+		press("P", key.ModShift)
+		shot(look + "-28-narrow-code")
+		m.Open([]string{"wojtek-work", "wojtek-private"})
+		u.Opened()
+		frame()
+		typ("#type:picture")
+		press("P", key.ModShift)
+		shot(look + "-29-narrow-picture")
+		press(key.NameLeftArrow, 0)
+		press(key.NameLeftArrow, 0)
+		shot(look + "-30-narrow-details")
+		press(key.NameEscape, 0)
+		u.PanelMax = panelMax
 	}
 }
 

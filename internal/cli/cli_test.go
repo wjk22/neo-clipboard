@@ -189,7 +189,7 @@ func TestListAndSearch(t *testing.T) {
 	w.copy(store.New{Kind: store.File, Content: "C:\\Users\\wjk\\Downloads\\offer.pdf\nC:\\Users\\wjk\\Downloads\\b.pdf", App: "explorer", Title: "Downloads"})
 	w.copy(store.New{Content: "ghp_" + "16C7e42F292c6912E7710c838347Ae178B4a", App: "firefox", Title: "Tokens"})
 
-	want := `00006  secret   2026-12-02 18:26  ********
+	want := `00006  secret   2026-12-02 18:26  ghp********4a
 00005  file     2026-12-02 18:25  C:\Users\wjk\Downloads\offer.pdf (+1 more)
 00004  link     2026-12-02 18:24  https://www.facebook.com/DirkParkour
 00003  picture  2026-12-02 18:23  Tasks – Roundtable — Mozilla Firefox · 1280×400
@@ -200,7 +200,7 @@ func TestListAndSearch(t *testing.T) {
 		t.Errorf("list:\n%s\nwant:\n%s", out, want)
 	}
 	// Without -v the clips alone: the start of each, and nothing before it.
-	clips := `********
+	clips := `ghp********4a
 C:\Users\wjk\Downloads\offer.pdf (+1 more)
 https://www.facebook.com/DirkParkour
 Tasks – Roundtable — Mozilla Firefox · 1280×400
@@ -457,16 +457,17 @@ func TestSecretsForPeopleAndAIs(t *testing.T) {
 	w.copy(store.New{Kind: store.Picture, PNG: []byte("bank"), Width: 9, Height: 9, Title: "Bank"}) // 4
 	w.ok(call{}, "tag", "4", "#secret")
 
-	// A person sees a secret as eight stars, whatever it is and however
-	// long, and whole with --reveal.
-	if out := w.ok(call{}); out != "Bank · 9×9\nthe invoice\n********\n********\n" {
+	// A person sees a secret masked: its first three characters, eight
+	// stars and its last two, a short one as the stars alone; and whole
+	// with --reveal.
+	if out := w.ok(call{}); out != "Bank · 9×9\nthe invoice\n********\nghp********4a\n" {
 		t.Errorf("a person's clips: %q", out)
 	}
 	out := w.ok(call{}, "-v")
-	if !strings.Contains(out, "00001  secret   2026-12-02 18:21  ********\n") || !strings.Contains(out, "00002  secret   2026-12-02 18:22  ********\n") || strings.Contains(out, token) || strings.Contains(out, "ghp_") {
+	if !strings.Contains(out, "00001  secret   2026-12-02 18:21  ghp********4a\n") || !strings.Contains(out, "00002  secret   2026-12-02 18:22  ********\n") || strings.Contains(out, token) || strings.Contains(out, "ghp_") {
 		t.Errorf("a person's list: %q", out)
 	}
-	if out := w.ok(call{}, "get", "1"); out != "********" {
+	if out := w.ok(call{}, "get", "1"); out != "ghp********4a" {
 		t.Errorf("get 1: %q", out)
 	}
 	if out := w.ok(call{}, "get", "--reveal", "1"); out != token {
@@ -603,6 +604,45 @@ func TestSecretsForPeopleAndAIs(t *testing.T) {
 	}
 }
 
+// Nothing tells how large a masked secret is: the stars are eight, and the
+// list has no line count and no count of files for it.
+func TestAMaskedSecretHasNoSize(t *testing.T) {
+	w := newWorld(t)
+	key := "-----BEGIN PRIVATE KEY-----\n" + strings.Repeat("MIIEvQIBADANBgkq\n", 146) + "-----END PRIVATE KEY-----"
+	w.copy(store.New{Content: key})                                                                   // 1: 148 lines, found to be a secret
+	w.copy(store.New{Content: "line one\nline two\nline three\nline four"})                           // 2: tagged by hand below
+	w.copy(store.New{Kind: store.File, Content: "C:\\keys\\a.pem\nC:\\keys\\b.pem\nC:\\keys\\c.pem"}) // 3: files, tagged by hand
+	w.copy(store.New{Content: "one\ntwo\nthree"})                                                     // 4: no secret
+	w.ok(call{}, "tag", "2", "#secret")
+	w.ok(call{}, "tag", "3", "#secret")
+	want := `00004  text:3  2026-12-02 18:24  one two three
+00003  file    2026-12-02 18:23  C:\********em
+00002  text    2026-12-02 18:22  lin********ur
+00001  secret  2026-12-02 18:21  ---********--
+`
+	if out := w.ok(call{}, "-v"); out != want {
+		t.Errorf("-v:\n%s\nwant:\n%s", out, want)
+	}
+	out := w.ok(call{}, "-vv")
+	for _, told := range []string{":148", ":4", "more)", "a.pem", "line one"} {
+		if strings.Contains(out, told) {
+			t.Errorf("-vv tells %q of a masked secret:\n%s", told, out)
+		}
+	}
+	if !strings.Contains(out, "text:3") {
+		t.Errorf("-vv has no line count for a text that is no secret:\n%s", out)
+	}
+	if out := w.ok(call{}); out != "one two three\nC:\\********em\nlin********ur\n---********--\n" {
+		t.Errorf("the clips alone: %q", out)
+	}
+	if out := w.ok(call{}, "0x1") + "|" + w.ok(call{}, "get", "3") + "|" + w.ok(call{}, "-l", "#secret"); out != "---********--|C:\\********em|C:\\********em" {
+		t.Errorf("one masked secret whole: %q", out)
+	}
+	if out := w.ok(call{}, "--reveal", "0x1"); out != key {
+		t.Errorf("--reveal: %d characters", len(out))
+	}
+}
+
 // trash moves entries to the trash, as Del in the popup does.
 func (w *world) trash(ids ...int64) {
 	w.t.Helper()
@@ -646,11 +686,22 @@ func TestTrash(t *testing.T) {
 	// -t lists the trash, and looks there with everything else: a search,
 	// a number, the newest, the tags. The tag of the trash is not shown.
 	out := w.ok(call{}, "-t", "-vv")
-	if strings.Count(out, "\n") != 6 || !strings.Contains(out, "00004  secret   2026-12-02 18:24  ********") || !strings.Contains(out, "00002  text     2026-12-02 18:22  Rechnung wegwerfen\n") || !strings.Contains(out, " #old #type:text\n") || strings.Contains(out, "trash") {
+	if strings.Count(out, "\n") != 6 || !strings.Contains(out, "00004  secret   2026-12-02 18:24  ghp********4a") || !strings.Contains(out, "00002  text     2026-12-02 18:22  Rechnung wegwerfen\n") || !strings.Contains(out, " #old #type:text\n") || strings.Contains(out, "trash") {
 		t.Errorf("nclip -t -vv: %q", out)
 	}
-	if out := w.ok(call{}, "-t"); out != "********\nScan · 9×9\nRechnung wegwerfen\n" {
+	if out := w.ok(call{}, "-t"); out != "ghp********4a\nScan · 9×9\nRechnung wegwerfen\n" {
 		t.Errorf("nclip -t: %q", out)
+	}
+	// -t never stores: with something in the pipe it lists the trash all
+	// the same, as it does where nclip is started without a terminal.
+	if out := w.ok(pipe("x"), "-t"); out != "ghp********4a\nScan · 9×9\nRechnung wegwerfen\n" {
+		t.Errorf("echo x | nclip -t: %q", out)
+	}
+	if out := w.ok(pipe("x"), "-t", "#old"); out != "Rechnung wegwerfen\n" {
+		t.Errorf("echo x | nclip -t #old: %q", out)
+	}
+	if out := w.ok(call{}, "-v") + w.ok(call{}, "-t", "-v"); strings.Count(out, "\n") != 4 || strings.Contains(out, "  x\n") {
+		t.Errorf("after a pipe into nclip -t: %q", out)
 	}
 	if out := w.ok(call{}, "-t", "wegwerfen") + w.ok(call{}, "-t", "0x2") + "|" + w.ok(call{}, "-t", "-l", "--text") + "|" + w.ok(call{}, "-t", "get", "--reveal", "4"); out != "Rechnung wegwerfen\nRechnung wegwerfen|Rechnung|ghp_"+"16C7e42F292c6912E7710c838347Ae178B4a" {
 		t.Errorf("looking into the trash: %q", out)
@@ -1121,7 +1172,7 @@ func TestGetText(t *testing.T) {
 		}
 	}
 	// A person gets it masked, and whole with --reveal.
-	if out := w.ok(call{}, "get", "--text", "last"); out != "********" {
+	if out := w.ok(call{}, "get", "--text", "last"); out != "pas********!x" {
 		t.Errorf("a person's get --text on a secret picture: %q", out)
 	}
 	if out := w.ok(call{}, "get", "--text", "--reveal", "5"); out != "password: "+"Sommer2026!x" {

@@ -390,17 +390,18 @@ func (m *Model) Delete() {
 // the list, and says what was done. One that is gone already is passed over.
 func (m *Model) act(ids []int64, do func(int64) error, did string) {
 	m.Note, m.Done = "", ""
-	var done []int64
+	var done, out []int64
 	for _, id := range ids {
 		switch err := do(id); {
 		case errors.Is(err, store.ErrNotFound):
+			out = append(out, id) // gone already
 		case err != nil:
 			m.Note = err.Error()
 		default:
-			done = append(done, id)
+			done, out = append(done, id), append(out, id)
 		}
 	}
-	m.drop(append(done, ids...))
+	m.drop(out)
 	m.marked = nil
 	switch {
 	case m.Note != "":
@@ -539,6 +540,8 @@ func (m *Model) Escape() (hide bool) {
 	case Settings:
 		if m.Set.back() {
 			m.Mode = List
+		} else {
+			m.rows() // the recovery words are put away: their row says Show again
 		}
 	case Preview, Details, Help:
 		m.Mode = List
@@ -579,12 +582,12 @@ func (m *Model) Select(at int) {
 	m.settle()
 }
 
-// Text is an entry's content as the popup may show it: a secret as eight
-// stars until Shift+V shows it. A secret picture has no such form; the
-// preview shows none of it until then.
+// Text is an entry's content as the popup may show it: a secret masked,
+// its start, eight stars and its end, until Shift+V shows it. A secret
+// picture has no such form; the preview shows none of it until then.
 func (m *Model) Text(e store.Entry) string {
 	if m.Hidden(e) && e.Kind != store.Picture {
-		return secret.Mask
+		return secret.Mask(e.Content)
 	}
 	return e.Content
 }
@@ -592,20 +595,31 @@ func (m *Model) Text(e store.Entry) string {
 // Line is an entry on one line.
 func (m *Model) Line(e store.Entry) string {
 	if m.Hidden(e) && e.Kind != store.Picture {
-		return secret.Mask
+		return secret.Mask(e.Content)
 	}
 	return e.Summary()
 }
 
+// Kind is an entry's type as the popup shows it: with the line count of a
+// longer text, as in text:148, but not for a secret that is hidden, of
+// which nothing tells the size.
+func (m *Model) Kind(e store.Entry) string {
+	if m.Hidden(e) {
+		return e.Kind
+	}
+	return e.KindLabel()
+}
+
 // Written is what is written in a picture, as the popup may show it: all of
-// it, and of a secret picture's text eight stars until Shift+V shows it. It is nothing for a picture without text,
-// and for one that was not looked at yet.
+// it, and a secret picture's text masked until Shift+V shows it. It is
+// nothing for a picture without text, and for one that was not looked at
+// yet.
 func (m *Model) Written(e store.Entry) string {
 	if e.Kind != store.Picture || e.Text == "" {
 		return ""
 	}
 	if m.Hidden(e) {
-		return secret.Mask
+		return secret.Mask(e.Text)
 	}
 	return e.Text
 }
@@ -630,8 +644,8 @@ func (m *Model) Replace(e store.Entry) {
 }
 
 // MarksIn are Marks for a piece of an entry's content as Text and Line give
-// it. A hidden secret has none: all that is shown of it are stars, and the
-// search does not look into a secret's content.
+// it. A hidden secret has none: the search does not look into a secret's
+// content, and its mask is not that.
 func (m *Model) MarksIn(e store.Entry, text string) []Mark {
 	if m.Hidden(e) && e.Kind != store.Picture {
 		return nil
@@ -668,7 +682,8 @@ type Detail struct {
 	Written     bool
 }
 
-// Details are the selected entry's particulars.
+// Details are the selected entry's particulars. Of a secret that is hidden
+// they don't tell the size: not its characters, its lines or its files.
 func (m *Model) Details(e store.Entry) []Detail {
 	app := ""
 	if e.App != "" {
@@ -704,12 +719,12 @@ func (m *Model) Details(e store.Entry) []Detail {
 			}
 		}
 	case store.File:
-		d = append(d, Detail{Name: "Size", Value: plural(e.Lines, "file")})
 		if m.Hidden(e) {
 			// The paths are this entry's content.
-			d = append(d, Detail{Name: "Path", Value: secret.Mask})
+			d = append(d, Detail{Name: "Path", Value: secret.Mask(e.Content)})
 			break
 		}
+		d = append(d, Detail{Name: "Size", Value: plural(e.Lines, "file")})
 		for i, p := range strings.Split(e.Content, "\n") {
 			name := ""
 			if i == 0 {
@@ -718,7 +733,9 @@ func (m *Model) Details(e store.Entry) []Detail {
 			d = append(d, Detail{Name: name, Value: p})
 		}
 	default:
-		d = append(d, Detail{Name: "Size", Value: plural(len([]rune(e.Content)), "character") + ", " + plural(e.Lines, "line")})
+		if !m.Hidden(e) {
+			d = append(d, Detail{Name: "Size", Value: plural(len([]rune(e.Content)), "character") + ", " + plural(e.Lines, "line")})
+		}
 	}
 	var tags []string
 	for _, t := range e.Tags {

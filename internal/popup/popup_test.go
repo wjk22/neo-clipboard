@@ -260,8 +260,9 @@ func TestSecrets(t *testing.T) {
 	m.Open(nil)
 	m.Move(1)
 	e, _ := m.Current()
-	// Eight stars, whatever the secret: nothing of it shows.
-	if m.Line(e) != "********" || m.Text(e) != "********" {
+	// Masked: its first three characters, eight stars, its last two.
+	const masked = "ghp********4a"
+	if m.Line(e) != masked || m.Text(e) != masked {
 		t.Errorf("a secret shows as %q", m.Line(e))
 	}
 	m.Command('V')
@@ -273,17 +274,17 @@ func TestSecrets(t *testing.T) {
 		t.Error("the preview hides a secret that is viewed")
 	}
 	m.Command('V')
-	if m.Text(e) != "********" {
+	if m.Text(e) != masked {
 		t.Error("a second V should hide it again")
 	}
 	// It is shown until the selection moves: back on it, it is hidden.
 	m.Command('V')
 	m.Move(-1)
-	if m.Line(e) != "********" {
+	if m.Line(e) != masked {
 		t.Error("shown after the selection moved on")
 	}
 	m.Move(1)
-	if m.Line(e) != "********" {
+	if m.Line(e) != masked {
 		t.Error("shown again when the selection came back")
 	}
 	// A list that is read anew with the same entry selected leaves it shown;
@@ -295,13 +296,13 @@ func TestSecrets(t *testing.T) {
 	}
 	m.SetQuery("#type:secret")
 	m.SetQuery("")
-	if m.Line(e) != "********" {
+	if m.Line(e) != masked {
 		t.Error("shown after another search")
 	}
 	m.Move(1)
 	m.Command('V')
 	m.Open(nil)
-	if m.Line(e) != "********" {
+	if m.Line(e) != masked {
 		t.Error("shown for longer than one use of the popup")
 	}
 	m.Command('V')
@@ -411,7 +412,7 @@ func TestTagging(t *testing.T) {
 	m.Command('T')
 	m.SetTag("secret")
 	m.ApplyTag()
-	if e, _ := m.Current(); m.Line(e) != "********" {
+	if e, _ := m.Current(); !strings.Contains(m.Line(e), "********") || m.Line(e) == e.Content {
 		t.Errorf("after #secret: %q", m.Line(e))
 	}
 	// And taking #secret out of the line shows it again.
@@ -592,60 +593,101 @@ func TestMarks(t *testing.T) {
 	}
 }
 
-// The preview's window: beside the popup, and where it was moved to.
-// beside is where a panel goes that is on no side yet.
-func beside(p Place, list, work image.Rectangle, want image.Point, dpi int) image.Rectangle {
-	r, _ := p.Beside(list, work, want, dpi, AnySide)
-	return r
-}
-
-func TestPreviewPlace(t *testing.T) {
+// The panel's window: beside the popup, in the room there is, and where it
+// was moved to.
+func TestPanelPlace(t *testing.T) {
 	work := image.Rect(0, 0, 2560, 1400) // one screen, its taskbar below
 	const dpi = 96
 	var p Place
-	if got := p.Most(work, dpi); got != image.Pt(2252, 1232) {
-		t.Errorf("the largest preview on a screen nothing is remembered for: %v", got)
-	}
-	// On the right of the popup, their upper edges in line.
+	// On the right of the popup, their upper edges in line. The room there
+	// is the largest the panel gets: the popup stays in view.
 	list := image.Rect(300, 200, 1260, 878)
-	if got := beside(p, list, work, image.Pt(900, 400), dpi); got != image.Rect(1268, 200, 2168, 600) {
+	if got := p.Most(list, work, dpi); got != image.Pt(1292, 1400) {
+		t.Errorf("the largest panel right of the popup: %v", got)
+	}
+	if got := p.Beside(list, work, image.Pt(900, 400), dpi); got != image.Rect(1268, 200, 2168, 600) {
 		t.Errorf("with room on the right: %v", got)
 	}
-	// No room on the right: on the left.
-	list = image.Rect(1500, 200, 2460, 878)
-	if got := beside(p, list, work, image.Pt(900, 400), dpi); got != image.Rect(592, 200, 1492, 600) {
-		t.Errorf("with room on the left only: %v", got)
+	// A picture larger than that room is made to fit it; here it has asked
+	// for more than it may.
+	if got := p.Beside(list, work, image.Pt(9000, 9000), dpi); got != image.Rect(1268, 0, 2560, 1400) {
+		t.Errorf("a panel that wants everything: %v", got)
 	}
-	// Room on neither side: over the popup, inside the screen, and no
-	// larger than the largest it gets.
+	// More room on the left: on the left, up to the popup's edge.
+	list = image.Rect(1500, 200, 2460, 878)
+	if got := p.Most(list, work, dpi); got != image.Pt(1492, 1400) {
+		t.Errorf("the largest panel left of the popup: %v", got)
+	}
+	if got := p.Beside(list, work, image.Pt(900, 400), dpi); got != image.Rect(592, 200, 1492, 600) {
+		t.Errorf("with room on the left: %v", got)
+	}
+	if got := p.Beside(list, work, image.Pt(9000, 300), dpi); got != image.Rect(0, 200, 1492, 500) {
+		t.Errorf("a wide panel on the left: %v", got)
+	}
+	// It is the side with more room, whatever the panel shows: the small
+	// details and the wide preview that follows are on the same side.
+	list = image.Rect(1000, 200, 1960, 878) // 1000 on the left, 600 on the right
+	if got := p.Beside(list, work, image.Pt(580, 300), dpi); got != image.Rect(412, 200, 992, 500) {
+		t.Errorf("the details beside a popup with more room on the left: %v", got)
+	}
+	if got := p.Beside(list, work, image.Pt(900, 400), dpi); got != image.Rect(92, 200, 992, 600) {
+		t.Errorf("the preview after them: %v", got)
+	}
+	// A side narrower than a third of the screen is no room for a panel:
+	// it gets most of the screen, and lies over the popup. With as much
+	// room on both sides that is from the right.
 	list = image.Rect(800, 200, 1760, 878)
-	if got := beside(p, list, work, image.Pt(900, 400), dpi); got != image.Rect(1660, 200, 2560, 600) {
+	if got := p.Most(list, work, dpi); got != image.Pt(2252, 1232) {
+		t.Errorf("the largest panel where there is room on neither side: %v", got)
+	}
+	if got := p.Beside(list, work, image.Pt(900, 400), dpi); got != image.Rect(1660, 200, 2560, 600) {
 		t.Errorf("with room on neither side: %v", got)
 	}
-	if got := beside(p, list, work, image.Pt(9000, 9000), dpi); got != image.Rect(308, 168, 2560, 1400) {
-		t.Errorf("a preview that wants everything: %v", got)
+	if got := p.Beside(list, work, image.Pt(9000, 9000), dpi); got != image.Rect(308, 168, 2560, 1400) {
+		t.Errorf("a panel that wants everything there: %v", got)
 	}
-	// A high preview beside a popup that is far down is moved up into the screen.
+	list = image.Rect(900, 200, 1860, 878) // 900 on the left, 700 on the right, a third is 854
+	if got := p.Most(list, work, dpi); got != image.Pt(892, 1400) {
+		t.Errorf("a side a little wider than a third: %v", got)
+	}
+	list = image.Rect(850, 200, 1810, 878)
+	if got := p.Beside(list, work, image.Pt(900, 400), dpi); p.Most(list, work, dpi) != image.Pt(2252, 1232) || got != image.Rect(0, 200, 900, 600) {
+		t.Errorf("a side a little narrower than a third, the left one: %v, %v", p.Most(list, work, dpi), got)
+	}
+	// A high panel beside a popup that is far down is moved up into the screen.
 	list = image.Rect(300, 700, 1260, 1378)
-	if got := beside(p, list, work, image.Pt(900, 1000), dpi); got != image.Rect(1268, 400, 2168, 1400) {
-		t.Errorf("a high preview: %v", got)
+	if got := p.Beside(list, work, image.Pt(900, 1000), dpi); got != image.Rect(1268, 400, 2168, 1400) {
+		t.Errorf("a high panel: %v", got)
+	}
+	// A screen with larger writing: the popup takes most of it. In a corner
+	// it leaves a third to one side, and anywhere else it does not.
+	large := image.Rect(0, 0, 2560, 1528)
+	if got := p.Most(image.Rect(0, 100, 1680, 1286), large, 168); got != image.Pt(866, 1528) {
+		t.Errorf("at 175 %%, the popup at the left edge: %v", got)
+	}
+	if got := p.Beside(image.Rect(880, 100, 2560, 1286), large, image.Pt(866, 700), 168); got != image.Rect(0, 100, 866, 800) {
+		t.Errorf("at 175 %%, the popup at the right edge: %v", got)
+	}
+	if got := p.Most(image.Rect(400, 100, 2080, 1286), large, 168); got != image.Pt(2252, 1344) {
+		t.Errorf("at 175 %%, the popup in the middle: %v", got)
 	}
 
 	// Moved by hand, it keeps that place counted from the popup's corner,
-	// wherever the popup comes up; its size is still that of its content.
+	// wherever the popup comes up; its size is still that of its content,
+	// and the room beside the popup is not its limit any more.
 	list = image.Rect(300, 200, 1260, 878)
-	placed := beside(p, list, work, image.Pt(900, 400), dpi)
+	placed := p.Beside(list, work, image.Pt(900, 400), dpi)
 	p = p.Left(list, placed, placed.Add(image.Pt(-500, 300)), dpi)
-	if !p.Moved || p.Offset != image.Pt(468, 300) || p.Size != (image.Point{}) {
-		t.Fatalf("after a move: %+v", p)
+	if !p.Moved || p.Offset != image.Pt(468, 300) || p.Size != (image.Point{}) || p.Most(list, work, dpi) != image.Pt(2252, 1232) {
+		t.Fatalf("after a move: %+v, at most %v", p, p.Most(list, work, dpi))
 	}
 	list = image.Rect(1000, 100, 1960, 778)
-	if got := beside(p, list, work, image.Pt(600, 100), dpi); got != image.Rect(1468, 400, 2068, 500) {
+	if got := p.Beside(list, work, image.Pt(600, 100), dpi); got != image.Rect(1468, 400, 2068, 500) {
 		t.Errorf("at its place beside a popup elsewhere: %v", got)
 	}
 	// Where that would leave the screen, it is brought inward.
 	list = image.Rect(1600, 900, 2560, 1400)
-	out := beside(p, list, work, image.Pt(900, 400), dpi)
+	out := p.Beside(list, work, image.Pt(900, 400), dpi)
 	if got := Inward(out, work); out != image.Rect(2068, 1200, 2968, 1600) || got != image.Rect(1660, 1000, 2560, 1400) {
 		t.Errorf("at the screen's corner: %v, brought inward %v", out, got)
 	}
@@ -656,15 +698,15 @@ func TestPreviewPlace(t *testing.T) {
 
 	// Made another size by hand, it gets no larger than that from then on.
 	list = image.Rect(300, 200, 1260, 878)
-	placed = beside(p, list, work, image.Pt(900, 400), dpi)
+	placed = p.Beside(list, work, image.Pt(900, 400), dpi)
 	p = p.Left(list, placed, image.Rectangle{Min: placed.Min, Max: placed.Min.Add(image.Pt(700, 500))}, dpi)
-	if p.Size != image.Pt(700, 500) || p.Offset != image.Pt(468, 300) || p.Most(work, dpi) != image.Pt(700, 500) {
+	if p.Size != image.Pt(700, 500) || p.Offset != image.Pt(468, 300) || p.Most(list, work, dpi) != image.Pt(700, 500) {
 		t.Fatalf("after a resize: %+v", p)
 	}
-	if got := beside(p, list, work, image.Pt(9000, 9000), dpi); got.Size() != image.Pt(700, 500) {
+	if got := p.Beside(list, work, image.Pt(9000, 9000), dpi); got.Size() != image.Pt(700, 500) {
 		t.Errorf("a large content after the resize: %v", got)
 	}
-	if got := beside(p, list, work, image.Pt(600, 100), dpi); got.Size() != image.Pt(600, 100) {
+	if got := p.Beside(list, work, image.Pt(600, 100), dpi); got.Size() != image.Pt(600, 100) {
 		t.Errorf("a small content after the resize: %v", got)
 	}
 	// What is remembered holds on a screen with another scaling: there the
@@ -672,52 +714,30 @@ func TestPreviewPlace(t *testing.T) {
 	// and the largest size.
 	work2 := image.Rect(0, 0, 5120, 2800)
 	list = image.Rect(600, 400, 2520, 1756)
-	if got := beside(p, list, work2, image.Pt(9000, 9000), 192); got != image.Rect(1536, 1000, 2936, 2000) {
+	if got := p.Beside(list, work2, image.Pt(9000, 9000), 192); got != image.Rect(1536, 1000, 2936, 2000) {
 		t.Errorf("on a screen with twice the scaling: %v", got)
 	}
 	moved := (Place{}).Left(list, image.Rect(2536, 400, 3536, 900), image.Rect(2636, 500, 3736, 1100), 192)
 	if !moved.Moved || moved.Offset != image.Pt(1018, 50) || moved.Size != image.Pt(550, 300) {
 		t.Errorf("moved and made another size on that screen: %+v", moved)
 	}
-	if got := beside((Place{}), list, work2, image.Pt(900, 400), 192); got != image.Rect(2536, 400, 3436, 800) {
+	if got := (Place{}).Beside(list, work2, image.Pt(900, 400), 192); got != image.Rect(2536, 400, 3436, 800) {
 		t.Errorf("the gap on that screen: %v", got)
 	}
 	// Found where it was put, nothing changes.
 	if got := (Place{}).Left(list, placed, placed, dpi); got != (Place{}) {
 		t.Errorf("left where it was put: %+v", got)
 	}
-
-	// The side the panel first came up on is the side it stays on while the
-	// popup is up. The details are small and have room on the right; the
-	// preview that follows is wide and would have room on the left only: it
-	// stays on the right and reaches over the popup.
-	p = Place{}
-	list = image.Rect(1000, 200, 1960, 878)
-	small, side := p.Beside(list, work, image.Pt(580, 300), dpi, AnySide)
-	if small != image.Rect(1968, 200, 2548, 500) || side != RightSide {
-		t.Fatalf("the details on the right: %v %v", small, side)
+	// Made smaller by hand where it stands, it is still beside the popup,
+	// and the smaller of its size and the room there.
+	list = image.Rect(300, 200, 1260, 878)
+	placed = (Place{}).Beside(list, work, image.Pt(900, 400), dpi)
+	sized := (Place{}).Left(list, placed, image.Rectangle{Min: placed.Min, Max: placed.Min.Add(image.Pt(700, 1500))}, dpi)
+	if sized.Moved || sized.Most(list, work, dpi) != image.Pt(700, 1400) {
+		t.Errorf("made another size where it stands: %+v, at most %v", sized, sized.Most(list, work, dpi))
 	}
-	if got := beside(p, list, work, image.Pt(900, 400), dpi); got != image.Rect(92, 200, 992, 600) {
-		t.Errorf("a wide preview that is on no side yet: %v", got)
-	}
-	wide, side := p.Beside(list, work, image.Pt(900, 400), dpi, side)
-	if wide != image.Rect(1660, 200, 2560, 600) || side != RightSide {
-		t.Errorf("a wide preview after the details: %v %v", wide, side)
-	}
-	// And the other way round: first on the left, it stays on the left.
-	first, side := p.Beside(list, work, image.Pt(900, 400), dpi, AnySide)
-	if first != image.Rect(92, 200, 992, 600) || side != LeftSide {
-		t.Fatalf("a wide preview on the left: %v %v", first, side)
-	}
-	if got, side := p.Beside(list, work, image.Pt(580, 300), dpi, side); got != image.Rect(412, 200, 992, 500) || side != LeftSide {
-		t.Errorf("the details after it: %v %v", got, side)
-	}
-	if got, side := p.Beside(list, work, image.Pt(1200, 300), dpi, LeftSide); got != image.Rect(0, 200, 1200, 500) || side != LeftSide {
-		t.Errorf("a preview wider than the room on the left: %v %v", got, side)
-	}
-	// Moved by hand it is on no side: it is where it was put.
-	if _, side := (Place{Moved: true, Offset: image.Pt(10, 10)}).Beside(list, work, image.Pt(580, 300), dpi, RightSide); side != AnySide {
-		t.Errorf("the side of a moved panel: %v", side)
+	if got := sized.Beside(list, work, image.Pt(9000, 300), dpi); got != image.Rect(1268, 200, 1968, 500) {
+		t.Errorf("its place then: %v", got)
 	}
 }
 
@@ -750,12 +770,12 @@ func TestStaleListAndHiddenSecrets(t *testing.T) {
 		t.Errorf("Shift+V on a secret picture: hidden %v, note %q", m.Hidden(pic), m.Note)
 	}
 
-	// A hidden text is eight stars, with nothing marked in them. Viewed,
-	// it is text like any other. The picture is hidden again: the selection
-	// moved on.
+	// A hidden text is masked, with nothing marked in what shows of it:
+	// the search didn't look there. Viewed, it is text like any other. The
+	// picture is hidden again: the selection moved on.
 	m.Move(1)
 	text := m.Entries[1]
-	if line := m.Line(text); line != "********" || m.MarksIn(text, line) != nil || m.MarksIn(text, m.Text(text)) != nil || !m.Hidden(pic) {
+	if line := m.Line(text); line != "per********ee" || m.MarksIn(text, line) != nil || m.MarksIn(text, m.Text(text)) != nil || !m.Hidden(pic) {
 		t.Errorf("the hidden secret %q is marked: %v; the picture hidden: %v", line, m.MarksIn(text, line), m.Hidden(pic))
 	}
 	m.Command('V')
@@ -778,6 +798,63 @@ func TestStaleListAndHiddenSecrets(t *testing.T) {
 	}
 	if !shown {
 		t.Error("the details of viewed secret files don't show their paths")
+	}
+}
+
+// Nothing tells how large a hidden secret is: no row of the details, and no
+// line count behind its type. Shift+V shows both, until the selection moves.
+func TestAHiddenSecretHasNoSize(t *testing.T) {
+	m, s := open(t)
+	key := "-----BEGIN PRIVATE KEY-----\n" + strings.Repeat("MIIEvQIBADANBgkq\n", 146) + "-----END PRIVATE KEY-----"
+	add(t, s, store.New{Content: "one\ntwo\nthree"})                                                                               // 1: no secret
+	add(t, s, store.New{Content: key})                                                                                             // 2: found to be one
+	add(t, s, store.New{Content: "line one\nline two\nline three\nline four", Tags: []string{"secret"}})                           // 3: tagged by hand
+	add(t, s, store.New{Kind: store.File, Content: "C:\\keys\\a.pem\nC:\\keys\\b.pem\nC:\\keys\\c.pem", Tags: []string{"secret"}}) // 4
+	add(t, s, store.New{Content: "Xy7$kq", Secret: true})                                                                          // 5: a short one
+	m.Open(nil)                                                                                                                    // 5 4 3 2 1
+	size := func(e store.Entry) string {
+		for _, d := range m.Details(e) {
+			if d.Name == "Size" {
+				return d.Value
+			}
+		}
+		return ""
+	}
+	for i, want := range []struct{ line, kind, shown, size string }{
+		{"********", "secret", "secret", "6 characters, 1 line"},
+		{"C:\\********em", "file", "file", "3 files"},
+		{"lin********ur", "text", "text:4", "38 characters, 4 lines"},
+		{"---********--", "secret", "secret:148", fmt.Sprintf("%d characters, 148 lines", len(key))},
+	} {
+		m.Select(i)
+		e, _ := m.Current()
+		hidden := func(when string) {
+			t.Helper()
+			if !m.Hidden(e) || m.Line(e) != want.line || m.Text(e) != want.line || m.Kind(e) != want.kind || size(e) != "" {
+				t.Errorf("%s %s: line %q, text %q, type %q, size %q", store.Number(e.ID), when, m.Line(e), m.Text(e), m.Kind(e), size(e))
+			}
+			for _, d := range m.Details(e) {
+				if d.Name != "Tags" && d.Name != "Copied" && d.Name != "Number" && (strings.Contains(d.Value, "148") || strings.Contains(d.Value, "pem\n") || strings.Contains(d.Value, "line one")) {
+					t.Errorf("%s %s: the details have %s: %q", store.Number(e.ID), when, d.Name, d.Value)
+				}
+			}
+		}
+		hidden("hidden")
+		m.Command('V')
+		if m.Hidden(e) || m.Text(e) != e.Content || m.Kind(e) != want.shown || size(e) != want.size {
+			t.Errorf("%s shown: type %q, size %q", store.Number(e.ID), m.Kind(e), size(e))
+		}
+		m.Command('V')
+		hidden("hidden again")
+		m.Command('V')
+		m.Move(1)
+		m.Move(-1)
+		hidden("after the selection moved")
+	}
+	// What is no secret has its size all along.
+	m.Select(4)
+	if e, _ := m.Current(); m.Kind(e) != "text:3" || size(e) != "13 characters, 3 lines" {
+		t.Errorf("a text that is no secret: type %q, size %q", m.Kind(e), size(e))
 	}
 }
 
@@ -830,14 +907,14 @@ func TestWhatIsWrittenInAPicture(t *testing.T) {
 		t.Errorf("an unread picture: %q", got)
 	}
 
-	// A secret picture's text is eight stars, without marks, until V shows
-	// it.
+	// A secret picture's text is masked, on one line and without marks,
+	// until V shows it.
 	m.SetQuery("0x" + store.Number(login.ID))
 	e, _ = m.Current()
-	if !e.Secret() || m.Written(e) != "********" || m.WrittenMarks(e, "********") != nil {
+	if !e.Secret() || m.Written(e) != "Log********!x" || m.WrittenMarks(e, "Log********!x") != nil {
 		t.Fatalf("a secret picture's text: %q", m.Written(e))
 	}
-	if got := text(e); !reflect.DeepEqual(got, []string{"Text|********|false"}) {
+	if got := text(e); !reflect.DeepEqual(got, []string{"Text|Log********!x|false"}) {
 		t.Errorf("its details: %q", got)
 	}
 	m.Command('V')
@@ -1056,6 +1133,46 @@ func TestMarkedEntries(t *testing.T) {
 	m.Open(nil)
 	if m.MarkedCount() != 0 {
 		t.Error("marks from the last use")
+	}
+}
+
+// What could not be done to an entry leaves it in the list. Only what was
+// really moved, restored or deleted drops out, and what is gone already.
+func TestAFailedActionLeavesTheEntry(t *testing.T) {
+	m, s := open(t)
+	for _, c := range []string{"one", "two", "three", "four"} {
+		add(t, s, store.New{Content: c})
+	}
+	m.Open(nil) // 4 3 2 1
+	m.act([]int64{4, 3, 2}, func(id int64) error {
+		switch id {
+		case 4:
+			return nil
+		case 3:
+			return store.ErrNotFound
+		}
+		return errors.New("the disk is full")
+	}, "moved to the trash")
+	if !reflect.DeepEqual(numbers(m), []int64{2, 1}) || m.Note != "the disk is full" || m.Done != "" {
+		t.Errorf("one done, one gone, one failed: %v, note %q, done %q", numbers(m), m.Note, m.Done)
+	}
+	// With the keys: a history that can't be written to.
+	s.Close()
+	m.Delete()
+	if !reflect.DeepEqual(numbers(m), []int64{2, 1}) || m.Note == "" || m.Done != "" {
+		t.Errorf("Del that failed: %v, note %q, done %q", numbers(m), m.Note, m.Done)
+	}
+	m.ToggleMark()
+	m.ToggleMark()
+	m.Delete()
+	if !reflect.DeepEqual(numbers(m), []int64{2, 1}) || m.Note == "" {
+		t.Errorf("Del on two marked that failed: %v, note %q", numbers(m), m.Note)
+	}
+	m.trash = true // as /t has it
+	m.Command('R')
+	m.Delete()
+	if !reflect.DeepEqual(numbers(m), []int64{2, 1}) || m.Note == "" || m.Done != "" {
+		t.Errorf("a restore and a deleting for good that failed: %v, note %q, done %q", numbers(m), m.Note, m.Done)
 	}
 }
 
@@ -1294,6 +1411,7 @@ type setup struct {
 	auto   bool
 	opened []string
 	hotkey error // what saving another hotkey fails with
+	saving error // what every saving fails with
 }
 
 func newSetup(t *testing.T, m *Model) *setup {
@@ -1302,6 +1420,9 @@ func newSetup(t *testing.T, m *Model) *setup {
 	m.Setup = &Setup{
 		Config: func() app.Config { return app.LoadConfig(c.dir) },
 		Save: func(cfg app.Config) error {
+			if c.saving != nil {
+				return c.saving
+			}
 			if cfg.Hotkey != app.LoadConfig(c.dir).Hotkey && c.hotkey != nil {
 				return c.hotkey
 			}
@@ -1415,6 +1536,17 @@ func TestSettings(t *testing.T) {
 	if e, _ := s.Get(1); e.Copier != "wojtek-office" {
 		t.Errorf("the renamed persona's copy is @%s's", e.Copier)
 	}
+	// A name that can't be saved renames nothing in the history either:
+	// the file and the copies stay together.
+	c.saving = errors.New("config.json can't be written")
+	m.SettingsCommand('R')
+	m.SetEdit("wojtek-desk")
+	m.SettingsEnter()
+	if e, _ := s.Get(1); e.Copier != "wojtek-office" || cfg().Personas[0] != "wojtek-office" || m.Note != "config.json can't be written" || !m.Set.Editing {
+		t.Errorf("a rename that could not be saved: copy @%s, config %v, note %q, editing %v", e.Copier, cfg().Personas, m.Note, m.Set.Editing)
+	}
+	c.saving = nil
+	m.Escape()
 	// Removed, it is out of the switch, and its copies keep its name. The
 	// default goes on to the first that is left.
 	row(SetPersona)
@@ -1512,8 +1644,8 @@ func TestSettings(t *testing.T) {
 	if len(m.Set.Words) != 24 || row(SetWords).Value != "Hide" {
 		t.Fatalf("the recovery words: %v", m.Set.Words)
 	}
-	if m.Escape() || m.Mode != Settings || m.Set.Words != nil {
-		t.Errorf("Esc with the words shown: mode %d, words %v", m.Mode, m.Set.Words)
+	if m.Escape() || m.Mode != Settings || m.Set.Words != nil || row(SetWords).Value != "Show" {
+		t.Errorf("Esc with the words shown: mode %d, words %v, the row says %q", m.Mode, m.Set.Words, row(SetWords).Value)
 	}
 	m.SettingsEnter()
 	m.SettingsEnter()

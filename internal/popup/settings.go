@@ -268,9 +268,10 @@ func (m *Model) SettingsEnter() {
 		}
 		return
 	}
+	old, was, renamed, name := p.config, m.Persona, "", ""
 	switch row.Is {
 	case SetPersona, SetNewPersona:
-		name := app.CleanName(p.Edit)
+		name = app.CleanName(p.Edit)
 		switch {
 		case name == "":
 			m.Note = "A persona's name is one word."
@@ -282,12 +283,6 @@ func (m *Model) SettingsEnter() {
 		case p.renaming == "":
 			c.Personas = append(slices.Clone(c.Personas), name)
 		default:
-			// The copies made under the old name go along: they are this
-			// persona's, whatever it is called.
-			if err := m.Store.Relabel(p.renaming, name); err != nil {
-				m.Note = err.Error()
-				return
-			}
 			c.Personas = slices.Clone(c.Personas)
 			c.Personas[slices.Index(c.Personas, p.renaming)] = name
 			if c.Active == p.renaming {
@@ -296,6 +291,7 @@ func (m *Model) SettingsEnter() {
 			if m.Persona == p.renaming {
 				m.Persona = name
 			}
+			renamed = p.renaming
 		}
 	case SetHotkey:
 		c.Hotkey = strings.TrimSpace(p.Edit)
@@ -310,7 +306,19 @@ func (m *Model) SettingsEnter() {
 		c.KeepDays = days
 	}
 	if !m.save(c) {
+		m.Persona = was
 		return
+	}
+	if renamed != "" {
+		// The copies made under the old name go along: they are this
+		// persona's, whatever it is called. The file comes first: where it
+		// can't be written, nothing in the history is renamed either.
+		if err := m.Store.Relabel(renamed, name); err != nil {
+			m.Persona = was
+			m.save(old) // and the old name is back in the file
+			m.Note = err.Error()
+			return
+		}
 	}
 	if row.Is == SetNewPersona {
 		p.Selected = len(p.config.Personas) - 1
