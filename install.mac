@@ -1,0 +1,172 @@
+# The Mac's part of ./install, which reads it: not a program of its own.
+#
+# It puts nclip and nclipd into your own bin folder, writes the launch agent
+# by which macOS starts nclipd, at login if you want that, and starts it
+# now, through launchd: what macOS asks, it then asks in nclipd's name.
+# shellcheck shell=sh disable=SC2154
+
+agent=$HOME/Library/LaunchAgents/net.sn-s.nclip.plist
+docs=$HOME/.local/share/doc/nclip
+history="$HOME/Library/Application Support/nclip"
+job=gui/$(id -u)/net.sn-s.nclip
+
+# Where nclip is installed already, if it is: the folder its launch agent
+# names.
+installed=
+if [ -f "$agent" ]; then
+    installed=$(sed -n 's/^[[:space:]]*<string>\(.*\)\/nclipd<\/string>$/\1/p' "$agent" | head -n 1)
+    [ -x "$installed/nclipd" ] || installed=
+fi
+
+# stop_watcher FOLDER: asks the nclipd installed there to go, and ends one
+# that does not. One that is run from somewhere else stays.
+stop_watcher() {
+    launchctl bootout "$job" 2> /dev/null || true
+    for pid in $(pgrep -u "$(id -u)" -x nclipd 2> /dev/null || true); do
+        [ "$(ps -o comm= -p "$pid" 2> /dev/null)" = "$1/nclipd" ] || continue
+        kill "$pid" 2> /dev/null || continue
+        for wait in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+            kill -0 "$pid" 2> /dev/null || break
+            sleep 0.2
+        done
+        kill -9 "$pid" 2> /dev/null || true
+    done
+}
+
+if [ "$uninstall" = 1 ]; then
+    [ -n "$installed" ] || installed=$HOME/.local/bin
+    stop_watcher "$installed"
+    rm -f "$installed/nclip" "$installed/nclipd" "$agent"
+    rm -rf "$docs"
+    rc=$(rc_file)
+    if [ -f "$rc" ] && grep -qF "$mark" "$rc"; then
+        # grep says "no line left" the way it says "failed": that is none.
+        { grep -vF "$mark" "$rc" > "$rc.nclip" || true; } && cat "$rc.nclip" > "$rc" && rm -f "$rc.nclip"
+    fi
+    say "nclip is removed."
+    if [ -d "$history" ]; then
+        if [ "$yes" = 0 ] && agreed "Delete your history in $history too, for good?" no; then
+            rm -rf "$history"
+            say "Your history is deleted."
+        else
+            say "Your history is still in $history; delete that folder if you want it gone too."
+        fi
+    fi
+    say "macOS still lists nclipd in System Settings, Privacy & Security, Accessibility, if you let it type; remove it there if you like."
+    exit 0
+fi
+
+say "nclip for macOS. Each question has a suggestion in brackets; Enter takes it."
+say
+
+# 1. Where the programs go.
+suggest=${installed:-$HOME/.local/bin}
+ask "Folder for the programs nclip and nclipd" "$suggest"
+case $reply in "~"*) reply=$HOME${reply#"~"} ;; esac
+case $reply in /*) ;; *) die "the folder has to be a full path, like $suggest" ;; esac
+bin=${reply%/}
+
+# 2. Start at login. An update keeps what the settings page says.
+start=yes
+if [ -n "$installed" ] && ! grep -q '<true/>' "$agent"; then start=no; fi
+if agreed "Start nclip when you log in" "$start"; then start=yes; else start=no; fi
+
+# 3. The folder on the PATH, so that "nclip" is the command in a terminal.
+path_line=
+if ! on_path "$bin"; then
+    rc=$(rc_file)
+    if ! { [ -f "$rc" ] && grep -qF "$mark" "$rc"; } && agreed "$bin is not on your PATH. Add it in $rc" yes; then
+        path_line="export PATH=\"$bin:\$PATH\"  $mark"
+    fi
+fi
+
+# 4. What the build needs: the C compiler of Apple's command line tools.
+# /usr/bin/cc is there on every Mac, and is only a door to them.
+tools=yes
+xcode-select -p > /dev/null 2>&1 && cc --version > /dev/null 2>&1 || tools=no
+if [ "$tools" = no ]; then
+    agreed "The build takes Apple's command line tools, which are not installed. Have macOS install them (it shows a window of its own)" yes ||
+        die "without them nclip can't be built. \"xcode-select --install\" gets them."
+fi
+
+find_go
+
+say
+say "This is what happens now:"
+[ "$tools" = yes ] || say "  macOS installs Apple's command line tools, in its own window; install goes on when that is done"
+[ -n "$go" ] || say "  Go is fetched from go.dev into $clone/builds/go, for the build only"
+say "  nclip and nclipd are built from this clone and copied to $bin"
+[ -z "$path_line" ] || say "  $rc gets one line that puts $bin on your PATH"
+if [ "$start" = yes ]; then say "  nclipd starts now and with every login"; else say "  nclipd starts now, and not at login"; fi
+say "  your history is, or will be, in $history"
+say
+agreed "Deploy" yes || die "nothing was changed."
+say
+
+if [ "$tools" = no ]; then
+    xcode-select --install > /dev/null 2>&1 || true
+    say "Waiting for macOS to install the command line tools; Ctrl+C gives up ..."
+    until xcode-select -p > /dev/null 2>&1 && cc --version > /dev/null 2>&1; do sleep 5; done
+fi
+
+[ -n "$go" ] || fetch_go darwin
+
+PATH=$(dirname "$go"):$PATH ./build mac
+
+stop_watcher "$bin"
+[ -z "$installed" ] || [ "$installed" = "$bin" ] || {
+    stop_watcher "$installed"
+    rm -f "$installed/nclip" "$installed/nclipd"
+}
+mkdir -p "$bin" "$docs"
+for name in nclip nclipd; do
+    # Beside the old one first, and then in its place: a program that is
+    # running can't be written into.
+    cp "builds/$name" "$bin/$name.new"
+    chmod 755 "$bin/$name.new"
+    mv -f "$bin/$name.new" "$bin/$name"
+done
+# The manual, the grammar and the skill for AIs, where the README's links
+# look for them.
+cp LICENSE README.md "$docs/"
+rm -rf "$docs/docs"
+cp -R docs "$docs/docs"
+
+# The launch agent, which nclipd writes: it knows its own place.
+if [ "$start" = yes ]; then "$bin/nclipd" --desktop on; else "$bin/nclipd" --desktop off; fi
+if [ -n "$path_line" ]; then
+    printf '\n%s\n' "$path_line" >> "$rc"
+fi
+
+version=$("$bin/nclip" --version | sed 's/^nclip //')
+say
+say "nclip $version is installed in $bin."
+# Started as a login starts it, by launchd, in the desktop the user is
+# logged in to; from a terminal that is no window of it (over ssh) too.
+if launchctl bootstrap "gui/$(id -u)" "$agent" 2> /dev/null && { launchctl kickstart "$job" > /dev/null 2>&1 || true; }; then
+    if [ "$start" = yes ]; then
+        say "nclipd is running and starts with every login. What you copy from now on is in the history."
+    else
+        say "nclipd is running. What you copy from now on is in the history; it does not start at login."
+    fi
+    say "Its icon is in the menu bar, and Ctrl+\` brings up the popup."
+    if [ -z "$installed" ]; then
+        say "macOS asks you one thing, once: the first time you press Enter in the popup, whether nclipd may"
+        say "control this Mac, which is what typing Cmd+V takes. Open the System Settings from its question and"
+        say "switch nclipd on. Until then Enter copies, and you press Cmd+V yourself."
+    else
+        say "macOS knows a program that was built here by its very bytes, and this is a new one: if you let"
+        say "nclipd type before, it asks again the first time you press Enter. In the System Settings, Privacy &"
+        say "Security, Accessibility, switch nclipd off and on again. Until then Enter copies."
+    fi
+elif [ "$start" = yes ]; then
+    say "You are not logged in at this Mac's screen: nclipd starts with your next login."
+else
+    say "You are not logged in at this Mac's screen. \"launchctl kickstart $job\" starts nclipd when you are."
+fi
+if [ -n "$path_line" ]; then
+    say "Open a new terminal and type: nclip"
+else
+    say "Type: nclip"
+fi
+exit 0

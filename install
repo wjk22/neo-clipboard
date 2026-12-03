@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds nclip and installs it for the logged-in user, on Linux with KDE
-# Plasma 6 on Wayland. On Windows it is install.cmd.
+# Plasma 6 on Wayland and on a Mac. On Windows it is install.cmd.
 #
 #   ./install              asks a few things, each with a suggestion that
 #                          Enter takes, shows what it is going to do, and
@@ -9,16 +9,19 @@
 #   ./install --uninstall  stops nclipd and removes the programs; the
 #                          history stays unless you say otherwise
 #
-# It puts nclip and nclipd into your own bin folder, has KDE start nclipd at
-# login, and starts it now. Running it again after "git pull" updates nclip
-# and keeps what you chose.
+# It puts nclip and nclipd into your own bin folder, has the desktop start
+# nclipd at login, and starts it now. Running it again after "git pull"
+# updates nclip and keeps what you chose.
 #
-# Nothing is installed for the whole computer except, if you agree, packages
-# through apt: what the build needs where it is missing (a C compiler and
-# the headers of Wayland, xkbcommon and EGL, for nclipd's window), and
-# Tesseract with the languages you name, which reads the text in pictures.
-# apt asks for a password: yours through sudo, or root's through su where
-# sudo is not set up for you.
+# On Linux, nothing is installed for the whole computer except, if you
+# agree, packages through apt: what the build needs where it is missing (a C
+# compiler and the headers of Wayland, xkbcommon and EGL, for nclipd's
+# window), and Tesseract with the languages you name, which reads the text
+# in pictures. apt asks for a password: yours through sudo, or root's
+# through su where sudo is not set up for you.
+#
+# On a Mac the build takes Apple's command line tools, which macOS installs
+# in a window of its own if you agree; nothing else, and no password.
 #
 # Building takes Go. If Go is not installed, the current Go is downloaded
 # from go.dev into builds/go inside this clone, checked against the checksum
@@ -35,26 +38,11 @@ for arg in "$@"; do
     case $arg in
         --yes | -y) yes=1 ;;
         --uninstall) uninstall=1 ;;
-        -h | --help) sed -n '2,26s/^# \{0,1\}//p' "$0"; exit 0 ;;
+        -h | --help) sed -n '2,29s/^# \{0,1\}//p' "$0"; exit 0 ;;
         *) die "there is no $arg; see ./install --help" ;;
     esac
 done
 
-case $(uname -s) in
-    Linux) ;;
-    MINGW* | MSYS* | CYGWIN*) die "this is the installer for Linux. On Windows it is install.cmd; from Git Bash: ./install.cmd" ;;
-    *) die "nclip runs on Windows and on Linux with KDE Plasma so far." ;;
-esac
-if grep -qi microsoft /proc/version 2>/dev/null; then
-    die "in WSL, nclip is the Windows program: run install.cmd on Windows. How to call it from here is in docs/manual.md, under WSL."
-fi
-
-data=${XDG_DATA_HOME:-$HOME/.local/share}
-config=${XDG_CONFIG_HOME:-$HOME/.config}
-entry=$data/applications/net.sn-s.nclip.desktop
-autostart=$config/autostart/net.sn-s.nclip.desktop
-docs=$data/doc/nclip
-history=$data/nclip
 mark='# nclip: where its programs are'
 
 # ask QUESTION SUGGESTION: the answer is in $reply; Enter takes the suggestion.
@@ -74,6 +62,73 @@ agreed() {
     case $reply in [Yy]*) return 0 ;; esac
     return 1
 }
+
+# rc_file: the file the user's shell reads when a terminal opens.
+rc_file() {
+    case ${SHELL:-} in
+        */zsh) say "${ZDOTDIR:-$HOME}/.zshrc" ;;
+        */bash) say "$HOME/.bashrc" ;;
+        *) say "$HOME/.profile" ;;
+    esac
+}
+
+# on_path FOLDER: whether a terminal finds the programs in it. Where install
+# runs outside a terminal, over ssh or from a script, its own PATH is not a
+# terminal's: the user's shell is asked, started as a terminal starts it,
+# and given ten seconds where the computer has a clock for that.
+on_path() {
+    case ":$PATH:" in *":$1:"*) return 0 ;; esac
+    patience=
+    if command -v timeout > /dev/null 2>&1; then patience="timeout 10"; fi
+    theirs=$($patience "${SHELL:-sh}" -lic 'printf "\n%s\n" "$PATH"' 2> /dev/null < /dev/null | tail -n 1) || theirs=
+    case ":$theirs:" in *":$1:"*) return 0 ;; esac
+    return 1
+}
+
+# find_go: Go as the computer has it, in $go, or nothing.
+find_go() {
+    go=$(command -v go 2> /dev/null || true)
+    for own in /usr/local/go/bin/go /opt/homebrew/bin/go "$clone/builds/go/bin/go"; do
+        [ -n "$go" ] || { [ -x "$own" ] && go=$own; } || true
+    done
+}
+
+# fetch_go SYSTEM: the current Go from go.dev into builds/go, checked
+# against the checksum go.dev publishes; $go is where it is then.
+fetch_go() {
+    say "Go is not installed; fetching it from go.dev for this build ..."
+    case $(uname -m) in x86_64) arch=amd64 ;; aarch64 | arm64) arch=arm64 ;; *) die "go.dev has no Go for a $(uname -m); install Go and run install again." ;; esac
+    if command -v curl > /dev/null 2>&1; then fetch() { curl -fsSL "$1"; }; else fetch() { wget -qO- "$1"; }; fi
+    if command -v sha256sum > /dev/null 2>&1; then sum_of() { sha256sum "$1" | cut -d' ' -f1; }; else sum_of() { shasum -a 256 "$1" | cut -d' ' -f1; }; fi
+    list=$(fetch 'https://go.dev/dl/?mode=json')
+    file=$(say "$list" | sed -n "s/.*\"filename\": \"\(go[0-9.]*\.$1-$arch\.tar\.gz\)\".*/\1/p" | head -n 1)
+    [ -n "$file" ] || die "go.dev lists no Go for this computer. Install Go from https://go.dev/dl/ and run install again."
+    sum=$(say "$list" | sed -n "/\"filename\": \"$file\"/,/\"sha256\"/s/.*\"sha256\": \"\([0-9a-f]*\)\".*/\1/p" | head -n 1)
+    mkdir -p builds
+    fetch "https://go.dev/dl/$file" > "builds/$file"
+    [ "$(sum_of "builds/$file")" = "$sum" ] || { rm -f "builds/$file"; die "the download of $file does not match its checksum on go.dev."; }
+    tar -xzf "builds/$file" -C builds
+    rm -f "builds/$file"
+    go=$clone/builds/go/bin/go
+}
+
+case $(uname -s) in
+    Linux) ;;
+    Darwin) . ./install.mac ;;
+    MINGW* | MSYS* | CYGWIN*) die "this is the installer for Linux and for a Mac. On Windows it is install.cmd; from Git Bash: ./install.cmd" ;;
+    *) die "nclip runs on Windows, on Linux with KDE Plasma and on a Mac." ;;
+esac
+if grep -qi microsoft /proc/version 2>/dev/null; then
+    die "in WSL, nclip is the Windows program: run install.cmd on Windows. How to call it from here is in docs/manual.md, under WSL."
+fi
+
+data=${XDG_DATA_HOME:-$HOME/.local/share}
+config=${XDG_CONFIG_HOME:-$HOME/.config}
+entry=$data/applications/net.sn-s.nclip.desktop
+autostart=$config/autostart/net.sn-s.nclip.desktop
+docs=$data/doc/nclip
+history=$data/nclip
+
 
 # Where nclip is installed already, if it is: the folder its desktop file
 # names.
@@ -96,15 +151,6 @@ stop_watcher() {
         done
         kill -9 "$pid" 2>/dev/null || true
     done
-}
-
-# rc_file: the file the user's shell reads when a terminal opens.
-rc_file() {
-    case ${SHELL:-} in
-        */zsh) say "${ZDOTDIR:-$HOME}/.zshrc" ;;
-        */bash) say "$HOME/.bashrc" ;;
-        *) say "$HOME/.profile" ;;
-    esac
 }
 
 if [ "$uninstall" = 1 ]; then
@@ -155,14 +201,6 @@ if [ -n "$installed" ] && [ ! -f "$autostart" ]; then start=no; fi
 if agreed "Start nclip when you log in" "$start"; then start=yes; else start=no; fi
 
 # 3. The folder on the PATH, so that "nclip" is the command in a terminal.
-# Where install runs outside one, over ssh or from a script, its own PATH is
-# not a terminal's: the user's shell is asked, started as a terminal starts it.
-on_path() {
-    case ":$PATH:" in *":$1:"*) return 0 ;; esac
-    theirs=$(timeout 10 "${SHELL:-sh}" -lic 'printf "\n%s\n" "$PATH"' 2> /dev/null < /dev/null | tail -n 1) || theirs=
-    case ":$theirs:" in *":$1:"*) return 0 ;; esac
-    return 1
-}
 path_line=
 if ! on_path "$bin"; then
     rc=$(rc_file)
@@ -229,10 +267,7 @@ if [ -n "$packages" ] && ! agreed "Install with apt (it asks for a password):$pa
 fi
 
 # Go, from the computer or from go.dev.
-go=$(command -v go 2> /dev/null || true)
-for own in /usr/local/go/bin/go "$clone/builds/go/bin/go"; do
-    [ -n "$go" ] || { [ -x "$own" ] && go=$own; } || true
-done
+find_go
 
 say
 say "This is what happens now:"
@@ -259,21 +294,7 @@ if [ -n "$packages" ]; then
     fi
 fi
 
-if [ -z "$go" ]; then
-    say "Go is not installed; fetching it from go.dev for this build ..."
-    case $(uname -m) in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; *) die "go.dev has no Go for a $(uname -m); install Go and run install again." ;; esac
-    if command -v curl > /dev/null 2>&1; then fetch() { curl -fsSL "$1"; }; else fetch() { wget -qO- "$1"; }; fi
-    list=$(fetch 'https://go.dev/dl/?mode=json')
-    file=$(say "$list" | sed -n "s/.*\"filename\": \"\(go[0-9.]*\.linux-$arch\.tar\.gz\)\".*/\1/p" | head -n 1)
-    [ -n "$file" ] || die "go.dev lists no Go for this computer. Install Go from https://go.dev/dl/ and run install again."
-    sum=$(say "$list" | sed -n "/\"filename\": \"$file\"/,/\"sha256\"/s/.*\"sha256\": \"\([0-9a-f]*\)\".*/\1/p" | head -n 1)
-    mkdir -p builds
-    fetch "https://go.dev/dl/$file" > "builds/$file"
-    [ "$(sha256sum "builds/$file" | cut -d' ' -f1)" = "$sum" ] || { rm -f "builds/$file"; die "the download of $file does not match its checksum on go.dev."; }
-    tar -xzf "builds/$file" -C builds
-    rm -f "builds/$file"
-    go=$clone/builds/go/bin/go
-fi
+[ -n "$go" ] || fetch_go linux
 
 PATH=$(dirname "$go"):$PATH ./build linux
 
