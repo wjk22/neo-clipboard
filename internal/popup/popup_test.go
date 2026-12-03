@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -1437,6 +1438,9 @@ func TestHelp(t *testing.T) {
 		all += l[0] + " " + l[1] + "\n"
 	}
 	for _, want := range []string{"Enter", "Ctrl+Enter", "←", "→", "Space", "Insert", "Shift+T", "#pin", "Del", "Shift+R", "Shift+V", "Shift+S", "#bank", "@wojtek", "@!today", "0x3f", `\#`, "/p", "/trash", "/?", "#keep", "#mem-"} {
+		if want == "Insert" && runtime.GOOS == "darwin" {
+			continue // a Mac's keyboard has none
+		}
 		if !strings.Contains(all, want) {
 			t.Errorf("the help does not mention %s", want)
 		}

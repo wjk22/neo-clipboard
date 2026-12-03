@@ -1,5 +1,7 @@
 package popup
 
+import "runtime"
+
 // The help that /? brings up over the list: the keys, and how to search.
 // Each line is what is pressed or typed, and what it does. An empty line
 // sets a group apart.
@@ -39,3 +41,19 @@ var (
 		{"/?", "this help"},
 	}
 )
+
+// A Mac's keyboard has no Insert key, and a small one no Del: there it is
+// Fn with the key that deletes backwards.
+func init() {
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	for i, key := range HelpKeys {
+		switch key[0] {
+		case "Space  Insert":
+			HelpKeys[i][0] = "Space"
+		case "Del":
+			HelpKeys[i][1] += "; on a keyboard without Del, Fn+Delete"
+		}
+	}
+}

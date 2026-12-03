@@ -234,7 +234,7 @@ char *nclipReadText(const void *png, long len, char **why) {
 		VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithData:[NSData dataWithBytes:png length:len] options:@{}];
 		VNRecognizeTextRequest *request = [[VNRecognizeTextRequest alloc] init];
 		request.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
-		request.usesLanguageCorrection = YES;
+		request.usesLanguageCorrection = NO;
 		if (@available(macOS 13.0, *)) request.automaticallyDetectsLanguage = YES;
 		NSError *error = nil;
 		if (![handler performRequests:@[request] error:&error]) {
