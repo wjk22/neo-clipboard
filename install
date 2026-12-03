@@ -305,9 +305,18 @@ version=$("$bin/nclip" --version | sed 's/^nclip //')
 say
 say "nclip $version is installed in $bin."
 runtime=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
-if [ -n "${WAYLAND_DISPLAY:-}" ] || ls "$runtime"/wayland-[0-9]* > /dev/null 2>&1; then
+# The desktop to start it in: this terminal's, or, in a terminal that is no
+# window of it (over ssh), the one the user is logged in to.
+display=${WAYLAND_DISPLAY:-}
+if [ -z "$display" ]; then
+    for socket in "$runtime"/wayland-[0-9]*; do
+        case $socket in *.lock) continue ;; esac
+        [ -S "$socket" ] && display=${socket##*/} && break
+    done
+fi
+if [ -n "$display" ]; then
     # Started as the session would start it: on its own, with the session's bus.
-    DBUS_SESSION_BUS_ADDRESS=${DBUS_SESSION_BUS_ADDRESS:-unix:path=$runtime/bus} XDG_RUNTIME_DIR=$runtime \
+    WAYLAND_DISPLAY=$display DBUS_SESSION_BUS_ADDRESS=${DBUS_SESSION_BUS_ADDRESS:-unix:path=$runtime/bus} XDG_RUNTIME_DIR=$runtime \
         setsid "$bin/nclipd" > /dev/null 2>&1 < /dev/null &
     if [ "$start" = yes ]; then
         say "nclipd is running and starts with every login. What you copy from now on is in the history."
