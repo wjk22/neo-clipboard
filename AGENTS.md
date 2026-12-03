@@ -12,14 +12,17 @@ A clipboard history for Windows in two programs. `nclipd.exe` records every copy
 
 - **Every copy is its own entry.** Nothing is merged or skipped as a duplicate. nclipd skips only what nclip itself put on the clipboard, which carries the clipboard format `nclip`. The same content put on the clipboard again within a second is a program writing its copy twice, and is recorded once.
 - **Numbers are never reused.** A deleted entry leaves a gap.
-- **Secrets stay from AIs.** A caller with `NCLIP_AS` or `--as` gets no `#secret` entry: not in a list, a search, `get`, `tag` or `delete`, with no option. A new command or output has to keep that; `TestSecretsForPeopleAndAIs` is where it is checked.
-- **Content is written to one place, the encrypted history.** Not to nclipd.log, not to an error message, not to a temp file. Pictures are the one exception, by design: plain PNG files under `images\`.
+- **Secrets stay from AIs.** A caller with `NCLIP_AS` or `--as` gets no `#secret` entry: not in a list, a search, `get`, `tag` or `delete`, with no option. The text read from a picture is content like any other: it goes through the same detection, so a picture with a secret written in it is `#secret`, and its text is masked and withheld like the picture. A new command or output has to keep that; `TestSecretsForPeopleAndAIs` is where it is checked.
+- **Content is written to one place, the encrypted history.** The text read from pictures included. Not to nclipd.log, not to an error message, not to a temp file. Pictures are the one exception, by design: plain PNG files under `images\`.
 - **Files are never copied**, only their paths.
 - **nclip never brings up the recovery words by itself.** Only `--help` and the message of a locked history mention them.
 - **A history without its key stays locked.** No new key is made over an existing history.
 - **The grammar is a subset of Neo's.** `docs/grammar.md` is the written form and `docs/grammar-examples.json` the contract; a change to the grammar changes both, and nothing is added that Neo reads differently.
 - **In the popup, lower case is the search and capitals are commands.** A new command takes Shift and a letter, never a plain key, and nothing puts a capital into the search field. The popup is used with the keyboard alone; the mouse may work and is never needed.
+- **The keys are the popup's, also while the preview's window is up.** Windows gives the keyboard to a window that is made, clicked or moved; the preview's gives it back at once, and the popup goes away only when neither of nclip's windows is in front. A change to the preview is checked on that, with the preview over the popup and beside it, and on screens with different scaling.
 - **The popup opens with the keyboard in the search field, and Enter pastes into the window it was called from.** Every change to the popup is checked on these two first, on a watcher that was just started too: its first popup is made differently from the later ones. If that window can't be brought back to the front, nothing is typed anywhere.
+- **`#type:`, `#app:` and `#format:` are nclip's own tags.** Nobody else sets them. A `#format:` tag is set only for a text that is surely that format: a missed tag costs nothing, a wrong one is noise.
+- **Copying is never slowed down.** Pictures are read in a run of their own, `nclipd --read`, which the watcher starts at idle priority after a picture is stored; one picture at a time, the newest first.
 - **Real dates and times everywhere**, as `2026-12-02 18:21`. No "2h ago".
 - **No settings window and no notifications.**
 - **Static programs.** `CGO_ENABLED=0`; SQLite is github.com/ncruces/go-sqlite3, which needs no C compiler.
@@ -29,16 +32,16 @@ A clipboard history for Windows in two programs. `nclipd.exe` records every copy
 
 | Path | What it holds |
 | --- | --- |
-| `cmd/nclip`, `cmd/nclipd` | the two programs; a few lines each that wire the packages together |
+| `cmd/nclip`, `cmd/nclipd` | the two programs; a few lines each that wire the packages together. `nclipd --read` is the run that reads the text in pictures |
 | `internal/cli` | the nclip command: options, list, search, pipe, get, tag, delete, recovery, restore |
-| `internal/popup` | what the popup knows and does, without a window: search, selection, views, personas, preview, details, tagging, revealing |
+| `internal/popup` | what the popup knows and does, without a window: search, selection, views, personas, preview and where its window goes, details, tagging, revealing |
 | `internal/ui` | the popup drawn with Gio, and its keys; it knows no window either, so its tests send keys on any system |
-| `internal/store` | the history: schema, encryption, full-text index, picture files, the sweep |
+| `internal/store` | the history: schema, encryption, full-text index, picture files, the text read from them, format tags, the sweep |
 | `internal/query` | the search grammar |
 | `internal/secret` | what counts as a secret, and how one is masked |
 | `internal/bip39` | the key as 24 words and back |
 | `internal/app` | the history's folder, config.json, state.json, the key with DPAPI |
-| `internal/platform` | everything Windows: clipboard, hotkey, tray icon, placing the popup, pasting, DPAPI, console; stubs for other systems so the tests run anywhere |
+| `internal/platform` | everything Windows: clipboard, hotkey, tray icon, placing the popup and the preview, pasting, reading text in pictures (Windows.Media.Ocr, called without cgo), DPAPI, console; stubs for other systems so the tests run anywhere |
 | `internal/fixture`, `tools/fixture` | a made-up history of any size, for speed checks |
 | `tools/shots` | draws the popup's views into PNG files without a window, to look at a layout change |
 | `docs/` | the grammar and its examples; the skill for AIs |
@@ -52,7 +55,7 @@ go vet ./... && GOOS=windows go vet ./...
 go test ./...
 ```
 
-The tests run on Linux and Windows and touch no clipboard and no real history. The popup's tests send it keys without a window. What only Windows can show (the watcher, the hotkey, the tray, the popup on a real desktop, pasting, DPAPI, the console) has to be tried there, on a computer nobody is working at: the popup takes the keyboard and pasting sets the clipboard. Do that on a history of its own, never on the user's:
+The tests run on Linux and Windows and touch no clipboard and no real history. The popup's tests send it keys without a window. What only Windows can show (the watcher, the hotkey, the tray, the popup and its preview on a real desktop, pasting, reading text in pictures, DPAPI, the console) has to be tried there, on a computer nobody is working at: the popup takes the keyboard and pasting sets the clipboard. Do that on a history of its own, never on the user's:
 
 ```
 set NCLIP_HOME=C:\Temp\nclip-try

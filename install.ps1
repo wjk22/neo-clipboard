@@ -8,6 +8,10 @@
   nclipd start at login, and starts it now. It asks nothing and needs no
   administrator rights. Running it again after `git pull` updates nclip.
 
+  On a computer with WSL it ends with a note: the two lines for the shell
+  there that make `nclip` the command and pass NCLIP_AS across. It writes
+  nothing into WSL itself.
+
   Building takes Go. If Go is not on the PATH, the current Go is downloaded
   from go.dev into builds\go inside this clone, checked against the checksum
   go.dev publishes, and used from there; nothing is installed system-wide.
@@ -123,6 +127,13 @@ function Get-Version {
     return ('{0}.{1}{2} ({3})' -f $base, $n, $dirty, $hash)
 }
 
+function Test-Wsl {
+    # WSL keeps one key per Linux the user has installed.
+    $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss'
+    return [bool](Get-ChildItem -Path $key -ErrorAction SilentlyContinue |
+        Where-Object { $_.GetValue('DistributionName') })
+}
+
 if ($Uninstall) {
     Stop-Watcher
     Remove-ItemProperty -Path $RunKey -Name 'nclip' -ErrorAction SilentlyContinue
@@ -162,3 +173,10 @@ Start-Process -FilePath $Watcher
 Write-Host ('nclip {0} is installed in {1}.' -f $version, $Target)
 Write-Host 'nclipd is running and starts with every login. What you copy from now on is in the history.'
 Write-Host 'Open a new terminal and type: nclip'
+if (Test-Wsl) {
+    Write-Host ''
+    Write-Host 'A note for WSL: nclip works there too, as nclip.exe. With these two lines in your'
+    Write-Host '~/.bashrc or ~/.zshrc it is nclip there as well, and NCLIP_AS reaches it:'
+    Write-Host '  alias nclip=nclip.exe'
+    Write-Host '  export WSLENV=NCLIP_AS:$WSLENV'
+}

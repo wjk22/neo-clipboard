@@ -27,6 +27,7 @@ From WSL the command is `nclip.exe`, and Windows programs do not see WSL's envir
 | "search nclip for invoice" | `nclip invoice` |
 | "what did I copy last?" | `nclip get last` |
 | "the screenshot I just copied" | `nclip get --image last -o shot.png`, then read the file |
+| "what does my screenshot say?" | `nclip get --text last` |
 | "what did I copy from Firefox yesterday?" | `nclip '#app:firefox' '@!yesterday'` |
 | "put that on my clipboard" | `printf '%s' "$text" \| nclip '#fromkowalski'` |
 
@@ -38,8 +39,8 @@ From WSL the command is `nclip.exe`, and Windows programs do not see WSL's envir
 
 Terms are separated by spaces and all must hold:
 
-- words: `invoice müller`
-- tags: `'#invoice'`, `'#app:firefox'`, `'#type:picture'` (types: text, picture, link, file)
+- words: `invoice müller`; a word that is written in a picture finds the picture too
+- tags: `'#invoice'`, `'#app:firefox'`, `'#type:picture'` (types: text, picture, link, file), `'#format:json'` (formats nclip is sure of: json, yaml, diff, log, go, sql, shell)
 - who copied it: `'@wojtek'`, `'@kowalski'`
 - when: `'@!today'`, `'@!yesterday'`, `'@!now-2h'`, `'@!now-7d'`, `'@!2026-12-02'`
 - an entry number: `0x3f`
@@ -49,6 +50,8 @@ Quote terms that start with `#` or `@` (single quotes in bash, zsh and PowerShel
 ## Reading an entry
 
 `nclip get 3f` prints the entry's text exactly, without anything added. Numbers work with or without leading zeros and `0x`. A picture is a PNG: `nclip get 3f -o name.png` (or `> name.png` in bash, zsh and cmd).
+
+`nclip get --text 3f` prints what is written in a picture, as Windows' text recognition read it; `nclip get --text last` is the text of the newest picture. It prints nothing for a picture without text. When the words are all you need, this is quicker than reading the picture. The recognition can misread a letter, so for a number or a name that matters, look at the picture as well.
 
 ## Storing
 
@@ -62,6 +65,6 @@ It becomes a new entry and is put on the user's live clipboard, ready to paste. 
 
 ## #secret entries are not yours to read
 
-Passwords, keys and tokens are tagged `#secret`. With `NCLIP_AS` set they do not exist for you: they are in no list and no search, and `nclip get` answers `entry … is secret`. That is the answer; tell the user the entry is secret and stop there. Do not unset `NCLIP_AS`, do not use `--reveal`, and do not go to the history's files to get around it. If the user wants you to have a secret, they will give it to you themselves.
+Passwords, keys and tokens are tagged `#secret`, and so is a picture with one written in it. With `NCLIP_AS` set they do not exist for you: they are in no list and no search, and `nclip get`, with `--text` or `--image` too, answers `entry … is secret`. That is the answer; tell the user the entry is secret and stop there. Do not unset `NCLIP_AS`, do not use `--reveal`, and do not go to the history's files to get around it. If the user wants you to have a secret, they will give it to you themselves.
 
 The same goes for `nclip recovery` and `nclip restore`: the recovery words open the whole history and are for the user alone.
