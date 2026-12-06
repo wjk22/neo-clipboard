@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wjk22/neo-clipboard/internal/app"
 	"github.com/wjk22/neo-clipboard/internal/store"
 )
 
@@ -397,5 +398,46 @@ func TestTranslatedAtCopy(t *testing.T) {
 	}
 	if got := nuts.asked(); len(got) != 3 || got[1] != got[2] {
 		t.Errorf("nuts was given %q", got)
+	}
+}
+
+// How the preview shows a text with its translation is a setting, and one
+// only where nuts is: stacked out of the box, side by side once Enter
+// switches it, and remembered in config.json.
+func TestTheLayoutSetting(t *testing.T) {
+	m, _ := open(t)
+	c := newSetup(t, m)
+	row := func() (Row, bool) {
+		for _, r := range m.Set.Rows {
+			if r.Is == SetTranslation {
+				return r, true
+			}
+		}
+		return Row{}, false
+	}
+	m.Open(nil)
+	m.Command('S')
+	if _, ok := row(); ok {
+		t.Fatal("without nuts the settings have a row for translation")
+	}
+	m.Escape()
+
+	m.Translator = (&fakeNuts{}).translate
+	m.Open(nil)
+	m.Command('S')
+	r, ok := row()
+	if !ok || !strings.HasPrefix(r.Value, "stacked") || m.Beside {
+		t.Fatalf("out of the box: %+v, beside %v", r, m.Beside)
+	}
+	for m.Set.Row().Is != SetTranslation {
+		m.SettingsMove(1)
+	}
+	m.SettingsEnter()
+	if r, _ := row(); !strings.HasPrefix(r.Value, "side by side") || !m.Beside || app.LoadConfig(c.dir).Translation != app.SideBySide {
+		t.Errorf("after Enter: %+v, beside %v, config %q", r, m.Beside, app.LoadConfig(c.dir).Translation)
+	}
+	m.SettingsEnter()
+	if r, _ := row(); !strings.HasPrefix(r.Value, "stacked") || m.Beside || app.LoadConfig(c.dir).Translation != "" {
+		t.Errorf("after Enter again: %+v, beside %v", r, m.Beside)
 	}
 }

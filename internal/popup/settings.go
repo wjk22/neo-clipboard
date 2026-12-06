@@ -59,6 +59,7 @@ const (
 	SetPictures
 	SetFile
 	SetPaste
+	SetTranslation
 )
 
 // Row is one line of the settings page.
@@ -179,6 +180,15 @@ func (m *Model) rows() {
 	p.Rows = append(p.Rows,
 		Row{Is: SetIgnore, Name: "Apps to ignore", Value: ignore, Hint: "Enter change: copies from these programs are not recorded"},
 		Row{Is: SetKeep, Name: "Keep history", Value: keep, Hint: "Enter change: older entries are deleted for good; #keep and #pin stay"},
+	)
+	if m.Translator != nil {
+		layout := "stacked: the translation under the text"
+		if c.Translation == app.SideBySide {
+			layout = "side by side: the text on the left, the translation on the right"
+		}
+		p.Rows = append(p.Rows, Row{Is: SetTranslation, Name: "Translation", Value: layout, Hint: "Enter switch: how the preview shows a text with its translation"})
+	}
+	p.Rows = append(p.Rows,
 		Row{Is: SetWords, Name: "Recovery words", Value: words, Hint: "Enter show or hide the 24 words that open the history"},
 		Row{Is: SetPictures, Name: "Pictures folder", Value: m.Setup.Pictures, Hint: "Enter open"},
 		Row{Is: SetFile, Name: "Config file", Value: m.Setup.File, Hint: "Enter open: all of this, to edit by hand"},
@@ -194,7 +204,7 @@ func (m *Model) save(c app.Config) bool {
 	}
 	// As the file has it now: cleaned, and with a default that is there.
 	c = m.Setup.Config()
-	m.Set.config, m.Personas, m.Active = c, c.Personas, c.Active
+	m.Set.config, m.Personas, m.Active, m.Beside = c, c.Personas, c.Active, c.Translation == app.SideBySide
 	if m.Persona != "" && !slices.Contains(c.Personas, m.Persona) {
 		m.Persona = ""
 		m.reload() // the list was that persona's
@@ -292,6 +302,9 @@ func (m *Model) SettingsEnter() {
 			}
 			p.config = m.Setup.Config()
 			m.rows()
+		case SetTranslation:
+			c.Translation = map[bool]string{true: app.SideBySide}[c.Translation != app.SideBySide]
+			m.save(c)
 		case SetIgnore:
 			p.Editing, p.Asks, p.Edit = true, "programs as their #app: tags name them, like keepassxc, 1password; nothing for none", strings.Join(c.Ignore, ", ")
 		case SetKeep:

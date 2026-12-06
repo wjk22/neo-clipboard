@@ -5,6 +5,7 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -29,12 +30,14 @@ type shownText struct {
 	raw     []Line // as Highlight gives them
 	code    bool
 	columns int
-	lines   []Line    // code: raw, wrapped at so many columns
-	told    string    // the translation beside it, as popup.Translation gave it
-	sides   bool      // it has one: the text on the left, the translation on the right
-	heads   [2]string // the language over each side, where nuts said it
-	extra   []Line    // the translation's lines, or the note why there is none
-	noted   bool      // extra is a note
+	lines   []Line // code: raw, wrapped at so many columns
+	told    string // its translation, as popup.Translation gave it
+	has     bool   // it has one
+	sides   bool   // shown beside it: the text on the left, the translation on the right
+	label   string // the way nuts took, and Ctrl+Tab
+	extra   []Line // the translation's lines, or the note why there is none
+	noted   bool   // extra is a note
+	under   []Line // stacked: an empty line, the label or the note, the translation
 
 	fitFor image.Point // the room the text was measured for
 	fit    image.Point // the room it wants of that
@@ -55,8 +58,9 @@ const sideGap = unit.Dp(24)
 // preview shows the selected entry whole: a text with its syntax coloured, a
 // picture at its full size, or as large as fits. A secret picture is not
 // shown until Shift+V shows it. While translation is on, a text has its
-// translation beside it: the text on the left, the translation on the right,
-// each under its language, line beside line, each side wrapping on its own.
+// translation under it, or, as the settings say, beside it: the text on
+// the left, the translation on the right, line beside line, each side
+// wrapping on its own.
 //
 // It also says how large the window should be for what it shows, as
 // PanelWant: a short line wants a small window.
@@ -113,12 +117,16 @@ func (u *UI) preview(gtx C) D {
 			s.raw, s.code = Highlight(text, t.Dark)
 			s.lines = s.raw
 		}
-		tr, translated := u.M.Translation(e)
-		if told := tr.Way + "\x00" + tr.Note + "\x00" + tr.Text; told != s.told || translated != s.sides {
-			s.told, s.sides, s.fitFor = told, translated, image.Point{}
-			s.heads, s.extra, s.noted = [2]string{}, nil, false
-			if translated {
-				s.heads, s.extra, s.noted = translationSides(tr)
+		tr, has := u.M.Translation(e)
+		if told := tr.Way + "\x00" + tr.Note + "\x00" + tr.Text; told != s.told || has != s.has || s.sides != (has && u.M.Beside) {
+			s.told, s.has, s.sides, s.fitFor = told, has, has && u.M.Beside, image.Point{}
+			s.label, s.extra, s.noted, s.under = "", nil, false, nil
+			if has {
+				s.label, s.extra, s.noted = translation(tr)
+				s.under = append([]Line{{}}, s.extra...)
+				if s.label != "" {
+					s.under = slices.Insert(s.under, 1, Line{{Text: s.label}})
+				}
 			}
 		}
 		gap := gtx.Dp(sideGap)
@@ -142,46 +150,56 @@ func (u *UI) preview(gtx C) D {
 			want(s.fit.Add(padding))
 		}
 		if !s.sides {
-			return u.body.Layout(gtx, len(s.lines), func(gtx C, i int) D {
+			return u.body.Layout(gtx, len(s.lines)+len(s.under), func(gtx C, i int) D {
 				gtx.Constraints.Min = image.Point{}
+				if j := i - len(s.lines); j >= 0 {
+					return u.told(gtx, s.under[j], j == 1, ten.Size.Y)
+				}
 				return u.line(gtx, e, s.lines[i], s.code, ten.Size.Y)
 			})
 		}
-		return u.body.Layout(gtx, 1+max(len(s.lines), len(s.extra)), func(gtx C, i int) D {
+		return u.body.Layout(gtx, s.head()+max(len(s.lines), len(s.extra)), func(gtx C, i int) D {
 			gtx.Constraints.Min = image.Point{}
 			return u.besides(gtx, e, s, i, side, gap, ten.Size.Y)
 		})
 	})
 }
 
-// translationSides is what goes beside a text that has a translation: the
-// language over each side, as nuts named the way it took, with Ctrl+Tab on
-// the right; and the translation's lines, or one that says why there is
-// none (yet).
-func translationSides(tr popup.Shown) (heads [2]string, lines []Line, noted bool) {
-	if from, to, ok := strings.Cut(tr.Way, " → "); ok {
-		heads = [2]string{from + " →", to + "      Ctrl+Tab the other way"}
+// translation is what the preview shows with a text that has a
+// translation: the label with the way nuts took and Ctrl+Tab, and the
+// translation's lines; or a line that says why there is none (yet).
+func translation(tr popup.Shown) (label string, lines []Line, noted bool) {
+	if tr.Way != "" {
+		label = tr.Way + "  ·  Ctrl+Tab the other way"
 	}
 	if tr.Note != "" {
-		return heads, []Line{{{Text: tr.Note}}}, true
+		return label, []Line{{{Text: tr.Note}}}, true
 	}
 	for _, l := range strings.Split(tr.Text, "\n") {
 		lines = append(lines, Line{{Text: strings.TrimRight(l, "\r")}})
 	}
-	return heads, lines, false
+	return label, lines, false
 }
 
-// besides draws a row of a text beside its translation: the row of the
-// languages first, then a line of the text with the line of the
+// head is the rows above a text beside its translation: the one with the
+// label over the translation, where there is a label.
+func (s *shownText) head() int {
+	if s.label == "" {
+		return 0
+	}
+	return 1
+}
+
+// besides draws a row of a text beside its translation: the label over the
+// translation first, then a line of the text with the line of the
 // translation that has its place, each wrapped in its side.
 func (u *UI) besides(gtx C, e store.Entry, s *shownText, row, side, gap, height int) D {
 	gtx.Constraints.Max.X = side
 	var left, right D
-	switch r := row - 1; {
-	case row == 0:
-		left = u.told(gtx, Line{{Text: s.heads[0]}}, true, height)
+	switch r := row - s.head(); {
+	case r < 0:
 		stack := op.Offset(image.Pt(side+gap, 0)).Push(gtx.Ops)
-		right = u.told(gtx, Line{{Text: s.heads[1]}}, true, height)
+		right = u.told(gtx, Line{{Text: s.label}}, true, height)
 		stack.Pop()
 	default:
 		if r < len(s.lines) {
@@ -196,8 +214,8 @@ func (u *UI) besides(gtx C, e store.Entry, s *shownText, row, side, gap, height 
 	return D{Size: image.Pt(side+gap+right.Size.X, max(left.Size.Y, right.Size.Y, height))}
 }
 
-// told draws a line of the translation's side: the languages and a note in
-// the muted colour, the translation as ordinary writing. Nothing in it is
+// told draws a line of the translation: the label and a note in the muted
+// colour, the translation as ordinary writing. Nothing in it is
 // marked: the search does not look into a translation.
 func (u *UI) told(gtx C, l Line, muted bool, height int) D {
 	c := u.Theme.Pal.Text
@@ -277,6 +295,10 @@ func (u *UI) measure(gtx C, e store.Entry, s *shownText, room image.Point, ten i
 		// As many columns as the longest line has, whatever the rounding.
 		size.X = max(size.X, (letters*ten.X+9)/10)
 	}
+	for j := 0; j < len(s.under) && size.Y < room.Y; j++ {
+		d := u.told(gtx, s.under[j], j == 1, ten.Y)
+		size.X, size.Y = max(size.X, d.Size.X), size.Y+d.Size.Y
+	}
 	return image.Pt(min(size.X+2, room.X), min(size.Y, room.Y))
 }
 
@@ -292,9 +314,9 @@ func (u *UI) measureSides(gtx C, e store.Entry, s *shownText, room image.Point, 
 	defer m.Stop()
 	gtx.Constraints = layout.Constraints{Max: image.Pt(side, 1<<20)}
 	widest, height := 0, 0
-	for _, h := range s.heads {
-		d := u.told(gtx, Line{{Text: h}}, true, ten.Y)
-		widest, height = max(widest, d.Size.X), max(height, d.Size.Y)
+	if s.label != "" {
+		d := u.told(gtx, Line{{Text: s.label}}, true, ten.Y)
+		widest, height = d.Size.X, d.Size.Y
 	}
 	for r := 0; r < max(len(lines), len(s.extra)) && height < room.Y; r++ {
 		row := ten.Y

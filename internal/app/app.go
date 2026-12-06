@@ -92,7 +92,15 @@ type Config struct {
 	// once: a no there writes "copy" here. Windows asks nobody and knows
 	// no "copy".
 	Paste string `json:"paste,omitempty"`
+	// Translation is how the popup's preview shows a text with its
+	// translation, where nuts is installed: "side by side", the text on the
+	// left and the translation on the right; without it, stacked, the
+	// translation under the text.
+	Translation string `json:"translation,omitempty"`
 }
+
+// SideBySide is Translation for a text beside its translation.
+const SideBySide = "side by side"
 
 // DefaultHotkey opens the popup when config.json names no other.
 const DefaultHotkey = "Ctrl+`"
@@ -169,8 +177,8 @@ func SaveConfig(dir string, c Config) error {
 		quoted, _ := json.Marshal(name)
 		raw = append(append(append(raw, quoted...), ':'), value...)
 	}
-	for _, name := range []string{"personas", "active", "hotkey", "ignore", "keep_days", "paste"} {
-		if value, has := parts[name]; has { // "paste" is there only where it says something
+	for _, name := range []string{"personas", "active", "hotkey", "ignore", "keep_days", "paste", "translation"} {
+		if value, has := parts[name]; has { // "paste" and "translation" are there only where they say something
 			write(name, value)
 		}
 		delete(all, name)

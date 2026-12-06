@@ -317,10 +317,19 @@ func main() {
 			m.Translation(e)
 			time.Sleep(50 * time.Millisecond)
 		}
-		shot(look + "-31-translation")
+		shot(look + "-31-translation-stacked")
+		m.Beside = true
+		shot(look + "-32-translation-side-by-side")
 		u.PanelMax = panelNarrow
-		shot(look + "-32-narrow-translation")
+		shot(look + "-33-narrow-side-by-side")
 		u.PanelMax = panelMax
+		m.Beside = false
+		press(key.NameEscape, 0)
+		press("S", key.ModShift)
+		for m.Set.Row().Is != popup.SetTranslation {
+			press(key.NameDownArrow, 0)
+		}
+		shot(look + "-34-settings-translation")
 		press(key.NameEscape, 0)
 		m.Translator, m.Pair = nil, ""
 	}

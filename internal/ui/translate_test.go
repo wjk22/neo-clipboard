@@ -16,21 +16,21 @@ import (
 	"github.com/wjk22/neo-clipboard/internal/store"
 )
 
-// extra is what the preview shows beside its text, once the translation
-// is there: the languages over the two sides, then the translation's lines.
+// extra is what the preview shows with its text, once the translation is
+// there: the label with the way, then the translation's lines; or the note.
 func (d *desk) extra() []string {
 	d.t.Helper()
 	for range 500 {
 		d.frame()
 		s := &d.u.text
-		if !s.sides {
+		if !s.has {
 			return nil
 		}
-		lines := []string{s.heads[0], s.heads[1]}
+		lines := []string{s.label}
 		for _, l := range s.extra {
 			lines = append(lines, spanText(l))
 		}
-		if !s.noted || !strings.HasPrefix(lines[2], "Translating") {
+		if !s.noted || !strings.HasPrefix(lines[1], "Translating") {
 			return lines
 		}
 		time.Sleep(2 * time.Millisecond)
@@ -70,11 +70,11 @@ func TestNutsInThePopup(t *testing.T) {
 	}
 
 	d.press(key.NameRightArrow, 0)
-	if got := d.extra(); len(got) != 3 || got[0] != "en →" || got[1] != "pl      Ctrl+Tab the other way" || got[2] != "[pl] Good morning" {
+	if got := d.extra(); len(got) != 2 || got[0] != "en → pl  ·  Ctrl+Tab the other way" || got[1] != "[pl] Good morning" || d.u.text.sides {
 		t.Errorf("the preview's translation: %q", got)
 	}
 	d.press(key.NameTab, key.ModCtrl)
-	if got := d.extra(); len(got) != 3 || got[0] != "pl →" || !strings.HasPrefix(got[1], "en ") || got[2] != "[en] Good morning" {
+	if got := d.extra(); len(got) != 2 || !strings.HasPrefix(got[0], "pl → en") || got[1] != "[en] Good morning" {
 		t.Errorf("after Ctrl+Tab: %q", got)
 	}
 	if d.m.Columns {
@@ -123,17 +123,29 @@ func TestTheTwoSidesOfAText(t *testing.T) {
 	d.frame()
 	alone := d.u.PanelWant
 
+	// Stacked, as out of the box: the translation under the text.
 	d.m.Pair = "en:pl"
 	d.extra()
 	d.frame()
+	stacked := d.u.PanelWant
+	if d.u.text.sides || stacked.X != alone.X || stacked.Y <= alone.Y {
+		t.Errorf("hotel with its translation under it wants %v, alone %v", stacked, alone)
+	}
+	// Side by side, as the settings may say.
+	d.m.Beside = true
+	d.extra()
+	d.frame()
 	short := d.u.PanelWant
+	if !d.u.text.sides {
+		t.Fatal("the preview is not side by side")
+	}
 	if short.X < alone.X || short.X > 2*alone.X {
 		t.Errorf("hotel beside its translation wants %v, alone %v", short, alone)
 	}
 
 	d.press(key.NameDownArrow, 0)
 	got := d.extra()
-	if len(got) != 4 || got[0] != "pl →" || got[2] != strings.ToUpper(long) || got[3] != "A SECOND PARAGRAPH." {
+	if len(got) != 3 || got[0] != "pl → en  ·  Ctrl+Tab the other way" || got[1] != strings.ToUpper(long) || got[2] != "A SECOND PARAGRAPH." {
 		t.Fatalf("the long text's translation: %d lines", len(got))
 	}
 	d.frame()

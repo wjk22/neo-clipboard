@@ -263,7 +263,7 @@ func (d *daemon) call(settings bool) {
 	cfg := app.LoadConfig(d.home)
 	d.theme.SetDark(d.desk.DarkMode())
 	d.model.Active = cfg.Active
-	d.model.Translator = nutsTranslator()
+	d.model.Translator, d.model.Beside = nutsTranslator(), cfg.Translation == app.SideBySide
 	d.model.Open(cfg.Personas)
 	d.ui.Opened()
 	if settings {
