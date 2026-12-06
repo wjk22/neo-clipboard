@@ -277,8 +277,9 @@ func (m *Model) Current() (store.Entry, bool) {
 }
 
 // Spot is where the popup is: what it searches for and for whom, what is
-// selected and marked, and what it shows. Something that was asked for at
-// one spot and takes a while is meant for that spot only.
+// selected and marked, and what it shows; with translation, the mode it is
+// in and the way Ctrl+Tab asked for the selected entry. Something that was
+// asked for at one spot and takes a while is meant for that spot only.
 type Spot struct {
 	query, persona string
 	mode           Mode
@@ -286,12 +287,14 @@ type Spot struct {
 	id             int64
 	marks          int
 	stale          bool
+	pair           string
+	way            Way
 }
 
 // Spot is where the popup is now.
 func (m *Model) Spot() Spot {
 	e, _ := m.Current()
-	return Spot{m.Query, m.Persona, m.Mode, m.Selected, e.ID, len(m.marked), m.stale}
+	return Spot{m.Query, m.Persona, m.Mode, m.Selected, e.ID, len(m.marked), m.stale, m.Pair, m.translations.ways[e.ID]}
 }
 
 // More reports whether the history has entries beyond those in the list.

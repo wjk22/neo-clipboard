@@ -146,12 +146,9 @@ func (d *daemon) copied(c platform.Copy) bool {
 // popup has it when it comes up: the model sends a text to nuts in the
 // background, and nothing else. The watcher goes on at once.
 func (d *daemon) ahead(e store.Entry) {
-	if d.model == nil {
-		return
-	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.model.Pair == "" {
+	if d.model == nil || d.model.Pair == "" {
 		return
 	}
 	if d.model.Translator == nil {
@@ -237,9 +234,8 @@ func (d *daemon) show(path string) error {
 	return platform.OpenFolder(path)
 }
 
-// menu is the tray icon's menu: the personas, whether it translates where
-// nuts is installed, Settings, Pause and Quit. The line about translation
-// only says so: /nuts in the popup turns it on and off.
+// menu is the tray icon's menu: the personas, where nuts is installed the
+// line that turns translation off and on again, Settings, Pause and Quit.
 func (d *daemon) menu() []platform.Item {
 	cfg := app.LoadConfig(d.home)
 	var items []platform.Item
@@ -404,7 +400,8 @@ func (pendingError) Error() string { return "the translation is not there yet" }
 
 // translateThenPaste waits for a translation, and then does the paste that
 // waited for it: if it is still the last that waited, and the popup still
-// where it was.
+// where it was, in the mode it was in, with the way it asked for. Turned
+// off, another /nuts or a Ctrl+Tab meanwhile, and it pastes nothing.
 func (d *daemon) translateThenPaste(wait <-chan struct{}, n int, was asked, ids []int64, form popup.Form) {
 	<-wait
 	d.mu.Lock()

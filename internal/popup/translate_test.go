@@ -20,6 +20,7 @@ type fakeNuts struct {
 	mu    sync.Mutex
 	given []string // "how|text"
 	fail  error
+	hold  chan struct{} // where it is not nil, nuts answers once it is closed
 }
 
 func (f *fakeNuts) translate(how, text string) (string, Way, error) {
@@ -27,6 +28,9 @@ func (f *fakeNuts) translate(how, text string) (string, Way, error) {
 	f.given = append(f.given, how+"|"+text)
 	fail := f.fail
 	f.mu.Unlock()
+	if f.hold != nil {
+		<-f.hold
+	}
 	if fail != nil {
 		return "", Way{}, fail
 	}
@@ -558,5 +562,161 @@ func TestTheLayoutSetting(t *testing.T) {
 	m.SettingsEnter()
 	if r, _ := row(); !strings.HasPrefix(r.Value, "stacked") || m.Beside || app.LoadConfig(c.dir).Translation != "" {
 		t.Errorf("after Enter again: %+v, beside %v", r, m.Beside)
+	}
+}
+
+// held has three texts copied while translation is on and nuts is held back
+// at the first: the other two wait in the queue. It gives them, and a
+// channel that gets a token each time one of the three is done.
+func held(t *testing.T, m *Model, s *store.Store, nuts *fakeNuts) ([]store.Entry, chan struct{}) {
+	t.Helper()
+	done := make(chan struct{}, 16)
+	m.Arrived = func() { done <- struct{}{} }
+	var copies []store.Entry
+	for _, text := range []string{"one", "two", "three"} {
+		e := add(t, s, store.New{Content: text})
+		copies = append(copies, e)
+		m.Ahead(e)
+	}
+	for range 500 {
+		if len(nuts.asked()) == 1 {
+			return copies, done
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	t.Fatal("nuts was never asked")
+	return nil, nil
+}
+
+func finished(t *testing.T, done chan struct{}, n int) {
+	t.Helper()
+	for range n {
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("a translation at copy never finished")
+		}
+	}
+}
+
+// Off means off: what was queued at copy before translation was turned off,
+// or before another mode was turned on, never reaches nuts, and what was
+// translated leaves memory with its mode. A text that became a secret while
+// it waited does not reach nuts either, and neither does one the popup's
+// list still has from before it became one.
+func TestOffMeansOff(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		change func(m *Model)
+	}{
+		{"the tray", func(m *Model) { m.SwitchTranslation() }},
+		{"/nuts off", func(m *Model) { m.SetQuery("/nuts off"); m.RunNuts() }},
+		{"/nuts en", func(m *Model) { m.SetQuery("/nuts en"); m.RunNuts() }},
+		{"/nuts de-pl", func(m *Model) { m.SetQuery("/nuts de-pl"); m.RunNuts() }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m, s := open(t)
+			nuts := &fakeNuts{hold: make(chan struct{})}
+			m.Translator = nuts.translate
+			m.Open(nil)
+			m.SetQuery("/nuts en-pl")
+			m.RunNuts()
+			copies, done := held(t, m, s, nuts)
+			c.change(m)
+			close(nuts.hold)
+			finished(t, done, 3)
+			if got := nuts.asked(); !slices.Equal(got, []string{"en:pl|one"}) {
+				t.Errorf("nuts was given %q", got)
+			}
+			if len(m.translations.got) != 0 {
+				t.Errorf("%d translations of the mode before are kept", len(m.translations.got))
+			}
+			if !m.Translating() {
+				return
+			}
+			// The new mode translates them when they are shown.
+			m.Translation(copies[1])
+			for range 500 {
+				if len(nuts.asked()) == 2 {
+					break
+				}
+				time.Sleep(2 * time.Millisecond)
+			}
+			if got := nuts.asked(); len(got) != 2 || got[1] != m.Pair+"|two" {
+				t.Errorf("in the new mode nuts was given %q", got)
+			}
+		})
+	}
+
+	t.Run("a secret", func(t *testing.T) {
+		m, s := open(t)
+		nuts := &fakeNuts{hold: make(chan struct{})}
+		m.Translator = nuts.translate
+		m.Open(nil)
+		m.SetQuery("/nuts en-pl")
+		m.RunNuts()
+		copies, done := held(t, m, s, nuts)
+		m.Open(nil) // the list has the three as they are now
+		if _, err := s.Retag(copies[1].ID, []string{"#secret"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		close(nuts.hold)
+		finished(t, done, 3)
+		if got := nuts.asked(); !slices.Equal(got, []string{"en:pl|one", "en:pl|three"}) {
+			t.Errorf("nuts was given %q", got)
+		}
+		// Shown from the list, which has it as no secret yet.
+		if got, _ := m.Translation(copies[1]); got.Note != "A secret is not translated." || got.Text != "" {
+			t.Errorf("a secret now: %+v", got)
+		}
+		if _, _, err := m.Other(copies[1]); err == nil || err.Error() != "A secret is not translated." {
+			t.Errorf("Shift+Enter on a secret now: %v", err)
+		}
+		for _, e := range m.Entries {
+			if e.ID == copies[1].ID && !e.Secret() {
+				t.Error("the list still has it as no secret")
+			}
+		}
+		// One translated before it became a secret: Shift+Enter goes by the
+		// entry as the history has it, and pastes no translation of it.
+		now, err := s.Retag(copies[2].ID, []string{"#secret"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := m.Other(now); err == nil {
+			t.Error("Shift+Enter pasted the translation of a secret")
+		}
+		if got := nuts.asked(); len(got) != 2 {
+			t.Errorf("nuts was given %q", got)
+		}
+	})
+}
+
+// A Shift+Enter that waits for nuts is for the spot it was pressed at: the
+// mode and the way Ctrl+Tab asked for are part of it.
+func TestTheSpotHasTheMode(t *testing.T) {
+	m, s := open(t)
+	m.Translator = (&fakeNuts{}).translate
+	add(t, s, store.New{Content: "hotel"})
+	m.Open(nil)
+	m.SetQuery("/nuts en-pl")
+	m.RunNuts()
+	was := m.Spot()
+	m.Flip()
+	if m.Spot() == was {
+		t.Error("Ctrl+Tab left the spot as it was")
+	}
+	m.Flip()
+	was = m.Spot()
+	m.SwitchTranslation()
+	if m.Spot() == was {
+		t.Error("turned off, the spot is as it was")
+	}
+	m.SwitchTranslation()
+	was = m.Spot()
+	m.SetQuery("/nuts en")
+	m.RunNuts()
+	if m.Spot() == was {
+		t.Error("another mode, the spot is as it was")
 	}
 }

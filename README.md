@@ -31,7 +31,7 @@
 - **Secrets look like `s^2********3t`.** Passwords, keys and tokens are recognised, in a screenshot too. They are masked wherever they show, and the AIs that search your history get none of them.
 - **The same search everywhere.** What you type in the popup is what you type in a shell: `nclip invoice`, `nclip /p \@!yesterday`, `make 2>&1 | nclip \#build`. In cmd, PowerShell, Git Bash and WSL, and in bash and zsh on Linux and on a Mac.
 - **Two small programs, no bloat.** Written in Go. No account, no Node, no Electron, no browser engine. One command installs them into your own user folder.
-- **Nothing leaves the machine.** The history is one encrypted file. Its key stays on your computer, on Windows and on a Mac locked to your login, and 24 recovery words bring the history back on a new one, Windows, Linux or Mac. No cloud, no sync, no telemetry. Translation, if you turn it on, sends the text you look at to the server nuts uses, and nothing else.
+- **Nothing leaves the machine.** The history is one encrypted file. Its key stays on your computer, on Windows and on a Mac locked to your login, and 24 recovery words bring the history back on a new one, Windows, Linux or Mac. No cloud, no sync, no telemetry. Translation, if you turn it on, sends to the server nuts uses every text you copy while it is on, and a text you preview or paste translated with Shift+Enter; never a secret, a picture, files or a link.
 - **Every copy counts.** Nothing is merged or skipped as a duplicate. Each copy has its number, its time, the program it came from and who copied it, you or one of your AIs.
 
 ## Install

@@ -118,7 +118,11 @@ func (u *UI) preview(gtx C) D {
 			s.lines = s.raw
 		}
 		tr, has := u.M.Translation(e)
-		if told := tr.Way + "\x00" + tr.Note + "\x00" + tr.Text; told != s.told || has != s.has || s.sides != (has && u.M.Beside) {
+		told := tr.Way + "\x00" + tr.Note + "\x00" + tr.Text
+		if tr.Flips { // the label's Ctrl+Tab comes and goes with the mode
+			told += "\x00flips"
+		}
+		if told != s.told || has != s.has || s.sides != (has && u.M.Beside) {
 			s.told, s.has, s.sides, s.fitFor = told, has, has && u.M.Beside, image.Point{}
 			s.label, s.extra, s.noted, s.under = "", nil, false, nil
 			if has {

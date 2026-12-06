@@ -254,8 +254,10 @@ func TestTheTraySwitchesTranslation(t *testing.T) {
 	d := &daemon{home: home, store: s, unread: make(chan struct{}, 1), desk: &platform.Desk{}, ui: &ui.UI{Invalidate: func() {}}}
 	start := func() {
 		state := app.LoadState(home)
+		d.mu.Lock() // a copy before may still be handed over
 		d.model = &popup.Model{Store: s, Now: time.Now, Translator: nuts, Arrived: func() { arrived <- struct{}{} },
 			Pair: state.Translate, Last: cmp.Or(state.TranslateLast, state.Translate)}
+		d.mu.Unlock()
 	}
 	start()
 	line := func() platform.Item {

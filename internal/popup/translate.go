@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/wjk22/neo-clipboard/internal/store"
 )
@@ -112,14 +113,52 @@ func (m *Model) Translates(e store.Entry) bool {
 	return m.Translating() && (e.Kind == store.Text || e.Kind == store.Secret)
 }
 
-// translations are the texts nuts translated while translation is on, and
+// translations are the texts nuts translated in the mode that is on, and
 // the way Ctrl+Tab asked for an entry. They are the model's, under its lock;
 // a version is written by the run of nuts and read once ready is closed.
 type translations struct {
-	pair  string // the pair they are for
+	pair  string // the mode they are for
 	got   map[versionKey]*version
 	ways  map[int64]Way
-	queue chan func() // the copies to translate, one after the other
+	queue chan func()   // the copies to translate, one after the other
+	modes *atomic.Int64 // counts the changes of mode; read by the runs of nuts, without the lock
+}
+
+// changed is a change of mode: on, off, or another pair or language. What
+// was translated belongs to the mode it was made in and leaves memory, and
+// a run of nuts that was asked for before is not made.
+func (m *Model) changed() {
+	t := &m.translations
+	if t.modes == nil {
+		t.modes = new(atomic.Int64)
+	}
+	t.modes.Add(1)
+	t.got, t.ways = nil, nil
+}
+
+// notAsked is why nuts was not asked after all, as the popup says it.
+type notAsked string
+
+func (n notAsked) Error() string { return string(n) }
+
+const (
+	askedOff    notAsked = "Translation was turned off or changed meanwhile."
+	askedSecret notAsked = "A secret is not translated."
+	askedGone   notAsked = "This entry is no longer in the history."
+)
+
+// translatable is whether nuts may be given an entry, as the history has it
+// right before: it is still there, a text, and no secret. A tag can make it
+// a secret while it waits.
+func translatable(s Store, id int64) (store.Entry, error) {
+	e, err := s.Get(id)
+	switch {
+	case err != nil:
+		return e, askedGone
+	case e.Kind != store.Text || e.Secret():
+		return e, askedSecret
+	}
+	return e, nil
 }
 
 type versionKey struct {
@@ -144,8 +183,11 @@ func (m *Model) version(e store.Entry) *version {
 
 func (m *Model) ask(e store.Entry, ahead bool) *version {
 	t := &m.translations
+	if t.modes == nil {
+		t.modes = new(atomic.Int64)
+	}
 	if t.pair != m.Pair || t.got == nil {
-		*t = translations{pair: m.Pair, got: map[versionKey]*version{}, ways: map[int64]Way{}, queue: t.queue}
+		*t = translations{pair: m.Pair, got: map[versionKey]*version{}, ways: map[int64]Way{}, queue: t.queue, modes: t.modes}
 	}
 	how, one := m.Pair, t.ways[e.ID]
 	if one.From != "" {
@@ -156,9 +198,27 @@ func (m *Model) ask(e store.Entry, ahead bool) *version {
 		return v
 	}
 	v := &version{ready: make(chan struct{}), ahead: ahead}
-	run, arrived, text := m.Translator, m.Arrived, e.Content
+	if now, err := translatable(m.Store, e.ID); err != nil {
+		if err != askedGone {
+			m.Replace(now) // the list shows it as the history has it
+		}
+		v.err = err
+		close(v.ready)
+		t.got[k] = v
+		return v
+	}
+	run, arrived, text, s := m.Translator, m.Arrived, e.Content, m.Store
+	modes, mode := t.modes, t.modes.Load()
 	job := func() {
-		v.text, v.way, v.err = run(how, text)
+		// Right before nuts: the mode is still the one it was asked in, and
+		// the entry still one to translate.
+		if modes.Load() != mode {
+			v.err = askedOff
+		} else if _, err := translatable(s, e.ID); err != nil {
+			v.err = err
+		} else {
+			v.text, v.way, v.err = run(how, text)
+		}
 		if v.err == nil && v.way.From == "" {
 			v.way = one // nuts names the way it took; one way, it is the one asked for
 		}
@@ -233,6 +293,10 @@ func (m *Model) Translation(e store.Entry) (Shown, bool) {
 	default:
 		return Shown{Note: "Translating " + ShowPair(m.Pair) + " …"}, true
 	}
+	var not notAsked
+	if errors.As(v.err, &not) {
+		return Shown{Note: string(not)}, true
+	}
 	if v.err != nil {
 		return Shown{Note: "Not translated: " + v.err.Error()}, true
 	}
@@ -260,6 +324,10 @@ func (m *Model) Other(e store.Entry) (text string, wait <-chan struct{}, err err
 	case <-v.ready:
 	default:
 		return "", v.ready, nil
+	}
+	var not notAsked
+	if errors.As(v.err, &not) {
+		return "", nil, TranslateError{string(not)}
 	}
 	if v.err != nil {
 		return "", nil, TranslateError{"Not translated: " + v.err.Error()}
@@ -333,6 +401,7 @@ func (m *Model) RunNuts() bool {
 		}
 		m.Pair, m.Last, done = pair, pair, translationOn(pair)
 	}
+	m.changed()
 	terms := strings.Fields(m.Query)
 	m.Query = strings.Join(slices.Delete(terms, at, min(at+2, len(terms))), " ")
 	m.reload()
@@ -361,6 +430,7 @@ func (m *Model) SwitchTranslation() bool {
 		return false
 	}
 	m.Note = ""
+	m.changed()
 	return true
 }
 

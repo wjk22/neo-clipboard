@@ -179,3 +179,28 @@ func TestTheLabelOfOneLanguage(t *testing.T) {
 		t.Errorf("already in it: %q %v %v", label, lines, noted)
 	}
 }
+
+// The Ctrl+Tab hint follows the mode: a Polish text goes pl → en in both,
+// and only the pair has another way to go.
+func TestTheHintFollowsTheMode(t *testing.T) {
+	d := newDesk(t)
+	d.m.Translator = func(how, text string) (string, popup.Way, error) {
+		return "[en] " + text, popup.Way{From: "pl", To: "en"}, nil
+	}
+	d.add(store.New{Content: "Dzień dobry"})
+	d.open()
+	for _, c := range []struct{ mode, label string }{
+		{"en-pl", "pl → en  ·  Ctrl+Tab the other way"},
+		{"en", "pl → en"},
+		{"en-pl", "pl → en  ·  Ctrl+Tab the other way"},
+	} {
+		d.typ("/nuts " + c.mode)
+		d.press(key.NameReturn, 0)
+		if !d.u.text.has {
+			d.press(key.NameRightArrow, 0)
+		}
+		if got := d.extra(); len(got) != 2 || got[0] != c.label || got[1] != "[en] Dzień dobry" {
+			t.Errorf("/nuts %s: %q", c.mode, got)
+		}
+	}
+}
