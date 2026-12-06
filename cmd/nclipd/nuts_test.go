@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -168,5 +170,29 @@ func TestShiftEnterPastesTheTranslation(t *testing.T) {
 		if strings.Contains(g, "ghp_") || strings.Contains(g, "example.com") {
 			t.Errorf("nuts was given %q", g)
 		}
+	}
+}
+
+// nuts off the PATH is still found beside nclipd: Plasma starts nclipd
+// without ~/.local/bin on its PATH, where both installers put their programs.
+func TestNutsBesideNclipd(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	dir := t.TempDir()
+	self := filepath.Join(dir, "nclipd")
+	if got := findNuts(self); got != "" {
+		t.Fatalf("no nuts anywhere, found %q", got)
+	}
+	if got := findNuts(""); got != "" {
+		t.Fatalf("without nclipd's own path, found %q", got)
+	}
+	name := "nuts"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := findNuts(self), filepath.Join(dir, name); got != want {
+		t.Fatalf("nuts beside nclipd: found %q, want %q", got, want)
 	}
 }
