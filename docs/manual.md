@@ -154,7 +154,7 @@ With nuts installed, the translator of the n suite, the popup translates. Type `
 - What goes to nuts is a text you copy while translation is on, so that its translation is there when the popup comes up, and the text the preview shows or Shift+Enter pastes, if it has none yet; never the whole list. Copying does not wait for nuts: the texts go one after the other, in the background. nuts sends them to the server it is set up for. A secret never goes: the preview says that it is not translated, Shift+Enter pastes nothing then, and Enter pastes it as it is. Pictures, files and links are not translated.
 - Translations are kept in memory while translation is on, never in the history.
 - If nuts can't answer, because its server can't be reached or it found no translation, the preview's right side says why in nuts' own words. Enter works as always. A text nuts failed on when it was copied is translated again when the preview shows it.
-- **/nuts off** turns translation off. Esc does not, and it stays on when the popup closes and when nclipd starts again: `state.json` remembers it.
+- **/nuts off** turns translation off. So does a click on the tray icon's line **Translate: en⇄pl**, which then reads **Translate: off (en⇄pl)**; a click on that turns the same pair on again, as `/nuts en-pl` would. Before you ever turned it on, the line is **Translate: off**, greyed out. Esc does not turn it off, and it stays on when the popup closes and when nclipd starts again: `state.json` remembers it, and the pair it was last on for.
 
 Without nuts there is no `/nuts`: the word is searched for like any other, and neither the help, the corner nor the tray icon says anything about translation. nclipd looks for nuts on its PATH whenever the popup opens. That is the PATH it was started with, so after installing nuts, quit nclipd and start it again. On a Mac nclip doesn't translate yet; with nuts there, the menu bar icon's menu says so.
 
@@ -190,7 +190,7 @@ Underneath is a plain file, `%LOCALAPPDATA%\nclip\config.json`, which you can ed
 
 ### The tray icon
 
-A click opens the popup; pointing at it shows the persona your copies are recorded for, and with nuts installed whether the popup [translates](#translating): `Translate: en⇄pl` or `Translate: off`. A right click offers your personas, that line about translation, **Settings…**, **Pause** and **Quit**. While paused, nothing you copy is recorded and the icon turns grey with a pause sign; what you pipe into `nclip` yourself is still stored. nclipd always starts recording. Windows tucks new tray icons behind the **^**; drag it out to keep it in view.
+A click opens the popup; pointing at it shows the persona your copies are recorded for, and with nuts installed whether the popup [translates](#translating): `Translate: en⇄pl`, `Translate: off (en⇄pl)` or, before it ever translated, `Translate: off`. A right click offers your personas, that line about translation, which a click switches off and on again for its pair, **Settings…**, **Pause** and **Quit**. While paused, nothing you copy is recorded and the icon turns grey with a pause sign; what you pipe into `nclip` yourself is still stored. nclipd always starts recording. Windows tucks new tray icons behind the **^**; drag it out to keep it in view.
 
 ## The command line
 

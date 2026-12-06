@@ -83,6 +83,7 @@ type Model struct {
 
 	Translator Translator // nuts, where it is installed; nil where it isn't
 	Pair       string     // the two languages /nuts turned translation on for, as "en:pl"; "" while it is off
+	Last       string     // the pair translation was last on for, kept while it is off; "" if it never was
 	Arrived    func()     // a translation came: the popup is drawn again
 	Beside     bool       // the preview shows a translation beside its text, not under it
 

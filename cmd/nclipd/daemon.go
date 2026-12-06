@@ -39,22 +39,38 @@ func tip(persona string, paused bool, translate string) string {
 // called from anywhere, d.mu held or not.
 func (d *daemon) setTray() {
 	paused := d.paused.Load()
-	d.desk.SetTray(tip(app.LoadConfig(d.home).Active, paused, translating(app.LoadState(d.home).Translate)), paused)
+	state := app.LoadState(d.home)
+	d.desk.SetTray(tip(app.LoadConfig(d.home).Active, paused, translating(state.Translate, state.TranslateLast)), paused)
 }
 
-// translating is what the tray says about translation: "Translate: en⇄pl"
-// or "Translate: off"; nothing where nuts is not installed. On a Mac nclip
-// does not translate yet.
-func translating(pair string) string {
+// translating is what the tray says about translation: "Translate: en⇄pl",
+// "Translate: off (en⇄pl)" with the pair it was last on for, or
+// "Translate: off" before it ever was; nothing where nuts is not installed.
+// On a Mac nclip does not translate yet.
+func translating(pair, last string) string {
 	switch {
 	case nutsProgram() == "":
 		return ""
 	case runtime.GOOS == "darwin":
 		return "Translate: not available on a Mac yet"
-	case pair == "":
-		return "Translate: off"
+	case pair != "":
+		return "Translate: " + popup.ShowPair(pair)
+	case last != "":
+		return "Translate: off (" + popup.ShowPair(last) + ")"
 	}
-	return "Translate: " + popup.ShowPair(pair)
+	return "Translate: off"
+}
+
+// switchTranslation is a click on the tray's Translate line: translation
+// goes off, or on again for the pair it was last on for.
+func (d *daemon) switchTranslation() {
+	d.mu.Lock()
+	if d.model.SwitchTranslation() {
+		d.save()
+	}
+	d.mu.Unlock()
+	d.setTray()
+	d.redraw()
 }
 
 // nutsTranslator is nuts for the popup, where it is installed and nclip
@@ -231,8 +247,13 @@ func (d *daemon) menu() []platform.Item {
 		items = append(items, platform.Item{Text: p, Checked: p == cfg.Active, Choice: true, Do: func() { d.choose(p) }})
 	}
 	items = append(items, platform.Item{Line: true})
-	if says := translating(app.LoadState(d.home).Translate); says != "" {
-		items = append(items, platform.Item{Text: says})
+	state := app.LoadState(d.home)
+	if says := translating(state.Translate, state.TranslateLast); says != "" {
+		item := platform.Item{Text: says, Grey: runtime.GOOS == "darwin" || state.Translate+state.TranslateLast == ""}
+		if !item.Grey {
+			item.Do = d.switchTranslation
+		}
+		items = append(items, item)
 	}
 	return append(items,
 		platform.Item{Text: "Settings…", Do: func() { d.call(true) }},
@@ -269,7 +290,7 @@ func (d *daemon) save() {
 		view = "columns"
 	}
 	state := app.LoadState(d.home) // what else is remembered there stays
-	state.View, state.Persona, state.Translate = view, d.model.Persona, d.model.Pair
+	state.View, state.Persona, state.Translate, state.TranslateLast = view, d.model.Persona, d.model.Pair, d.model.Last
 	state.Preview = app.Place{Moved: d.place.Moved, DX: d.place.Offset.X, DY: d.place.Offset.Y, Width: d.place.Size.X, Height: d.place.Size.Y}
 	if err := app.SaveState(d.home, state); err != nil {
 		log.Print("the popup's view was not remembered: ", err)

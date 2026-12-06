@@ -40,7 +40,7 @@ void nclipStart(void);
 void nclipSetHotkey(int code, int modifiers);
 void nclipTray(const void *png, long len, const char *tip);
 void nclipMenuBegin(void);
-void nclipMenuAdd(int number, const char *text, int checked, int line);
+void nclipMenuAdd(int number, const char *text, int checked, int line, int grey);
 void nclipMenuShow(void);
 void nclipPlace(uintptr_t view, int w, int h);
 void nclipMove(uintptr_t view, int x, int y, int w, int h);

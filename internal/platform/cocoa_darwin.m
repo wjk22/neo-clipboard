@@ -353,7 +353,7 @@ void nclipTray(const void *png, long len, const char *tip) {
 // The icon's menu is put together while goTrayMenu runs, on the main thread.
 void nclipMenuBegin(void) { statusMenu = [[NSMenu alloc] init]; statusMenu.autoenablesItems = NO; }
 
-void nclipMenuAdd(int number, const char *text, int checked, int line) {
+void nclipMenuAdd(int number, const char *text, int checked, int line, int grey) {
 	if (line) {
 		[statusMenu addItem:[NSMenuItem separatorItem]];
 		return;
@@ -362,6 +362,7 @@ void nclipMenuAdd(int number, const char *text, int checked, int line) {
 	item.target = hand;
 	item.tag = number;
 	item.state = checked ? NSControlStateValueOn : NSControlStateValueOff;
+	item.enabled = !grey;
 	[statusMenu addItem:item];
 }
 

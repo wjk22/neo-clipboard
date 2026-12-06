@@ -233,6 +233,9 @@ type State struct {
 	// Translate is the pair of languages /nuts turned translation on for,
 	// as nuts takes it: "en:pl". Empty while it is off.
 	Translate string `json:"translate,omitempty"`
+	// TranslateLast is the pair translation was last on for, kept while it
+	// is off, so that the tray's Translate line turns it on again.
+	TranslateLast string `json:"translate_last,omitempty"`
 }
 
 // Place is where the preview's window was left by hand: its corner, counted

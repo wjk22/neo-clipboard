@@ -157,7 +157,7 @@ func goTrayMenu() {
 	C.nclipMenuBegin()
 	for i, item := range items {
 		text := C.CString(item.Text)
-		C.nclipMenuAdd(C.int(i), text, C.int(b2i(item.Checked)), C.int(b2i(item.Line)))
+		C.nclipMenuAdd(C.int(i), text, C.int(b2i(item.Checked)), C.int(b2i(item.Line)), C.int(b2i(item.Grey)))
 		C.free(unsafe.Pointer(text))
 	}
 	C.nclipMenuShow()

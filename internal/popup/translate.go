@@ -292,7 +292,7 @@ func (m *Model) RunNuts() bool {
 	if at < 0 {
 		return false
 	}
-	done := "Translation is off."
+	done := translationOff
 	if arg == "off" {
 		m.Pair = ""
 	} else {
@@ -301,12 +301,36 @@ func (m *Model) RunNuts() bool {
 			m.Note, m.Done = err.Error(), ""
 			return true
 		}
-		m.Pair, done = pair, "Translation is on, "+ShowPair(pair)+": the preview shows it, Shift+Enter pastes it. /nuts off turns it off."
+		m.Pair, m.Last, done = pair, pair, translationOn(pair)
 	}
 	terms := strings.Fields(m.Query)
 	m.Query = strings.Join(slices.Delete(terms, at, min(at+2, len(terms))), " ")
 	m.reload()
 	m.Done = done
+	return true
+}
+
+// What the popup's last row says once translation was turned off or on.
+const translationOff = "Translation is off."
+
+func translationOn(pair string) string {
+	return "Translation is on, " + ShowPair(pair) + ": the preview shows it, Shift+Enter pastes it. /nuts off turns it off."
+}
+
+// SwitchTranslation is the tray's Translate line: it turns translation off,
+// or on again for the pair it was last on for, as /nuts off and /nuts would,
+// and the popup's last row says so. It reports whether it changed anything:
+// before a pair was ever set there is nothing to turn on.
+func (m *Model) SwitchTranslation() bool {
+	switch {
+	case m.Pair != "":
+		m.Pair, m.Done = "", translationOff
+	case m.Last != "":
+		m.Pair, m.Done = m.Last, translationOn(m.Last)
+	default:
+		return false
+	}
+	m.Note = ""
 	return true
 }
 

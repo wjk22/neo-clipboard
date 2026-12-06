@@ -75,7 +75,7 @@ func (m *Model) Help() (keys, search [][2]string) {
 	}
 	for _, s := range HelpSearch {
 		if s[0] == "/trash" {
-			search = append(search, [2]string{"/nuts en-pl", "translate what you copy, and the preview beside it, both ways, until /nuts off"})
+			search = append(search, [2]string{"/nuts en-pl", "translate what you copy both ways, shown in the preview, until /nuts off or the tray icon turns it off"})
 		}
 		search = append(search, s)
 	}

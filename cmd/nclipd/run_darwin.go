@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -99,7 +100,7 @@ func run(home string, s *store.Store) error {
 	d.unread <- struct{}{}
 	d.desk = &platform.Desk{MaxText: store.MaxText, Copied: d.copied, Open: d.toggle, Menu: d.menu,
 		Trouble: func(what string) { log.Print(what) }, Front: d.front, Placed: d.placed}
-	d.model = &popup.Model{Store: s, Now: time.Now, Columns: state.View == "columns", Persona: state.Persona, Active: cfg.Active, Pair: state.Translate}
+	d.model = &popup.Model{Store: s, Now: time.Now, Columns: state.View == "columns", Persona: state.Persona, Active: cfg.Active, Pair: state.Translate, Last: cmp.Or(state.TranslateLast, state.Translate)}
 	d.model.Arrived = func() { d.redraw() }
 	d.model.Setup = &popup.Setup{
 		Config:       func() app.Config { return app.LoadConfig(home) },

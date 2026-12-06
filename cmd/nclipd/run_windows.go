@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"image"
 	"log"
 	"os/exec"
@@ -131,7 +132,7 @@ func run(home string, s *store.Store) error {
 	d.unread <- struct{}{}
 	d.moves.wake = make(chan struct{}, 1)
 	go d.moves.run()
-	d.model = &popup.Model{Store: s, Now: time.Now, Columns: state.View == "columns", Persona: state.Persona, Active: cfg.Active, Pair: state.Translate}
+	d.model = &popup.Model{Store: s, Now: time.Now, Columns: state.View == "columns", Persona: state.Persona, Active: cfg.Active, Pair: state.Translate, Last: cmp.Or(state.TranslateLast, state.Translate)}
 	d.model.Arrived = func() { d.redraw() }
 	d.model.Setup = &popup.Setup{
 		Config:       func() app.Config { return app.LoadConfig(home) },

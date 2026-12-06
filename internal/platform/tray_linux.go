@@ -240,6 +240,9 @@ func itemProps(item Item) map[string]dbus.Variant {
 		}
 		shows["toggle-type"], shows["toggle-state"] = dbus.MakeVariant(kind), dbus.MakeVariant(state)
 	}
+	if item.Grey {
+		shows["enabled"] = dbus.MakeVariant(false)
+	}
 	return shows
 }
 

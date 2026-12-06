@@ -165,6 +165,43 @@ func TestNutsOnAndOff(t *testing.T) {
 	}
 }
 
+// The tray's Translate line: off, and on again for the pair it was last on
+// for; the same state as /nuts and /nuts off.
+func TestTheTraySwitch(t *testing.T) {
+	m, s := open(t)
+	nuts := &fakeNuts{}
+	m.Translator = nuts.translate
+	add(t, s, store.New{Content: "Good morning"})
+	m.Open(nil)
+	if m.SwitchTranslation() || m.Pair != "" || m.Last != "" {
+		t.Errorf("before a pair was set: pair %q, last %q", m.Pair, m.Last)
+	}
+	m.SetQuery("/nuts en-pl")
+	m.RunNuts()
+	if m.Pair != "en:pl" || m.Last != "en:pl" {
+		t.Fatalf("/nuts en-pl: pair %q, last %q", m.Pair, m.Last)
+	}
+	if !m.SwitchTranslation() || m.Pair != "" || m.Translating() || m.Last != "en:pl" || m.Done != "Translation is off." {
+		t.Errorf("off: pair %q, last %q, done %q", m.Pair, m.Last, m.Done)
+	}
+	if !m.SwitchTranslation() || m.Pair != "en:pl" || !m.Translating() || !strings.HasPrefix(m.Done, "Translation is on, en⇄pl") {
+		t.Errorf("on again: pair %q, done %q", m.Pair, m.Done)
+	}
+	m.SetQuery("/nuts off")
+	m.RunNuts()
+	if m.Pair != "" || m.Last != "en:pl" {
+		t.Errorf("/nuts off: pair %q, last %q", m.Pair, m.Last)
+	}
+	m.SetQuery("/nuts de-pl")
+	m.RunNuts()
+	if !m.SwitchTranslation() || !m.SwitchTranslation() || m.Pair != "de:pl" || m.Last != "de:pl" {
+		t.Errorf("a new pair: pair %q, last %q", m.Pair, m.Last)
+	}
+	if len(nuts.asked()) != 0 {
+		t.Errorf("switching translated %q", nuts.asked())
+	}
+}
+
 func TestTheSelectedTextIsTranslated(t *testing.T) {
 	m, s := open(t)
 	nuts := &fakeNuts{}

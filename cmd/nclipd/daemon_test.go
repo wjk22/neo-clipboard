@@ -3,6 +3,10 @@
 package main
 
 import (
+	"cmp"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +16,7 @@ import (
 	"github.com/wjk22/neo-clipboard/internal/platform"
 	"github.com/wjk22/neo-clipboard/internal/popup"
 	"github.com/wjk22/neo-clipboard/internal/store"
+	"github.com/wjk22/neo-clipboard/internal/ui"
 )
 
 // Where a desktop takes a copy off the clipboard with its program, nclipd
@@ -224,5 +229,115 @@ func TestWhatIsTranslatedAtCopy(t *testing.T) {
 	settle()
 	if got := given(); !slices.Equal(got, []string{"en:pl|Dzień dobry"}) {
 		t.Errorf("at copy nuts was given %q", got)
+	}
+}
+
+// The tray's Translate line is a switch: off with the pair kept, on again
+// for it. Before a pair was ever set it is grey; state.json, the tray and
+// what is sent at copy agree, also for a watcher started anew.
+func TestTheTraySwitchesTranslation(t *testing.T) {
+	path := t.TempDir() // nuts is installed: there is a program of its name
+	for _, name := range []string{"nuts", "nuts.exe"} {
+		if err := os.WriteFile(filepath.Join(path, name), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", path)
+	home := t.TempDir()
+	s, err := store.Open(home, make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	nuts, given := fakeNuts(t)
+	arrived := make(chan struct{}, 16)
+	d := &daemon{home: home, store: s, unread: make(chan struct{}, 1), desk: &platform.Desk{}, ui: &ui.UI{Invalidate: func() {}}}
+	start := func() {
+		state := app.LoadState(home)
+		d.model = &popup.Model{Store: s, Now: time.Now, Translator: nuts, Arrived: func() { arrived <- struct{}{} },
+			Pair: state.Translate, Last: cmp.Or(state.TranslateLast, state.Translate)}
+	}
+	start()
+	line := func() platform.Item {
+		t.Helper()
+		for _, item := range d.menu() {
+			if strings.HasPrefix(item.Text, "Translate:") {
+				return item
+			}
+		}
+		t.Fatal("the menu has no Translate line")
+		return platform.Item{}
+	}
+	at := time.Now()
+	copied := func(text string) {
+		at = at.Add(time.Minute)
+		d.copied(platform.Copy{Text: text, At: at, App: "kate"})
+		time.Sleep(300 * time.Millisecond) // d.copied hands the entry over on a goroutine of its own
+	}
+
+	if runtime.GOOS == "darwin" { // nclip doesn't translate on a Mac yet, whatever state.json says
+		d.model.Pair, d.model.Last = "en:pl", "en:pl"
+		d.save()
+		if item := line(); item.Text != "Translate: not available on a Mac yet" || !item.Grey || item.Do != nil {
+			t.Errorf("on a Mac: %+v", item)
+		}
+		return
+	}
+	if item := line(); item.Text != "Translate: off" || !item.Grey || item.Do != nil {
+		t.Errorf("before a pair was set: %+v", item)
+	}
+
+	d.mu.Lock()
+	d.model.SetQuery("/nuts en-pl")
+	d.model.RunNuts()
+	d.save()
+	d.mu.Unlock()
+	item := line()
+	if item.Text != "Translate: en⇄pl" || item.Grey || item.Do == nil {
+		t.Fatalf("on: %+v", item)
+	}
+
+	item.Do()
+	if item = line(); item.Text != "Translate: off (en⇄pl)" || item.Grey || d.model.Pair != "" {
+		t.Errorf("clicked once: %+v, pair %q", item, d.model.Pair)
+	}
+	if state := app.LoadState(home); state.Translate != "" || state.TranslateLast != "en:pl" {
+		t.Errorf("state.json after the click: %+v", state)
+	}
+	copied("Dzień dobry, translation is off")
+	if got := given(); len(got) != 0 {
+		t.Errorf("switched off, nuts was given %q", got)
+	}
+
+	start() // a watcher started anew, translation off
+	if item = line(); item.Text != "Translate: off (en⇄pl)" || d.model.Pair != "" || d.model.Last != "en:pl" {
+		t.Errorf("after a restart: %+v, pair %q, last %q", item, d.model.Pair, d.model.Last)
+	}
+
+	item.Do()
+	if item = line(); item.Text != "Translate: en⇄pl" || d.model.Pair != "en:pl" {
+		t.Errorf("clicked again: %+v, pair %q", item, d.model.Pair)
+	}
+	copied("Dzień dobry")
+	select {
+	case <-arrived:
+	case <-time.After(10 * time.Second):
+		t.Fatal("switched on again, the text copied was not translated")
+	}
+	if got := given(); !slices.Equal(got, []string{"en:pl|Dzień dobry"}) {
+		t.Errorf("switched on again, nuts was given %q", got)
+	}
+
+	start() // and anew while it is on
+	if d.model.Pair != "en:pl" || line().Text != "Translate: en⇄pl" {
+		t.Errorf("after a restart while on: pair %q", d.model.Pair)
+	}
+	d.mu.Lock()
+	d.model.SetQuery("/nuts off")
+	d.model.RunNuts()
+	d.save()
+	d.mu.Unlock()
+	if item = line(); item.Text != "Translate: off (en⇄pl)" {
+		t.Errorf("/nuts off: %+v", item)
 	}
 }

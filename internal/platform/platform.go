@@ -271,6 +271,7 @@ type Item struct {
 	Checked bool   // has a check mark
 	Choice  bool   // one of several of which one is checked: the mark is a dot
 	Line    bool   // not an item but a line between items
+	Grey    bool   // shown greyed out: it can't be chosen
 	Do      func() // what choosing it does
 }
 

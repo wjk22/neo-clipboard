@@ -487,6 +487,9 @@ func (d *Desk) menu(hwnd uintptr) {
 		if item.Checked {
 			flags |= 0x8 // MF_CHECKED
 		}
+		if item.Grey {
+			flags |= 0x1 // MF_GRAYED
+		}
 		text, _ := windows.UTF16PtrFromString(item.Text)
 		pAppendMenuW.Call(menu, flags, uintptr(i+1), uintptr(unsafe.Pointer(text)))
 		if item.Choice && item.Checked {
