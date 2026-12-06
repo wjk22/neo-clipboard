@@ -26,7 +26,7 @@
 - **It answers in a blink.** The list follows every letter you type. A search over ten thousand entries takes a few milliseconds, and nclip's own tests fail if one ever takes a tenth of a second.
 - **Your hand never leaves the keyboard.** Lower case searches, capitals are commands. **←** shows an entry's details, **→** its picture or its whole text, beside the list while you keep typing; **← ←** and **→ →** go from one to the other. The mouse works. You never need it.
 - **A screenshot is found by a word written in it.** The text in every picture you copy is read on your computer, by Windows' own recognition, by macOS's, or on Linux by Tesseract. Type the word and there is the screenshot; Shift+Enter pastes its text instead of the picture.
-- **It translates, where nuts is installed.** `/nuts en-pl` in the popup, and every text you copy is translated as you copy it: the preview shows it with its translation, under it or side by side, Polish into English and anything else into Polish. `/nuts en` translates everything into English instead. Shift+Enter pastes the translation, Ctrl+Tab turns the way round, and the tray icon switches it off and on again. [More in the manual.](docs/manual.md#translating)
+- **It translates as you copy.** `/nuts en-pl` in the popup, and every text you copy is translated the moment you copy it: the preview shows it with its translation, under it or side by side, Polish into English and anything else into Polish. `/nuts en` translates everything into English instead, and a text that is English already says so. Shift+Enter pastes the translation, Ctrl+Tab turns the way round, and the tray icon switches it off and on again. Chinese, Russian, Arabic: copy a line in English and paste it in a script you can't type. Behind it is nuts, our own small translator, with a model on your own server; nuts goes open source soon. Without nuts, nclip shows no trace of it. [More in the manual.](docs/manual.md#translating)
 - **Your AI teammates use it too.** Say "look at nclip 3f", and your coding agent reads what you copied, without you pasting it into the chat. What it copies for you is on your clipboard and in your history, under its own name. One [skill file](docs/ai/nclip/SKILL.md) teaches it all of that.
 - **Secrets look like `s^2********3t`.** Passwords, keys and tokens are recognised, in a screenshot too. They are masked wherever they show, and the AIs that search your history get none of them.
 - **The same search everywhere.** What you type in the popup is what you type in a shell: `nclip invoice`, `nclip /p \@!yesterday`, `make 2>&1 | nclip \#build`. In cmd, PowerShell, Git Bash and WSL, and in bash and zsh on Linux and on a Mac.
@@ -80,7 +80,7 @@ Then try **→** on a screenshot, `/p` for the pictures alone, a word that is wr
 
 ## How it compares
 
-Checked on 3 December 2026 against each tool's own documentation and source: Ditto 3.25, Windows 11's clipboard history, CopyQ 17.0, Maccy 2.8 and Ortu 2.1. ✓ is yes. – is no, which for most cells means that nothing of it is in the tool's documentation or source. A cell is empty where those don't settle it.
+Checked on 3 December 2026, the row on translating on 6 December, against each tool's own documentation and source: Ditto 3.25, Windows 11's clipboard history, CopyQ 17.0, Maccy 2.8 and Ortu 2.1. ✓ is yes. – is no, which for most cells means that nothing of it is in the tool's documentation or source. A cell is empty where those don't settle it.
 
 | | nclip | Ditto | Win+V | CopyQ | Maccy | Ortu |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -90,6 +90,7 @@ Checked on 3 December 2026 against each tool's own documentation and source: Dit
 | Made for AI teammates | ✓ ³ | – | | – ³ | – ³ | – |
 | Used without the mouse | ✓ | ✓ | | ✓ | ✓ | ✓ |
 | Finds text inside pictures | ✓ | – | | – | ✓ | – |
+| Translates what you copy, with your own model | ✓ ⁸ | – | – | – ⁹ | – | – |
 | Secrets masked | ✓ | – | ⁴ | – ⁴ | – ⁴ | optional ⁵ |
 | History encrypted on disk | ✓ ⁶ | – | | optional | | secrets only, optional |
 | The history stays on the machine | ✓ | ✓ ⁷ | cloud sync optional | ✓ | ✓ | ✓ |
@@ -102,6 +103,8 @@ Checked on 3 December 2026 against each tool's own documentation and source: Dit
 5. Ortu recognises secrets; masking them is a setting that is off by default.
 6. Texts, with the text read from pictures, are in the encrypted file. Pictures are plain PNG files beside it, so you can open them like any other picture.
 7. Ditto can sync between computers you name, over your own network; it is off unless you set it up.
+8. With nuts, on Windows and Linux; on a Mac not yet. nuts asks a model on a server of your own, so a text goes there and nowhere else, and only while translation is on.
+9. CopyQ's command examples have one, "Translate to English", that opens Google Translate in the browser with the text: online, and one text at a time.
 
 These are good tools. If you want scripting, take CopyQ.
 
@@ -122,6 +125,8 @@ These are good tools. If you want scripting, take CopyQ.
 ## Coming
 
 A native **WSL bridge**, so WSL talks to nclipd directly. On Linux, nclip is for KDE Plasma 6 on Wayland today.
+
+**nuts goes open source**, the translator behind nclip's translating, MIT like nclip.
 
 ## Building it yourself
 
