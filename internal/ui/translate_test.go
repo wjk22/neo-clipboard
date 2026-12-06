@@ -1,28 +1,36 @@
 package ui
 
 import (
+	"image"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"gioui.org/io/key"
+	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/unit"
 
 	"github.com/wjk22/neo-clipboard/internal/popup"
 	"github.com/wjk22/neo-clipboard/internal/store"
 )
 
-// extra is what the preview shows under its text, line by line, once the
-// translation is there.
+// extra is what the preview shows beside its text, once the translation
+// is there: the languages over the two sides, then the translation's lines.
 func (d *desk) extra() []string {
 	d.t.Helper()
 	for range 500 {
 		d.frame()
-		var lines []string
-		for _, l := range d.u.text.extra {
+		s := &d.u.text
+		if !s.sides {
+			return nil
+		}
+		lines := []string{s.heads[0], s.heads[1]}
+		for _, l := range s.extra {
 			lines = append(lines, spanText(l))
 		}
-		if len(lines) < 2 || !strings.HasPrefix(lines[1], "Translating") {
+		if !s.noted || !strings.HasPrefix(lines[2], "Translating") {
 			return lines
 		}
 		time.Sleep(2 * time.Millisecond)
@@ -62,11 +70,11 @@ func TestNutsInThePopup(t *testing.T) {
 	}
 
 	d.press(key.NameRightArrow, 0)
-	if got := d.extra(); len(got) < 3 || got[1] != "en → pl      Ctrl+Tab the other way" || got[2] != "[pl] Good morning" {
+	if got := d.extra(); len(got) != 3 || got[0] != "en →" || got[1] != "pl      Ctrl+Tab the other way" || got[2] != "[pl] Good morning" {
 		t.Errorf("the preview's translation: %q", got)
 	}
 	d.press(key.NameTab, key.ModCtrl)
-	if got := d.extra(); len(got) < 3 || !strings.HasPrefix(got[1], "pl → en") || got[2] != "[en] Good morning" {
+	if got := d.extra(); len(got) != 3 || got[0] != "pl →" || !strings.HasPrefix(got[1], "en ") || got[2] != "[en] Good morning" {
 		t.Errorf("after Ctrl+Tab: %q", got)
 	}
 	if d.m.Columns {
@@ -95,5 +103,54 @@ func TestNutsInThePopup(t *testing.T) {
 	}
 	if asked() != 2 {
 		t.Errorf("nuts was asked %d times", asked())
+	}
+}
+
+// A text beside its translation: the preview asks for room for two sides,
+// each as wide as a side wants, and a long paragraph wraps in both, line
+// beside line.
+func TestTheTwoSidesOfAText(t *testing.T) {
+	d := newDesk(t)
+	d.m.Translator = func(how, text string) (string, popup.Way, error) {
+		return strings.ToUpper(text), popup.Way{From: "pl", To: "en"}, nil
+	}
+	long := strings.Repeat("Długie zdanie, które się ciągnie i ciągnie. ", 60)
+	d.add(store.New{Content: long + "\nA second paragraph."}) // 1
+	d.add(store.New{Content: "hotel"})                        // 2
+	d.open()
+	d.u.PanelMax = image.Pt(2400, 900)
+	d.press(key.NameRightArrow, 0)
+	d.frame()
+	alone := d.u.PanelWant
+
+	d.m.Pair = "en:pl"
+	d.extra()
+	d.frame()
+	short := d.u.PanelWant
+	if short.X < alone.X || short.X > 2*alone.X {
+		t.Errorf("hotel beside its translation wants %v, alone %v", short, alone)
+	}
+
+	d.press(key.NameDownArrow, 0)
+	got := d.extra()
+	if len(got) != 4 || got[0] != "pl →" || got[2] != strings.ToUpper(long) || got[3] != "A SECOND PARAGRAPH." {
+		t.Fatalf("the long text's translation: %d lines", len(got))
+	}
+	d.frame()
+	both := d.u.PanelWant
+	if both.X < 2*880 || both.X > 2*880+24+120 || both.Y < 400 || both.Y > 900 {
+		t.Errorf("a long text beside its translation wants %v", both)
+	}
+	// Given that window, each side wraps the paragraph into many rows of
+	// its own width, and the second paragraph is beside the second.
+	d.beside.size = both
+	d.frame()
+	d.frame()
+	gtx := layout.Context{Ops: new(op.Ops), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}, Constraints: layout.Exact(both)}
+	e, _ := d.m.Current()
+	side := (both.X - 2*8 - 24) / 2
+	row := d.u.besides(gtx, e, &d.u.text, 1, side, 24, 10)
+	if row.Size.Y < 10*20 || row.Size.X > 2*side+24 {
+		t.Errorf("the first paragraph beside its translation is %v, in sides of %d", row.Size, side)
 	}
 }

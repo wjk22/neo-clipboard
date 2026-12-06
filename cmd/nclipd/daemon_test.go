@@ -10,6 +10,7 @@ import (
 
 	"github.com/wjk22/neo-clipboard/internal/app"
 	"github.com/wjk22/neo-clipboard/internal/platform"
+	"github.com/wjk22/neo-clipboard/internal/popup"
 	"github.com/wjk22/neo-clipboard/internal/store"
 )
 
@@ -169,5 +170,59 @@ func TestWhatStaysOnTheClipboard(t *testing.T) {
 	s.Close()
 	if first, second := twice(platform.Copy{Text: "into a closed history", App: "kate"}, nil); first || second {
 		t.Errorf("a copy that could not be recorded: stays %v and %v", first, second)
+	}
+}
+
+// While translation is on, a text that is copied goes to nuts as it is
+// recorded, and nothing else does: no picture, no files, no link, no
+// secret, whether nclip finds it or a password manager marks it. With
+// translation off nothing does. nuts here is the fake one, which writes
+// down what it was given.
+func TestWhatIsTranslatedAtCopy(t *testing.T) {
+	home := t.TempDir()
+	s, err := store.Open(home, make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	nuts, given := fakeNuts(t)
+	arrived := make(chan struct{}, 16)
+	d := &daemon{home: home, store: s, unread: make(chan struct{}, 1)}
+	d.model = &popup.Model{Store: s, Now: time.Now, Translator: nuts, Arrived: func() { arrived <- struct{}{} }}
+	at := time.Now()
+	copied := func(c platform.Copy) {
+		at = at.Add(time.Minute)
+		c.At, c.App = at, "kate"
+		d.copied(c)
+	}
+	settle := func() {
+		// d.copied hands the entry over on a goroutine of its own.
+		time.Sleep(300 * time.Millisecond)
+	}
+
+	copied(platform.Copy{Text: "Dzień dobry, translation is off"})
+	settle()
+	if got := given(); len(got) != 0 {
+		t.Fatalf("with translation off nuts was given %q", got)
+	}
+
+	d.mu.Lock()
+	d.model.Pair = "en:pl"
+	d.mu.Unlock()
+	copied(platform.Copy{PNG: []byte("a picture"), Width: 8, Height: 8})
+	copied(platform.Copy{Files: []string{"/home/wjk/a.txt"}})
+	copied(platform.Copy{Text: "https://example.com/"})
+	copied(platform.Copy{Text: "ghp_" + "16C7e42F292c6912E7710c838347Ae178B4a"})
+	copied(platform.Copy{Text: "hunter2", Marked: true})
+	settle()
+	copied(platform.Copy{Text: "Dzień dobry"})
+	select {
+	case <-arrived:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the text copied was not translated")
+	}
+	settle()
+	if got := given(); !slices.Equal(got, []string{"en:pl|Dzień dobry"}) {
+		t.Errorf("at copy nuts was given %q", got)
 	}
 }

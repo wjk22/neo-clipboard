@@ -321,3 +321,81 @@ func TestHelpWithNuts(t *testing.T) {
 		t.Error("the help lost a line")
 	}
 }
+
+// While translation is on, a new text copy is translated as it is recorded,
+// in the background, and the preview has it at once. Nothing else goes to
+// nuts at copy: no picture, no files, no link, no secret; and with
+// translation off nothing does. A copy that nuts failed on is tried again
+// when it is shown.
+func TestTranslatedAtCopy(t *testing.T) {
+	m, s := open(t)
+	nuts := &fakeNuts{}
+	m.Translator = nuts.translate
+	arrived := make(chan struct{}, 10)
+	m.Arrived = func() { arrived <- struct{}{} }
+	wait := func() {
+		t.Helper()
+		select {
+		case <-arrived:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the translation at copy never came")
+		}
+	}
+	polish := add(t, s, store.New{Content: "Dzień dobry"})
+	m.Ahead(polish)
+	if got := nuts.asked(); len(got) != 0 {
+		t.Fatalf("with translation off nuts was given %q", got)
+	}
+
+	m.Pair = "en:pl"
+	for _, n := range []store.New{
+		{Content: "a password", Secret: true},
+		{Content: "ghp_" + "16C7e42F292c6912E7710c838347Ae178B4a"},
+		{Content: "https://example.com/"},
+		{Kind: store.Picture, PNG: []byte("png"), Width: 2, Height: 2},
+		{Kind: store.File, Content: "C:\\a.txt"},
+	} {
+		m.Ahead(add(t, s, n))
+	}
+	tagged := add(t, s, store.New{Content: "my pin"})
+	if _, err := s.Retag(tagged.ID, []string{store.SecretTag}, nil); err != nil {
+		t.Fatal(err)
+	}
+	tagged, _ = s.Get(tagged.ID)
+	m.Ahead(tagged)
+	m.Ahead(polish)
+	wait()
+	if got := nuts.asked(); !reflect.DeepEqual(got, []string{"en:pl|Dzień dobry"}) {
+		t.Errorf("at copy nuts was given %q", got)
+	}
+
+	// The popup comes up: the translation is there, without nuts.
+	m.Open(nil)
+	m.Mode = Preview
+	m.Select(slices.IndexFunc(m.Entries, func(e store.Entry) bool { return e.ID == polish.ID }))
+	if got, _ := m.Translation(polish); got.Way != "pl → en" || got.Text != "[en] Dzień dobry" {
+		t.Errorf("the preview of a text translated at copy: %+v", got)
+	}
+	if n := len(nuts.asked()); n != 1 {
+		t.Errorf("nuts was asked %d times", n)
+	}
+
+	// nuts fails at copy: the entry is translated when it is shown.
+	nuts.mu.Lock()
+	nuts.fail = errors.New("the endpoint is not reachable")
+	nuts.mu.Unlock()
+	night := add(t, s, store.New{Content: "Dobranoc, śpij dobrze"})
+	m.Ahead(night)
+	wait()
+	nuts.mu.Lock()
+	nuts.fail = nil
+	nuts.mu.Unlock()
+	m.Open(nil)
+	m.Select(slices.IndexFunc(m.Entries, func(e store.Entry) bool { return e.ID == night.ID }))
+	if got := arrive(t, m); got.Text != "[en] Dobranoc, śpij dobrze" {
+		t.Errorf("shown after it failed at copy: %+v", got)
+	}
+	if got := nuts.asked(); len(got) != 3 || got[1] != got[2] {
+		t.Errorf("nuts was given %q", got)
+	}
+}

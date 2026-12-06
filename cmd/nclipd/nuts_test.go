@@ -56,6 +56,9 @@ func fakeNuts(t *testing.T) (popup.Translator, func() []string) {
 	}
 	return translator(self), func() []string {
 		raw, _ := os.ReadFile(file)
+		if strings.TrimSpace(string(raw)) == "" {
+			return nil
+		}
 		return strings.Split(strings.TrimSpace(string(raw)), "\n")
 	}
 }
@@ -79,7 +82,7 @@ func TestTranslator(t *testing.T) {
 		t.Errorf("nuts was given %q, want %q", got, want)
 	}
 	// A program that isn't there.
-	if _, _, err := translator(t.TempDir() + "/none")("en:pl", "x"); err == nil {
+	if _, _, err := translator(t.TempDir()+"/none")("en:pl", "x"); err == nil {
 		t.Error("a missing nuts translated")
 	}
 }

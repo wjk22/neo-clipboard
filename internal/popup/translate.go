@@ -12,12 +12,14 @@ import (
 // Translation, where nuts, the translator of the n suite, is installed.
 // /nuts en-pl turns it on for two languages, both ways, and /nuts off turns
 // it off; it stays on until then. While it is on, the preview of a text
-// shows the text and under it its translation, and Shift+Enter pastes the
+// shows the text and beside it its translation, and Shift+Enter pastes the
 // translation. nuts decides the way, and Ctrl+Tab translates the entry the
-// other way where it decided wrong. Only the entry that is shown, or pasted,
-// is translated, and the translations are kept in memory, never in the
-// history. A secret is never given to nuts. Where nuts is not installed,
-// the popup knows no /nuts and says nothing of translation.
+// other way where it decided wrong. A new text copy is translated as it is
+// recorded, in the background, so that the popup has it when it comes up;
+// otherwise only the entry that is shown, or pasted, is translated. The
+// translations are kept in memory, never in the history. A secret is never
+// given to nuts. Where nuts is not installed, the popup knows no /nuts and
+// says nothing of translation.
 
 // Way is the way a text was translated: from a language into another.
 type Way struct{ From, To string }
@@ -93,9 +95,10 @@ func (m *Model) Translates(e store.Entry) bool {
 // the way Ctrl+Tab asked for an entry. They are the model's, under its lock;
 // a version is written by the run of nuts and read once ready is closed.
 type translations struct {
-	pair string // the pair they are for
-	got  map[versionKey]*version
-	ways map[int64]Way
+	pair  string // the pair they are for
+	got   map[versionKey]*version
+	ways  map[int64]Way
+	queue chan func() // the copies to translate, one after the other
 }
 
 type versionKey struct {
@@ -108,27 +111,32 @@ type version struct {
 	text  string
 	way   Way
 	err   error
+	ahead bool // asked for at copy
 }
 
 // version is an entry's translation, the way it is to go: the one that is
-// there, or one that nuts is asked for now.
+// there, or one that nuts is asked for now. One that was asked for at copy
+// and failed is asked for again.
 func (m *Model) version(e store.Entry) *version {
+	return m.ask(e, false)
+}
+
+func (m *Model) ask(e store.Entry, ahead bool) *version {
 	t := &m.translations
 	if t.pair != m.Pair || t.got == nil {
-		*t = translations{pair: m.Pair, got: map[versionKey]*version{}, ways: map[int64]Way{}}
+		*t = translations{pair: m.Pair, got: map[versionKey]*version{}, ways: map[int64]Way{}, queue: t.queue}
 	}
 	how, one := m.Pair, t.ways[e.ID]
 	if one.From != "" {
 		how = one.From + "-" + one.To
 	}
 	k := versionKey{e.ID, how}
-	if v := t.got[k]; v != nil {
+	if v := t.got[k]; v != nil && !(v.ahead && v.failed()) {
 		return v
 	}
-	v := &version{ready: make(chan struct{})}
-	t.got[k] = v
+	v := &version{ready: make(chan struct{}), ahead: ahead}
 	run, arrived, text := m.Translator, m.Arrived, e.Content
-	go func() {
+	job := func() {
 		v.text, v.way, v.err = run(how, text)
 		if v.err == nil && v.way.From == "" {
 			v.way = one // nuts names the way it took; one way, it is the one asked for
@@ -137,17 +145,57 @@ func (m *Model) version(e store.Entry) *version {
 		if arrived != nil {
 			arrived()
 		}
-	}()
+	}
+	if !ahead {
+		t.got[k] = v
+		go job()
+		return v
+	}
+	if t.queue == nil {
+		t.queue = make(chan func(), 64)
+		go func(queue <-chan func()) {
+			for job := range queue {
+				job()
+			}
+		}(t.queue)
+	}
+	select {
+	case t.queue <- job:
+		t.got[k] = v
+	default: // too many at once: this one is translated when it is shown
+	}
 	return v
 }
 
-// Shown is an entry's translation as the preview shows it under the text:
+// failed reports whether nuts is done with a version and gave none.
+func (v *version) failed() bool {
+	select {
+	case <-v.ready:
+		return v.err != nil
+	default:
+		return false
+	}
+}
+
+// Ahead is a new copy, just recorded: while translation is on, a text is
+// translated now, in the background and one after the other, so that the
+// preview has it when the popup comes up. Nothing else is: no picture, no
+// files, no link, and never a secret. The watcher must not wait for nuts,
+// and does not.
+func (m *Model) Ahead(e store.Entry) {
+	if !m.Translating() || e.Kind != store.Text || e.Secret() {
+		return
+	}
+	m.ask(e, true)
+}
+
+// Shown is an entry's translation as the preview shows it beside the text:
 // the way and the translation, or a note why there is none (yet).
 type Shown struct {
 	Way, Text, Note string
 }
 
-// Translation is what the preview shows under an entry; nothing where it
+// Translation is what the preview shows beside an entry; nothing where it
 // has no translation. It asks nuts for one that is not there.
 func (m *Model) Translation(e store.Entry) (Shown, bool) {
 	if !m.Translates(e) {

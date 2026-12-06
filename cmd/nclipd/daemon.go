@@ -116,6 +116,7 @@ func (d *daemon) copied(c platform.Copy) bool {
 		return false
 	}
 	d.seen.id = added.ID
+	go d.ahead(added) // the popup's lock is not the watcher's to wait for
 	if n.Kind == store.Picture {
 		select {
 		case d.unread <- struct{}{}:
@@ -123,6 +124,24 @@ func (d *daemon) copied(c platform.Copy) bool {
 		}
 	}
 	return !added.Secret()
+}
+
+// ahead has a new copy translated while translation is on, so that the
+// popup has it when it comes up: the model sends a text to nuts in the
+// background, and nothing else. The watcher goes on at once.
+func (d *daemon) ahead(e store.Entry) {
+	if d.model == nil {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.model.Pair == "" {
+		return
+	}
+	if d.model.Translator == nil {
+		d.model.Translator = nutsTranslator()
+	}
+	d.model.Ahead(e)
 }
 
 // reader has the text in pictures read whenever there is a picture to read.

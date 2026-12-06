@@ -300,8 +300,38 @@ func main() {
 		shot(look + "-30-narrow-details")
 		press(key.NameEscape, 0)
 		u.PanelMax = panelMax
+		// A text beside its translation, as nuts gives it.
+		m.Translator = func(how, text string) (string, popup.Way, error) {
+			if text == polish {
+				return english, popup.Way{From: "pl", To: "en"}, nil
+			}
+			return text, popup.Way{From: "en", To: "pl"}, nil
+		}
+		m.Pair = "en:pl"
+		m.Open([]string{"wojtek-work", "wojtek-private"})
+		u.Opened()
+		frame()
+		typ("jutro")
+		press("P", key.ModShift)
+		if e, ok := m.Current(); ok {
+			m.Translation(e)
+			time.Sleep(50 * time.Millisecond)
+		}
+		shot(look + "-31-translation")
+		u.PanelMax = panelNarrow
+		shot(look + "-32-narrow-translation")
+		u.PanelMax = panelMax
+		press(key.NameEscape, 0)
+		m.Translator, m.Pair = nil, ""
 	}
 }
+
+// A text in Polish, and what nuts makes of it, for the preview of a text
+// beside its translation.
+const (
+	polish  = "Dzień dobry, Jörg.\n\nJutro o dziesiątej przenosimy spotkanie do sali na trzecim piętrze, bo w naszej zwykłej sali wymieniają okna. Proszę zabrać ze sobą wydruk faktury 4711 i notatki z ostatniego tygodnia.\n\nPozdrawiam,\nWojtek"
+	english = "Good morning, Jörg.\n\nTomorrow at ten we are moving the meeting to the room on the third floor, because the windows in our usual room are being replaced. Please bring a printout of invoice 4711 and your notes from last week.\n\nBest regards,\nWojtek"
+)
 
 // fill makes a small history of the kinds of things people copy.
 func fill(s *store.Store, now time.Time) {
@@ -319,6 +349,7 @@ func fill(s *store.Store, now time.Time) {
 			log.Fatal(err)
 		}
 	}
+	add(store.New{Content: polish, App: "thunderbird", Title: "Spotkanie jutro - Thunderbird"})
 	for i := 0; i < 30; i++ {
 		add(store.New{Content: fmt.Sprintf("older entry %d, one of many", i), App: "firefox", Title: "Mozilla Firefox"})
 	}

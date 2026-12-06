@@ -29,9 +29,12 @@ type shownText struct {
 	raw     []Line // as Highlight gives them
 	code    bool
 	columns int
-	lines   []Line // code: raw, wrapped at so many columns
-	told    string // the translation under it, as popup.Translation gave it
-	extra   []Line // and its lines: an empty one, the way, the translation
+	lines   []Line    // code: raw, wrapped at so many columns
+	told    string    // the translation beside it, as popup.Translation gave it
+	sides   bool      // it has one: the text on the left, the translation on the right
+	heads   [2]string // the language over each side, where nuts said it
+	extra   []Line    // the translation's lines, or the note why there is none
+	noted   bool      // extra is a note
 
 	fitFor image.Point // the room the text was measured for
 	fit    image.Point // the room it wants of that
@@ -42,13 +45,18 @@ type shownText struct {
 const previewLeast = unit.Dp(600)
 
 // Writing makes the preview's window no wider than this, where its lines are
-// still good to read; a longer line wraps. Code takes the width it has.
+// still good to read; a longer line wraps. Code takes the width it has. A
+// text beside its translation has this for each side.
 const previewProse = unit.Dp(880)
+
+// sideGap is the room between a text and its translation.
+const sideGap = unit.Dp(24)
 
 // preview shows the selected entry whole: a text with its syntax coloured, a
 // picture at its full size, or as large as fits. A secret picture is not
 // shown until Shift+V shows it. While translation is on, a text has its
-// translation under it.
+// translation beside it: the text on the left, the translation on the right,
+// each under its language, line beside line, each side wrapping on its own.
 //
 // It also says how large the window should be for what it shows, as
 // PanelWant: a short line wants a small window.
@@ -96,7 +104,6 @@ func (u *UI) preview(gtx C) D {
 		gtx0.Constraints.Min = image.Point{}
 		ten := t.label(gtx0, "MMMMMMMMMM", sizeCode, t.Pal.Text, mono, 1)
 		m.Stop()
-		columns := gtx.Constraints.Max.X * 10 / max(1, ten.Size.X)
 		u.bodyRows = max(1, gtx.Constraints.Max.Y/max(1, ten.Size.Y))
 
 		text := u.M.Text(e)
@@ -106,59 +113,95 @@ func (u *UI) preview(gtx C) D {
 			s.raw, s.code = Highlight(text, t.Dark)
 			s.lines = s.raw
 		}
-		if s.code && s.columns != columns {
-			s.lines, s.columns = Wrap(s.raw, columns), columns
-		}
 		tr, translated := u.M.Translation(e)
-		if told := tr.Way + "\x00" + tr.Note + "\x00" + tr.Text; told != s.told || translated != (s.extra != nil) {
-			s.told, s.extra, s.fitFor = told, nil, image.Point{}
+		if told := tr.Way + "\x00" + tr.Note + "\x00" + tr.Text; told != s.told || translated != s.sides {
+			s.told, s.sides, s.fitFor = told, translated, image.Point{}
+			s.heads, s.extra, s.noted = [2]string{}, nil, false
 			if translated {
-				s.extra = translationLines(tr)
+				s.heads, s.extra, s.noted = translationSides(tr)
 			}
+		}
+		gap := gtx.Dp(sideGap)
+		side := gtx.Constraints.Max.X
+		if s.sides {
+			side = max(1, (side-gap)/2)
+		}
+		if columns := side * 10 / max(1, ten.Size.X); s.code && s.columns != columns {
+			s.lines, s.columns = Wrap(s.raw, columns), columns
 		}
 		padding := image.Pt(gtx.Dp(inset.Left+inset.Right), gtx.Dp(inset.Top+inset.Bottom))
 		if within := room.Sub(padding); u.PanelMax != (image.Point{}) {
-			if !s.code {
-				within.X = min(within.X, gtx.Dp(previewProse))
+			if prose := gtx.Dp(previewProse); !s.code && s.sides {
+				within.X = min(within.X, 2*prose+gap)
+			} else if !s.code {
+				within.X = min(within.X, prose)
 			}
 			if s.fitFor != within {
-				s.fitFor, s.fit = within, u.measure(gtx0, e, s, within, ten.Size)
+				s.fitFor, s.fit = within, u.measure(gtx0, e, s, within, ten.Size, gap)
 			}
 			want(s.fit.Add(padding))
 		}
-		return u.body.Layout(gtx, len(s.lines)+len(s.extra), func(gtx C, i int) D {
+		if !s.sides {
+			return u.body.Layout(gtx, len(s.lines), func(gtx C, i int) D {
+				gtx.Constraints.Min = image.Point{}
+				return u.line(gtx, e, s.lines[i], s.code, ten.Size.Y)
+			})
+		}
+		return u.body.Layout(gtx, 1+max(len(s.lines), len(s.extra)), func(gtx C, i int) D {
 			gtx.Constraints.Min = image.Point{}
-			if j := i - len(s.lines); j >= 0 {
-				return u.told(gtx, s.extra[j], j == 1, ten.Size.Y)
-			}
-			return u.line(gtx, e, s.lines[i], s.code, ten.Size.Y)
+			return u.besides(gtx, e, s, i, side, gap, ten.Size.Y)
 		})
 	})
 }
 
-// translationLines are the lines under a text that has a translation: an
-// empty one, the one that says which way it went or why there is none, and
-// the translation.
-func translationLines(tr popup.Shown) []Line {
-	said := tr.Note
-	if tr.Way != "" {
-		said = tr.Way + "      Ctrl+Tab the other way"
+// translationSides is what goes beside a text that has a translation: the
+// language over each side, as nuts named the way it took, with Ctrl+Tab on
+// the right; and the translation's lines, or one that says why there is
+// none (yet).
+func translationSides(tr popup.Shown) (heads [2]string, lines []Line, noted bool) {
+	if from, to, ok := strings.Cut(tr.Way, " → "); ok {
+		heads = [2]string{from + " →", to + "      Ctrl+Tab the other way"}
 	}
-	lines := []Line{{}, {{Text: said}}}
-	if tr.Text != "" {
-		for _, l := range strings.Split(tr.Text, "\n") {
-			lines = append(lines, Line{{Text: strings.TrimRight(l, "\r")}})
-		}
+	if tr.Note != "" {
+		return heads, []Line{{{Text: tr.Note}}}, true
 	}
-	return lines
+	for _, l := range strings.Split(tr.Text, "\n") {
+		lines = append(lines, Line{{Text: strings.TrimRight(l, "\r")}})
+	}
+	return heads, lines, false
 }
 
-// told draws a line under the text: the one that says the way in the
-// muted colour, and the translation as ordinary writing. Nothing in it is
+// besides draws a row of a text beside its translation: the row of the
+// languages first, then a line of the text with the line of the
+// translation that has its place, each wrapped in its side.
+func (u *UI) besides(gtx C, e store.Entry, s *shownText, row, side, gap, height int) D {
+	gtx.Constraints.Max.X = side
+	var left, right D
+	switch r := row - 1; {
+	case row == 0:
+		left = u.told(gtx, Line{{Text: s.heads[0]}}, true, height)
+		stack := op.Offset(image.Pt(side+gap, 0)).Push(gtx.Ops)
+		right = u.told(gtx, Line{{Text: s.heads[1]}}, true, height)
+		stack.Pop()
+	default:
+		if r < len(s.lines) {
+			left = u.line(gtx, e, s.lines[r], s.code, height)
+		}
+		if r < len(s.extra) {
+			stack := op.Offset(image.Pt(side+gap, 0)).Push(gtx.Ops)
+			right = u.told(gtx, s.extra[r], s.noted, height)
+			stack.Pop()
+		}
+	}
+	return D{Size: image.Pt(side+gap+right.Size.X, max(left.Size.Y, right.Size.Y, height))}
+}
+
+// told draws a line of the translation's side: the languages and a note in
+// the muted colour, the translation as ordinary writing. Nothing in it is
 // marked: the search does not look into a translation.
-func (u *UI) told(gtx C, l Line, way bool, height int) D {
+func (u *UI) told(gtx C, l Line, muted bool, height int) D {
 	c := u.Theme.Pal.Text
-	if way {
+	if muted {
 		c = u.Theme.Pal.Muted
 	}
 	d := u.Theme.marked(gtx, spanText(l), sizeText, c, face, 0, nil)
@@ -204,7 +247,10 @@ func (u *UI) line(gtx C, e store.Entry, l Line, code bool, height int) D {
 // widest line, as high as its lines. Lines are laid out as they will be
 // drawn, down to the last that the room has place for; of those below, the
 // one with the most letters is.
-func (u *UI) measure(gtx C, e store.Entry, s *shownText, room image.Point, ten image.Point) image.Point {
+func (u *UI) measure(gtx C, e store.Entry, s *shownText, room image.Point, ten image.Point, gap int) image.Point {
+	if s.sides {
+		return u.measureSides(gtx, e, s, room, ten, gap)
+	}
 	lines := s.raw
 	if s.code {
 		lines = Wrap(s.raw, room.X*10/max(1, ten.X))
@@ -231,11 +277,38 @@ func (u *UI) measure(gtx C, e store.Entry, s *shownText, room image.Point, ten i
 		// As many columns as the longest line has, whatever the rounding.
 		size.X = max(size.X, (letters*ten.X+9)/10)
 	}
-	for j := 0; j < len(s.extra) && size.Y < room.Y; j++ {
-		d := u.told(gtx, s.extra[j], j == 1, ten.Y)
-		size.X, size.Y = max(size.X, d.Size.X), size.Y+d.Size.Y
-	}
 	return image.Pt(min(size.X+2, room.X), min(size.Y, room.Y))
+}
+
+// measureSides is measure for a text beside its translation: two sides as
+// wide as the wider one wants, the rows as high as they are drawn.
+func (u *UI) measureSides(gtx C, e store.Entry, s *shownText, room image.Point, ten image.Point, gap int) image.Point {
+	side := max(1, (room.X-gap)/2)
+	lines := s.raw
+	if s.code {
+		lines = Wrap(s.raw, side*10/max(1, ten.X))
+	}
+	m := op.Record(gtx.Ops)
+	defer m.Stop()
+	gtx.Constraints = layout.Constraints{Max: image.Pt(side, 1<<20)}
+	widest, height := 0, 0
+	for _, h := range s.heads {
+		d := u.told(gtx, Line{{Text: h}}, true, ten.Y)
+		widest, height = max(widest, d.Size.X), max(height, d.Size.Y)
+	}
+	for r := 0; r < max(len(lines), len(s.extra)) && height < room.Y; r++ {
+		row := ten.Y
+		if r < len(lines) {
+			d := u.line(gtx, e, lines[r], s.code, ten.Y)
+			widest, row = max(widest, d.Size.X), max(row, d.Size.Y)
+		}
+		if r < len(s.extra) {
+			d := u.told(gtx, s.extra[r], s.noted, ten.Y)
+			widest, row = max(widest, d.Size.X), max(row, d.Size.Y)
+		}
+		height += row
+	}
+	return image.Pt(min(2*(widest+2)+gap, room.X), min(height, room.Y))
 }
 
 func spanText(l Line) string {
