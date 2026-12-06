@@ -56,6 +56,7 @@ type daemon struct {
 	focused bool            // the popup has the keyboard
 	pasting bool            // an entry is on its way into the window the popup was called from
 	reads   map[int64]asked // the pictures that are being read for Shift+Enter
+	waits   int             // counts the times Shift+Enter waited for a translation: the last of them pastes
 	target  uintptr         // the window the popup was called from: where Enter pastes
 	lost    time.Time       // when the popup went away because another window was clicked
 	asked   time.Time       // when the popup was first asked for, to say how long its window took
@@ -130,7 +131,8 @@ func run(home string, s *store.Store) error {
 	d.unread <- struct{}{}
 	d.moves.wake = make(chan struct{}, 1)
 	go d.moves.run()
-	d.model = &popup.Model{Store: s, Now: time.Now, Columns: state.View == "columns", Persona: state.Persona, Active: cfg.Active}
+	d.model = &popup.Model{Store: s, Now: time.Now, Columns: state.View == "columns", Persona: state.Persona, Active: cfg.Active, Pair: state.Translate}
+	d.model.Arrived = func() { d.redraw() }
 	d.model.Setup = &popup.Setup{
 		Config:       func() app.Config { return app.LoadConfig(home) },
 		Save:         d.configure,
@@ -176,7 +178,7 @@ func run(home string, s *store.Store) error {
 	} else {
 		d.desk.Hotkey = hotkey
 	}
-	d.desk.SetTray(tip(cfg.Active, false), false)
+	d.setTray()
 	return d.desk.Run()
 }
 
@@ -214,7 +216,7 @@ func (d *daemon) configure(c app.Config) error {
 	if err := app.SaveConfig(d.home, c); err != nil {
 		return err
 	}
-	d.desk.SetTray(tip(app.LoadConfig(d.home).Active, d.paused.Load()), d.paused.Load())
+	d.setTray()
 	if c.Hotkey != before.Hotkey {
 		d.desk.SetHotkey(hotkey, func(err error) {
 			if err == nil {
@@ -282,6 +284,7 @@ func (d *daemon) call(settings bool) {
 	dark := platform.DarkMode()
 	d.theme.SetDark(dark)
 	d.model.Active = cfg.Active
+	d.model.Translator = nutsTranslator()
 	d.model.Open(cfg.Personas)
 	d.ui.Opened()
 	if settings {

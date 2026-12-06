@@ -1,0 +1,323 @@
+package popup
+
+import (
+	"errors"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/wjk22/neo-clipboard/internal/store"
+)
+
+// fakeNuts is nuts as the tests have it: Polish goes into English, anything
+// else into Polish, and what it was given is noted, to see what never went
+// to it.
+type fakeNuts struct {
+	mu    sync.Mutex
+	given []string // "how|text"
+	fail  error
+}
+
+func (f *fakeNuts) translate(how, text string) (string, Way, error) {
+	f.mu.Lock()
+	f.given = append(f.given, how+"|"+text)
+	fail := f.fail
+	f.mu.Unlock()
+	if fail != nil {
+		return "", Way{}, fail
+	}
+	from, to := "en", "pl"
+	switch {
+	case strings.Contains(how, "-"):
+		from, to, _ = strings.Cut(how, "-")
+	case strings.ContainsAny(text, "ńś") || text == "hotel":
+		from, to = "pl", "en"
+	}
+	return "[" + to + "] " + text, Way{from, to}, nil
+}
+
+func (f *fakeNuts) asked() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.given)
+}
+
+// arrive waits until the selected entry's translation is no longer on its
+// way, and gives it.
+func arrive(t *testing.T, m *Model) Shown {
+	t.Helper()
+	e, _ := m.Current()
+	for range 500 {
+		if got, _ := m.Translation(e); !strings.HasPrefix(got.Note, "Translating") {
+			return got
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	t.Fatal("the translation never came")
+	return Shown{}
+}
+
+func TestParsePair(t *testing.T) {
+	for in, want := range map[string]string{
+		"en-pl":       "en:pl",
+		"de-pl":       "de:pl",
+		"en:pt-br":    "en:pt-BR",
+		"zh-hant:en":  "zh-Hant:en",
+		"en-pt-br":    "",
+		"en":          "",
+		"en-en":       "",
+		"english-pl":  "",
+		"off-pl:x":    "",
+		"e1-pl":       "",
+		"":            "",
+		"en:pl:de":    "",
+		"pt-br:pt-pt": "pt-BR:pt-PT",
+	} {
+		got, err := ParsePair(in)
+		if got != want || (err == nil) != (want != "") {
+			t.Errorf("ParsePair(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	if got := ShowPair("en:pt-BR"); got != "en⇄pt-BR" {
+		t.Errorf("shown as %q", got)
+	}
+}
+
+// Without nuts there is no /nuts: it is searched for like any word, Enter
+// on it is a paste, and the help says nothing of it.
+func TestNoNutsNoTrace(t *testing.T) {
+	m, s := open(t)
+	add(t, s, store.New{Content: "Dzień dobry"})
+	m.Open(nil)
+	m.SetQuery("/nuts en-pl")
+	if m.RunNuts() || m.Translating() || m.Pair != "" || m.NutsHint() != "" || len(m.Entries) != 0 {
+		t.Errorf("without nuts /nuts did something: pair %q, hint %q, %d entries", m.Pair, m.NutsHint(), len(m.Entries))
+	}
+	m.Pair = "en:pl" // remembered from a computer that had it
+	m.SetQuery("")
+	e, _ := m.Current()
+	if _, ok := m.Translation(e); ok || m.Translates(e) {
+		t.Error("an entry has a translation without nuts")
+	}
+	m.Mode = Preview
+	m.Flip()
+	keys, search := m.Help()
+	if !reflect.DeepEqual(keys, HelpKeys) || !reflect.DeepEqual(search, HelpSearch) {
+		t.Error("the help changed without nuts")
+	}
+	for _, line := range append(keys, search...) {
+		if strings.Contains(line[0]+line[1], "nuts") || strings.Contains(line[0], "Ctrl+Tab") {
+			t.Errorf("the help names %q without nuts", line)
+		}
+	}
+}
+
+func TestNutsOnAndOff(t *testing.T) {
+	m, s := open(t)
+	nuts := &fakeNuts{}
+	m.Translator = nuts.translate
+	add(t, s, store.New{Content: "Good morning"})
+	m.Open(nil)
+
+	m.SetQuery("/nuts")
+	if !strings.Contains(m.NutsHint(), "/nuts en-pl") || len(m.Entries) != 1 {
+		t.Errorf("/nuts alone: hint %q, %d entries", m.NutsHint(), len(m.Entries))
+	}
+	m.SetQuery("/nuts en-p")
+	if len(m.Entries) != 1 {
+		t.Error("/nuts and its languages were searched for")
+	}
+	if m.RunNuts(); m.Pair != "" || m.Note == "" || m.Query != "/nuts en-p" {
+		t.Errorf("a wrong pair: pair %q, note %q, query %q", m.Pair, m.Note, m.Query)
+	}
+	m.SetQuery("/nuts en-pl")
+	if m.NutsHint() != "Enter translates en⇄pl" {
+		t.Errorf("hint %q", m.NutsHint())
+	}
+	if !m.RunNuts() || m.Pair != "en:pl" || !m.Translating() || m.Query != "" || !strings.Contains(m.Done, "en⇄pl") {
+		t.Fatalf("on: pair %q, query %q, done %q", m.Pair, m.Query, m.Done)
+	}
+	if len(nuts.asked()) != 0 {
+		t.Error("turning it on translated something")
+	}
+	// Esc doesn't turn it off, nor does the popup going away.
+	m.Mode = Preview
+	m.Escape()
+	m.Escape()
+	m.Open(nil)
+	if m.Pair != "en:pl" {
+		t.Error("Esc or a new use of the popup turned translation off")
+	}
+	m.SetQuery("/nuts off")
+	if m.NutsHint() != "Enter turns translation off" {
+		t.Errorf("hint %q", m.NutsHint())
+	}
+	if !m.RunNuts() || m.Pair != "" || m.Translating() || m.Query != "" {
+		t.Errorf("off: pair %q, query %q", m.Pair, m.Query)
+	}
+	m.SetQuery("good")
+	if m.RunNuts() {
+		t.Error("Enter on a search ran /nuts")
+	}
+}
+
+func TestTheSelectedTextIsTranslated(t *testing.T) {
+	m, s := open(t)
+	nuts := &fakeNuts{}
+	m.Translator, m.Pair = nuts.translate, "en:pl"
+	arrived := make(chan struct{}, 10)
+	m.Arrived = func() { arrived <- struct{}{} }
+	add(t, s, store.New{Content: "Good morning"})                                      // 1
+	add(t, s, store.New{Content: "Dzień dobry"})                                       // 2
+	add(t, s, store.New{Content: "a password", Secret: true})                          // 3
+	add(t, s, store.New{Content: "ghp_" + "16C7e42F292c6912E7710c838347Ae178B4a"})     // 4
+	add(t, s, store.New{Content: "https://example.com/"})                              // 5
+	add(t, s, store.New{Kind: store.Picture, PNG: []byte("png"), Width: 2, Height: 2}) // 6
+	add(t, s, store.New{Kind: store.File, Content: "C:\\a.txt"})                       // 7
+	tagged := add(t, s, store.New{Content: "my pin"})                                  // 8
+	if _, err := s.Retag(tagged.ID, []string{store.SecretTag}, nil); err != nil {
+		t.Fatal(err)
+	}
+	m.Open(nil)
+	m.Mode = Preview
+
+	// What is asked for is translated, once: the preview asks for the
+	// selected entry alone.
+	m.Select(slices.IndexFunc(m.Entries, func(e store.Entry) bool { return e.ID == 2 }))
+	if got := arrive(t, m); got.Way != "pl → en" || got.Text != "[en] Dzień dobry" {
+		t.Errorf("Polish: %+v", got)
+	}
+	m.Select(slices.IndexFunc(m.Entries, func(e store.Entry) bool { return e.ID == 1 }))
+	if got := arrive(t, m); got.Way != "en → pl" || got.Text != "[pl] Good morning" {
+		t.Errorf("English: %+v", got)
+	}
+	m.Translation(m.Entries[m.Selected])
+	if got := nuts.asked(); !reflect.DeepEqual(got, []string{"en:pl|Dzień dobry", "en:pl|Good morning"}) {
+		t.Errorf("nuts was given %q", got)
+	}
+	select {
+	case <-arrived:
+	default:
+		t.Error("the popup was not told that a translation came")
+	}
+
+	// A secret is never given to nuts, a picture, files and a link have no
+	// translation.
+	for _, e := range m.Entries {
+		got, ok := m.Translation(e)
+		switch e.ID {
+		case 3, 4, 8:
+			if !ok || got.Note != "A secret is not translated." || got.Text != "" {
+				t.Errorf("secret %d: %+v", e.ID, got)
+			}
+			if _, wait, err := m.Other(e); wait != nil || !errors.As(err, new(TranslateError)) {
+				t.Errorf("Shift+Enter on secret %d: %v", e.ID, err)
+			}
+		case 5, 6, 7:
+			if ok || m.Translates(e) {
+				t.Errorf("entry %d of type %s has a translation", e.ID, e.Kind)
+			}
+		}
+	}
+	for _, id := range []int64{3, 4, 8} {
+		m.Select(slices.IndexFunc(m.Entries, func(e store.Entry) bool { return e.ID == id }))
+		m.Command('V') // shown for real it is still a secret
+		m.Flip()
+		m.Translation(m.Entries[m.Selected])
+	}
+	for _, given := range nuts.asked() {
+		if strings.Contains(given, "password") || strings.Contains(given, "ghp_") || strings.Contains(given, "my pin") {
+			t.Errorf("a secret went to nuts: %q", given)
+		}
+	}
+	if n := len(nuts.asked()); n != 2 {
+		t.Errorf("nuts was asked %d times", n)
+	}
+
+	// Shift+Enter: the translation, the way it is shown.
+	m.Select(slices.IndexFunc(m.Entries, func(e store.Entry) bool { return e.ID == 2 }))
+	if text, wait, err := m.Other(m.Entries[m.Selected]); text != "[en] Dzień dobry" || wait != nil || err != nil {
+		t.Errorf("Shift+Enter: %q, %v", text, err)
+	}
+
+	// Another pair: what was translated before is translated anew.
+	m.Pair = "de:pl"
+	m.Translation(m.Entries[m.Selected])
+	arrive(t, m)
+	if got := nuts.asked(); got[len(got)-1] != "de:pl|Dzień dobry" {
+		t.Errorf("after another pair nuts was given %q", got[len(got)-1])
+	}
+}
+
+func TestCtrlTabFlips(t *testing.T) {
+	m, s := open(t)
+	nuts := &fakeNuts{}
+	m.Translator, m.Pair = nuts.translate, "en:pl"
+	add(t, s, store.New{Content: "hotel"}) // the same word in both: nuts takes it for Polish
+	m.Open(nil)
+	m.Mode = Preview
+	m.Translation(m.Entries[0])
+	if got := arrive(t, m); got.Way != "pl → en" {
+		t.Fatalf("guessed %+v", got)
+	}
+	m.Flip()
+	if got := arrive(t, m); got.Way != "en → pl" || got.Text != "[pl] hotel" {
+		t.Errorf("flipped: %+v", got)
+	}
+	if text, _, _ := m.Other(m.Entries[0]); text != "[pl] hotel" {
+		t.Errorf("Shift+Enter after Ctrl+Tab: %q", text)
+	}
+	m.Flip()
+	if got := arrive(t, m); got.Way != "pl → en" {
+		t.Errorf("flipped back: %+v", got)
+	}
+	if got := nuts.asked(); !reflect.DeepEqual(got, []string{"en:pl|hotel", "en-pl|hotel", "pl-en|hotel"}) {
+		t.Errorf("nuts was given %q", got)
+	}
+	if m.Pair != "en:pl" {
+		t.Error("Ctrl+Tab changed the pair")
+	}
+
+	// Where nuts could not say, Ctrl+Tab goes from the first language into
+	// the second.
+	m2, s2 := open(t)
+	failing := &fakeNuts{fail: errors.New("detection failed")}
+	m2.Translator, m2.Pair = failing.translate, "de:pl"
+	add(t, s2, store.New{Content: "ok"})
+	m2.Open(nil)
+	m2.Mode = Preview
+	m2.Translation(m2.Entries[0])
+	if got := arrive(t, m2); got.Note != "Not translated: detection failed" {
+		t.Errorf("failed: %+v", got)
+	}
+	if _, _, err := m2.Other(m2.Entries[0]); err == nil || err.Error() != "Not translated: detection failed" {
+		t.Errorf("Shift+Enter on a failed one: %v", err)
+	}
+	m2.Flip()
+	arrive(t, m2)
+	if got := failing.asked(); got[len(got)-1] != "de-pl|ok" {
+		t.Errorf("nuts was given %q", got)
+	}
+}
+
+func TestHelpWithNuts(t *testing.T) {
+	m, _ := open(t)
+	m.Translator = (&fakeNuts{}).translate
+	keys, search := m.Help()
+	var all []string
+	for _, l := range append(keys, search...) {
+		all = append(all, l[0]+" "+l[1])
+	}
+	text := strings.Join(all, "\n")
+	for _, want := range []string{"Ctrl+Tab", "/nuts en-pl", "translation"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the help with nuts lacks %q", want)
+		}
+	}
+	if len(keys) != len(HelpKeys)+1 || len(search) != len(HelpSearch)+1 {
+		t.Error("the help lost a line")
+	}
+}

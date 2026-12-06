@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"runtime"
 	"slices"
 	"time"
 
@@ -20,13 +21,53 @@ import (
 // the copies, has the pictures read, keeps the tray icon's menu, and works
 // out what Enter pastes. The windows are in a file of each system.
 
-// tip is what the tray icon says when pointed at.
-func tip(persona string, paused bool) string {
+// tip is what the tray icon says when pointed at: the persona new copies
+// are for, that recording is paused, and with nuts installed whether it
+// translates.
+func tip(persona string, paused bool, translate string) string {
 	t := "nclip · " + persona
 	if paused {
 		t += " · paused"
 	}
+	if translate != "" {
+		t += " · " + translate
+	}
 	return t
+}
+
+// setTray has the tray icon say what tip says, as things are now. It may be
+// called from anywhere, d.mu held or not.
+func (d *daemon) setTray() {
+	paused := d.paused.Load()
+	d.desk.SetTray(tip(app.LoadConfig(d.home).Active, paused, translating(app.LoadState(d.home).Translate)), paused)
+}
+
+// translating is what the tray says about translation: "Translate: en⇄pl"
+// or "Translate: off"; nothing where nuts is not installed. On a Mac nclip
+// does not translate yet.
+func translating(pair string) string {
+	switch {
+	case nutsProgram() == "":
+		return ""
+	case runtime.GOOS == "darwin":
+		return "Translate: not available on a Mac yet"
+	case pair == "":
+		return "Translate: off"
+	}
+	return "Translate: " + popup.ShowPair(pair)
+}
+
+// nutsTranslator is nuts for the popup, where it is installed and nclip
+// translates; nil elsewhere. It is looked for every time the popup comes
+// up: nuts may have been installed or removed meanwhile.
+func nutsTranslator() popup.Translator {
+	if runtime.GOOS == "darwin" {
+		return nil
+	}
+	if program := nutsProgram(); program != "" {
+		return translator(program)
+	}
+	return nil
 }
 
 // copied records a copy. It reports whether the copy may stay on the
@@ -161,20 +202,24 @@ func (d *daemon) show(path string) error {
 	return platform.OpenFolder(path)
 }
 
-// menu is the tray icon's menu: the personas, Settings, Pause and Quit.
+// menu is the tray icon's menu: the personas, whether it translates where
+// nuts is installed, Settings, Pause and Quit. The line about translation
+// only says so: /nuts in the popup turns it on and off.
 func (d *daemon) menu() []platform.Item {
 	cfg := app.LoadConfig(d.home)
 	var items []platform.Item
 	for _, p := range cfg.Personas {
 		items = append(items, platform.Item{Text: p, Checked: p == cfg.Active, Choice: true, Do: func() { d.choose(p) }})
 	}
+	items = append(items, platform.Item{Line: true})
+	if says := translating(app.LoadState(d.home).Translate); says != "" {
+		items = append(items, platform.Item{Text: says})
+	}
 	return append(items,
-		platform.Item{Line: true},
 		platform.Item{Text: "Settings…", Do: func() { d.call(true) }},
 		platform.Item{Text: "Pause", Checked: d.paused.Load(), Do: func() {
-			paused := !d.paused.Load()
-			d.paused.Store(paused)
-			d.desk.SetTray(tip(app.LoadConfig(d.home).Active, paused), paused)
+			d.paused.Store(!d.paused.Load())
+			d.setTray()
 			d.redraw()
 		}},
 		platform.Item{Text: "Quit", Do: d.desk.Quit},
@@ -191,37 +236,37 @@ func (d *daemon) choose(persona string) {
 	d.model.SetActive(persona)
 	d.save()
 	d.mu.Unlock()
-	d.desk.SetTray(tip(persona, d.paused.Load()), d.paused.Load())
+	d.setTray()
 	d.redraw()
 }
 
 func (d *daemon) redraw() { d.ui.Invalidate() }
 
-// save remembers the popup's view and persona and where its panel was
-// left; d.mu is held.
+// save remembers the popup's view and persona, where its panel was left,
+// and the languages it translates between; d.mu is held.
 func (d *daemon) save() {
 	view := "plain"
 	if d.model.Columns {
 		view = "columns"
 	}
 	state := app.LoadState(d.home) // what else is remembered there stays
-	state.View, state.Persona = view, d.model.Persona
+	state.View, state.Persona, state.Translate = view, d.model.Persona, d.model.Pair
 	state.Preview = app.Place{Moved: d.place.Moved, DX: d.place.Offset.X, DY: d.place.Offset.Y, Width: d.place.Size.X, Height: d.place.Size.Y}
 	if err := app.SaveState(d.home, state); err != nil {
 		log.Print("the popup's view was not remembered: ", err)
 	}
 }
 
-// remember is called by the popup when its view or its persona changed;
-// d.mu is held.
+// remember is called by the popup when its view, its persona or what it
+// translates changed; d.mu is held.
 func (d *daemon) remember() {
 	d.save()
 	if active := d.model.Active; active != "" && active != app.LoadConfig(d.home).Active {
 		if err := app.SetActive(d.home, active); err != nil {
 			log.Print("the persona was not changed: ", err)
 		}
-		d.desk.SetTray(tip(active, d.paused.Load()), d.paused.Load())
 	}
+	d.setTray()
 }
 
 // toggle brings the popup up, or takes it away if it is up: the hotkey was
@@ -242,6 +287,11 @@ func (d *daemon) noted(now []store.Entry) {
 // clipboard is no longer what was put there, nothing is typed. What goes
 // there are the entries as the history has them now; see onto and clips.
 //
+// While the popup translates, Shift+Enter pastes a text's translation. One
+// that nuts is still at is waited for, and pasted if the popup is still
+// where it was, as with a picture's text below; the last Shift+Enter is the
+// one that counts.
+//
 // A picture whose text is asked for and that was not looked at yet is read
 // right now, and the paste is done when that is done, if the popup is still
 // where it was then: the same search, the same entries selected and marked,
@@ -251,12 +301,33 @@ func (d *daemon) paste(ids []int64, form popup.Form) {
 	if !d.shown || d.pasting {
 		return
 	}
-	now, out, err := clips(d.store, ids, form)
+	var other func(store.Entry) (string, bool, error)
+	if form == popup.PlainText && d.model.Translating() {
+		other = func(e store.Entry) (string, bool, error) {
+			if !d.model.Translates(e) {
+				return "", false, nil
+			}
+			text, wait, err := d.model.Other(e)
+			if wait != nil {
+				return "", true, pendingError{wait}
+			}
+			return text, true, err
+		}
+	}
+	now, out, err := clips(d.store, ids, form, other)
 	d.noted(now)
 	var unread unreadError
+	var pending pendingError
+	var untranslated popup.TranslateError
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		d.model.Note = "This entry is no longer in the history."
+	case errors.As(err, &untranslated):
+		d.model.Note = untranslated.Note
+	case errors.As(err, &pending):
+		d.model.Note = translatingNote
+		d.waits++
+		go d.translateThenPaste(pending.wait, d.waits, asked{d.uses, d.model.Spot()}, ids, form)
 	case errors.As(err, &unread):
 		d.model.Note = readingNote
 		_, running := d.reads[unread.id]
@@ -281,6 +352,36 @@ func (d *daemon) paste(ids []int64, form popup.Form) {
 // readingNote is what the last row says while a picture is read for its
 // text to be pasted.
 const readingNote = "Reading the picture's text …"
+
+// translatingNote is what the last row says while Shift+Enter waits for nuts.
+const translatingNote = "Translating …"
+
+// pendingError: the translation that Shift+Enter is to paste is not there
+// yet. wait is closed when it is.
+type pendingError struct{ wait <-chan struct{} }
+
+func (pendingError) Error() string { return "the translation is not there yet" }
+
+// translateThenPaste waits for a translation, and then does the paste that
+// waited for it: if it is still the last that waited, and the popup still
+// where it was.
+func (d *daemon) translateThenPaste(wait <-chan struct{}, n int, was asked, ids []int64, form popup.Form) {
+	<-wait
+	d.mu.Lock()
+	defer d.redraw() // after the lock is let go
+	defer d.mu.Unlock()
+	if n != d.waits {
+		return // another Shift+Enter came, and pastes
+	}
+	if !d.shown || d.uses != was.uses || d.model.Spot() != was.spot {
+		if d.model.Note == translatingNote {
+			d.model.Note = ""
+		}
+		return
+	}
+	d.model.Note = ""
+	d.paste(ids, form)
+}
 
 // asked is where the popup was when the text of a picture that is still
 // being read was last asked for.

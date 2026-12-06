@@ -207,28 +207,28 @@ func TestWhatGoesOntoTheClipboard(t *testing.T) {
 	files := add(store.New{Kind: store.File, Content: "C:\\a.txt\nC:\\b.txt"})
 	shot := add(store.New{Kind: store.Picture, PNG: []byte("a login"), Width: 8, Height: 8})
 
-	if _, clip, err := onto(s, note.ID, popup.Whole); err != nil || clip.Text != "a note" || clip.Private {
+	if _, clip, err := onto(s, note.ID, popup.Whole, nil); err != nil || clip.Text != "a note" || clip.Private {
 		t.Errorf("a text: %+v %v", clip, err)
 	}
-	if _, clip, err := onto(s, note.ID, popup.PlainText); err != nil || clip.Text != "a note" || clip.Private {
+	if _, clip, err := onto(s, note.ID, popup.PlainText, nil); err != nil || clip.Text != "a note" || clip.Private {
 		t.Errorf("a text with Shift: %+v %v", clip, err)
 	}
-	if _, clip, err := onto(s, note.ID, popup.Whole); clip.HTML != nil || clip.RTF != nil {
+	if _, clip, err := onto(s, note.ID, popup.Whole, nil); clip.HTML != nil || clip.RTF != nil {
 		t.Errorf("a plain text has other forms: %+v %v", clip, err)
 	}
 	// A piece of a table goes back with its HTML and RTF on Enter, and as
 	// its plain text alone on Shift+Enter.
 	table := add(store.New{Content: "a\tb", HTML: []byte("<table>"), RTF: []byte(`{\rtf1}`)})
-	if _, clip, err := onto(s, table.ID, popup.Whole); err != nil || clip.Text != "a\tb" || string(clip.HTML) != "<table>" || string(clip.RTF) != `{\rtf1}` || clip.Private {
+	if _, clip, err := onto(s, table.ID, popup.Whole, nil); err != nil || clip.Text != "a\tb" || string(clip.HTML) != "<table>" || string(clip.RTF) != `{\rtf1}` || clip.Private {
 		t.Errorf("a table: %+v %v", clip, err)
 	}
-	if _, clip, err := onto(s, table.ID, popup.PlainText); err != nil || clip.Text != "a\tb" || clip.HTML != nil || clip.RTF != nil {
+	if _, clip, err := onto(s, table.ID, popup.PlainText, nil); err != nil || clip.Text != "a\tb" || clip.HTML != nil || clip.RTF != nil {
 		t.Errorf("a table with Shift: %+v %v", clip, err)
 	}
-	if _, clip, err := onto(s, token.ID, popup.Whole); err != nil || !clip.Private || !strings.HasPrefix(clip.Text, "ghp_") {
+	if _, clip, err := onto(s, token.ID, popup.Whole, nil); err != nil || !clip.Private || !strings.HasPrefix(clip.Text, "ghp_") {
 		t.Errorf("a secret: private %v, %v", clip.Private, err)
 	}
-	if _, clip, err := onto(s, files.ID, popup.Whole); err != nil || len(clip.Files) != 2 || clip.Private {
+	if _, clip, err := onto(s, files.ID, popup.Whole, nil); err != nil || len(clip.Files) != 2 || clip.Private {
 		t.Errorf("files: %+v %v", clip, err)
 	}
 
@@ -236,11 +236,11 @@ func TestWhatGoesOntoTheClipboard(t *testing.T) {
 	// what is written in it, so it goes onto the clipboard as a secret
 	// would, kept out of other clipboard histories.
 	listed, _ := s.Get(shot.ID) // as the popup's list has it
-	if _, clip, err := onto(s, listed.ID, popup.Whole); err != nil || string(clip.PNG) != "a login" || !clip.Private {
+	if _, clip, err := onto(s, listed.ID, popup.Whole, nil); err != nil || string(clip.PNG) != "a login" || !clip.Private {
 		t.Errorf("a picture not read yet: private %v, %v", clip.Private, err)
 	}
 	// Its text was asked for, and there is none yet to give.
-	if e, _, err := onto(s, listed.ID, popup.PlainText); !errors.Is(err, errNoText) || e.Read {
+	if e, _, err := onto(s, listed.ID, popup.PlainText, nil); !errors.Is(err, errNoText) || e.Read {
 		t.Errorf("the text of a picture not read yet: %+v %v", e, err)
 	}
 
@@ -253,11 +253,11 @@ func TestWhatGoesOntoTheClipboard(t *testing.T) {
 	if listed.Secret() || listed.Read {
 		t.Fatal("the list's entry changed by itself")
 	}
-	now, clip, err := onto(s, listed.ID, popup.Whole)
+	now, clip, err := onto(s, listed.ID, popup.Whole, nil)
 	if err != nil || !clip.Private || !now.Secret() || !now.Read || string(clip.PNG) != "a login" {
 		t.Errorf("Enter after the picture became a secret: private %v, entry %+v, %v", clip.Private, now, err)
 	}
-	now, clip, err = onto(s, listed.ID, popup.PlainText)
+	now, clip, err = onto(s, listed.ID, popup.PlainText, nil)
 	if err != nil || !clip.Private || !now.Secret() || clip.Text != "Login"+platform.LineEnd+"password: "+"Sommer2026!x" || clip.PNG != nil {
 		t.Errorf("Shift+Enter after the picture became a secret: private %v, %q, %v", clip.Private, clip.Text, err)
 	}
@@ -265,28 +265,28 @@ func TestWhatGoesOntoTheClipboard(t *testing.T) {
 	// A picture that was read and is no secret is pasted as any other copy.
 	plain := add(store.New{Kind: store.Picture, PNG: []byte("a chart"), Width: 8, Height: 8})
 	s.SetText(plain.ID, "Umsatz\n2026")
-	if _, clip, err := onto(s, plain.ID, popup.Whole); err != nil || clip.Private || string(clip.PNG) != "a chart" {
+	if _, clip, err := onto(s, plain.ID, popup.Whole, nil); err != nil || clip.Private || string(clip.PNG) != "a chart" {
 		t.Errorf("a picture that was read: private %v, %v", clip.Private, err)
 	}
-	if _, clip, err := onto(s, plain.ID, popup.PlainText); err != nil || clip.Private || clip.Text != "Umsatz"+platform.LineEnd+"2026" {
+	if _, clip, err := onto(s, plain.ID, popup.PlainText, nil); err != nil || clip.Private || clip.Text != "Umsatz"+platform.LineEnd+"2026" {
 		t.Errorf("its text: %+v %v", clip, err)
 	}
 	// One in which nothing is written has no text to paste, and says so.
 	empty := add(store.New{Kind: store.Picture, PNG: []byte("a photo"), Width: 8, Height: 8})
 	s.SetText(empty.ID, "")
-	if e, _, err := onto(s, empty.ID, popup.PlainText); !errors.Is(err, errNoText) || !e.Read {
+	if e, _, err := onto(s, empty.ID, popup.PlainText, nil); !errors.Is(err, errNoText) || !e.Read {
 		t.Errorf("the text of a picture without any: %+v %v", e, err)
 	}
 	// An entry someone tagged #secret while the popup was up is one now.
 	if _, err := s.Tag(note.ID, []string{"secret"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, clip, err := onto(s, note.ID, popup.Whole); err != nil || !clip.Private {
+	if _, clip, err := onto(s, note.ID, popup.Whole, nil); err != nil || !clip.Private {
 		t.Errorf("a text tagged meanwhile: private %v, %v", clip.Private, err)
 	}
 	// And one that was deleted meanwhile is not pasted.
 	s.Delete(note.ID)
-	if _, _, err := onto(s, note.ID, popup.Whole); !errors.Is(err, store.ErrNotFound) {
+	if _, _, err := onto(s, note.ID, popup.Whole, nil); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("an entry deleted meanwhile: %v", err)
 	}
 }
@@ -348,62 +348,62 @@ func TestSeveralEntriesOntoTheClipboard(t *testing.T) {
 		return out
 	}
 	// One entry is what onto says of it, its other forms included.
-	if _, got, err := clips(s, []int64{table}, popup.Whole); err != nil || len(got) != 1 || string(got[0].HTML) != "<table>" {
+	if _, got, err := clips(s, []int64{table}, popup.Whole, nil); err != nil || len(got) != 1 || string(got[0].HTML) != "<table>" {
 		t.Errorf("one table: %+v %v", got, err)
 	}
 	// Texts in the order they were marked in are one paste, a line each,
 	// and plain: two tables are not one.
-	now, got, err := clips(s, []int64{table, first, lines, first}, popup.Whole)
+	now, got, err := clips(s, []int64{table, first, lines, first}, popup.Whole, nil)
 	if want := []string{"a\tb" + platform.LineEnd + "first" + platform.LineEnd + "  three\r\n  lines \r\nof it\r\nfirst"}; err != nil || !reflect.DeepEqual(texts(got), want) || got[0].HTML != nil || got[0].Private || len(now) != 4 {
 		t.Errorf("four texts: %q %+v %v", texts(got), got, err)
 	}
 	// With Ctrl+Enter each is on one line, and so are all of them.
-	if _, got, err := clips(s, []int64{lines}, popup.OneLine); err != nil || !reflect.DeepEqual(texts(got), []string{"three lines of it"}) {
+	if _, got, err := clips(s, []int64{lines}, popup.OneLine, nil); err != nil || !reflect.DeepEqual(texts(got), []string{"three lines of it"}) {
 		t.Errorf("three lines on one: %q %v", texts(got), err)
 	}
-	if _, got, err := clips(s, []int64{lines, table, chart, files}, popup.OneLine); err != nil || !reflect.DeepEqual(texts(got), []string{"three lines of it a\tb Umsatz 2026 C:\\a.txt C:\\b.txt"}) {
+	if _, got, err := clips(s, []int64{lines, table, chart, files}, popup.OneLine, nil); err != nil || !reflect.DeepEqual(texts(got), []string{"three lines of it a\tb Umsatz 2026 C:\\a.txt C:\\b.txt"}) {
 		t.Errorf("four entries on one line: %q %v", texts(got), err)
 	}
 	// A secret among them keeps the whole paste out of other histories.
-	if _, got, err := clips(s, []int64{first, token}, popup.Whole); err != nil || len(got) != 1 || !got[0].Private {
+	if _, got, err := clips(s, []int64{first, token}, popup.Whole, nil); err != nil || len(got) != 1 || !got[0].Private {
 		t.Errorf("a text and a secret: %+v %v", got, err)
 	}
 	// Files that follow each other are one paste; a picture is its own.
-	_, got, err = clips(s, []int64{files, more, chart, first, lines, photo, more}, popup.Whole)
+	_, got, err = clips(s, []int64{files, more, chart, first, lines, photo, more}, popup.Whole, nil)
 	want := []string{"files C:\\a.txt C:\\b.txt C:\\c.txt", "picture a chart", "first" + platform.LineEnd + "  three\r\n  lines \r\nof it\r\n", "picture a photo", "files C:\\c.txt"}
 	if err != nil || !reflect.DeepEqual(texts(got), want) {
 		t.Errorf("files, pictures and texts: %q %v", texts(got), err)
 	}
 	// The text of them: a picture's is what is written in it, and one in
 	// which nothing is written is passed over among several.
-	if _, got, err := clips(s, []int64{first, chart, photo, table}, popup.PlainText); err != nil || !reflect.DeepEqual(texts(got), []string{"first" + platform.LineEnd + "Umsatz" + platform.LineEnd + "2026" + platform.LineEnd + "a\tb"}) {
+	if _, got, err := clips(s, []int64{first, chart, photo, table}, popup.PlainText, nil); err != nil || !reflect.DeepEqual(texts(got), []string{"first" + platform.LineEnd + "Umsatz" + platform.LineEnd + "2026" + platform.LineEnd + "a\tb"}) {
 		t.Errorf("the text of four: %q %v", texts(got), err)
 	}
-	if _, _, err := clips(s, []int64{photo}, popup.PlainText); !errors.Is(err, errNoText) {
+	if _, _, err := clips(s, []int64{photo}, popup.PlainText, nil); !errors.Is(err, errNoText) {
 		t.Errorf("the text of a picture without any: %v", err)
 	}
 	// A picture nobody has read yet is read first: until then nothing is
 	// pasted, and it says which one.
 	var wait unreadError
-	if _, got, err := clips(s, []int64{first, unread, table}, popup.PlainText); !errors.As(err, &wait) || wait.id != unread || got != nil {
+	if _, got, err := clips(s, []int64{first, unread, table}, popup.PlainText, nil); !errors.As(err, &wait) || wait.id != unread || got != nil {
 		t.Errorf("the text of a picture not read yet: %+v %v", got, err)
 	}
 	// As a picture it is pasted as a secret would be.
-	if _, got, err := clips(s, []int64{unread}, popup.Whole); err != nil || len(got) != 1 || !got[0].Private {
+	if _, got, err := clips(s, []int64{unread}, popup.Whole, nil); err != nil || len(got) != 1 || !got[0].Private {
 		t.Errorf("a picture not read yet: %+v %v", got, err)
 	}
 	// What was deleted meanwhile is passed over; if nothing is left,
 	// nothing is pasted.
 	s.Delete(first)
-	if _, got, err := clips(s, []int64{first, table}, popup.Whole); err != nil || !reflect.DeepEqual(texts(got), []string{"a\tb"}) || got[0].HTML == nil {
+	if _, got, err := clips(s, []int64{first, table}, popup.Whole, nil); err != nil || !reflect.DeepEqual(texts(got), []string{"a\tb"}) || got[0].HTML == nil {
 		t.Errorf("one of two was deleted: %+v %v", got, err)
 	}
-	if _, _, err := clips(s, []int64{first}, popup.Whole); !errors.Is(err, store.ErrNotFound) {
+	if _, _, err := clips(s, []int64{first}, popup.Whole, nil); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("the one entry was deleted: %v", err)
 	}
 	// What is in the trash can still be pasted from there.
 	s.Trash(table)
-	if _, got, err := clips(s, []int64{table}, popup.Whole); err != nil || len(got) != 1 {
+	if _, got, err := clips(s, []int64{table}, popup.Whole, nil); err != nil || len(got) != 1 {
 		t.Errorf("an entry in the trash: %+v %v", got, err)
 	}
 }

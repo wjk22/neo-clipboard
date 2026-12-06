@@ -57,3 +57,27 @@ func init() {
 		}
 	}
 }
+
+// Help is the help's two columns; with nuts installed, with what
+// translation adds to them.
+func (m *Model) Help() (keys, search [][2]string) {
+	if m.Translator == nil {
+		return HelpKeys, HelpSearch
+	}
+	for _, k := range HelpKeys {
+		keys = append(keys, k)
+		switch k[0] {
+		case "Shift+Enter":
+			keys[len(keys)-1][1] = k[1] + "; with /nuts on, a text's translation"
+		case "Ctrl+Enter":
+			keys = append(keys, [2]string{"Ctrl+Tab", "with /nuts on: translate the entry the other way"})
+		}
+	}
+	for _, s := range HelpSearch {
+		if s[0] == "/trash" {
+			search = append(search, [2]string{"/nuts en-pl", "translate in the preview, both ways, until /nuts off"})
+		}
+		search = append(search, s)
+	}
+	return keys, search
+}

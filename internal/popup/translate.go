@@ -1,0 +1,280 @@
+package popup
+
+import (
+	"errors"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/wjk22/neo-clipboard/internal/store"
+)
+
+// Translation, where nuts, the translator of the n suite, is installed.
+// /nuts en-pl turns it on for two languages, both ways, and /nuts off turns
+// it off; it stays on until then. While it is on, the preview of a text
+// shows the text and under it its translation, and Shift+Enter pastes the
+// translation. nuts decides the way, and Ctrl+Tab translates the entry the
+// other way where it decided wrong. Only the entry that is shown, or pasted,
+// is translated, and the translations are kept in memory, never in the
+// history. A secret is never given to nuts. Where nuts is not installed,
+// the popup knows no /nuts and says nothing of translation.
+
+// Way is the way a text was translated: from a language into another.
+type Way struct{ From, To string }
+
+func (w Way) String() string {
+	if w.From == "" {
+		return ""
+	}
+	return w.From + " → " + w.To
+}
+
+// Translator is nuts: how is what it is given to know the languages by, a
+// pair both ways as "en:pl" or one way as "pl-en". It gives the
+// translation and the way it took, or nuts' own reason why there is none.
+type Translator func(how, text string) (string, Way, error)
+
+// nutsWord turns translation on and off: /nuts en-pl, /nuts off.
+const nutsWord = "/nuts"
+
+// code is a language as BCP-47 writes it, in the lower case the search
+// field has.
+var code = regexp.MustCompile(`^[a-z]{2,3}(-[a-z0-9]{2,8})*$`)
+
+var errPair = errors.New("/nuts takes two languages, as /nuts en-pl, or with regions as /nuts en:pt-br; /nuts off turns it off")
+
+// ParsePair reads the two languages /nuts was given into the pair nuts
+// takes, as "en:pl". Two languages with a hyphen between them, or, where a
+// language has a region or a script, with a colon. The search field has no
+// capitals, so a region gets them back here: pt-br is pt-BR.
+func ParsePair(s string) (string, error) {
+	s = strings.ToLower(s)
+	var a, b string
+	if i := strings.Index(s, ":"); i >= 0 {
+		a, b = s[:i], s[i+1:]
+	} else if parts := strings.Split(s, "-"); len(parts) == 2 {
+		a, b = parts[0], parts[1]
+	}
+	if !code.MatchString(a) || !code.MatchString(b) || a == b {
+		return "", errPair
+	}
+	return canonical(a) + ":" + canonical(b), nil
+}
+
+// canonical is a language in the letters BCP-47 writes it with: the region
+// in capitals, the script with one.
+func canonical(code string) string {
+	parts := strings.Split(code, "-")
+	for i := 1; i < len(parts); i++ {
+		switch p := parts[i]; len(p) {
+		case 2:
+			parts[i] = strings.ToUpper(p)
+		case 4:
+			parts[i] = strings.ToUpper(p[:1]) + p[1:]
+		}
+	}
+	return strings.Join(parts, "-")
+}
+
+// ShowPair is a pair as people see it: en⇄pl.
+func ShowPair(pair string) string { return strings.Replace(pair, ":", "⇄", 1) }
+
+// Translating reports whether translation is on, and nuts there.
+func (m *Model) Translating() bool { return m.Translator != nil && m.Pair != "" }
+
+// Translates reports whether an entry has a translation while translation
+// is on: a text has, and a secret one says why not. A picture, files and a
+// link have none.
+func (m *Model) Translates(e store.Entry) bool {
+	return m.Translating() && (e.Kind == store.Text || e.Kind == store.Secret)
+}
+
+// translations are the texts nuts translated while translation is on, and
+// the way Ctrl+Tab asked for an entry. They are the model's, under its lock;
+// a version is written by the run of nuts and read once ready is closed.
+type translations struct {
+	pair string // the pair they are for
+	got  map[versionKey]*version
+	ways map[int64]Way
+}
+
+type versionKey struct {
+	id  int64
+	how string
+}
+
+type version struct {
+	ready chan struct{}
+	text  string
+	way   Way
+	err   error
+}
+
+// version is an entry's translation, the way it is to go: the one that is
+// there, or one that nuts is asked for now.
+func (m *Model) version(e store.Entry) *version {
+	t := &m.translations
+	if t.pair != m.Pair || t.got == nil {
+		*t = translations{pair: m.Pair, got: map[versionKey]*version{}, ways: map[int64]Way{}}
+	}
+	how, one := m.Pair, t.ways[e.ID]
+	if one.From != "" {
+		how = one.From + "-" + one.To
+	}
+	k := versionKey{e.ID, how}
+	if v := t.got[k]; v != nil {
+		return v
+	}
+	v := &version{ready: make(chan struct{})}
+	t.got[k] = v
+	run, arrived, text := m.Translator, m.Arrived, e.Content
+	go func() {
+		v.text, v.way, v.err = run(how, text)
+		if v.err == nil && v.way.From == "" {
+			v.way = one // nuts names the way it took; one way, it is the one asked for
+		}
+		close(v.ready)
+		if arrived != nil {
+			arrived()
+		}
+	}()
+	return v
+}
+
+// Shown is an entry's translation as the preview shows it under the text:
+// the way and the translation, or a note why there is none (yet).
+type Shown struct {
+	Way, Text, Note string
+}
+
+// Translation is what the preview shows under an entry; nothing where it
+// has no translation. It asks nuts for one that is not there.
+func (m *Model) Translation(e store.Entry) (Shown, bool) {
+	if !m.Translates(e) {
+		return Shown{}, false
+	}
+	if e.Secret() {
+		return Shown{Note: "A secret is not translated."}, true
+	}
+	v := m.version(e)
+	select {
+	case <-v.ready:
+	default:
+		return Shown{Note: "Translating " + ShowPair(m.Pair) + " …"}, true
+	}
+	if v.err != nil {
+		return Shown{Note: "Not translated: " + v.err.Error()}, true
+	}
+	return Shown{Way: v.way.String(), Text: v.text}, true
+}
+
+// TranslateError is why Shift+Enter has no translation to paste: words for
+// the popup's last row.
+type TranslateError struct{ Note string }
+
+func (e TranslateError) Error() string { return e.Note }
+
+// Other is what Shift+Enter pastes of a text while translation is on: its
+// translation, the way the preview shows it. Where nuts is still at it,
+// wait is closed when it is done.
+func (m *Model) Other(e store.Entry) (text string, wait <-chan struct{}, err error) {
+	if e.Secret() {
+		return "", nil, TranslateError{"A secret is not translated; Enter pastes it as it is."}
+	}
+	v := m.version(e)
+	select {
+	case <-v.ready:
+	default:
+		return "", v.ready, nil
+	}
+	if v.err != nil {
+		return "", nil, TranslateError{"Not translated: " + v.err.Error()}
+	}
+	return v.text, nil, nil
+}
+
+// Flip is Ctrl+Tab: the selected text is translated the other way than it
+// was, for the times nuts took the wrong one, as with a word that is the
+// same in both languages. Where no way is known yet, it is the first
+// language of the pair into the second. The pair stays as it is.
+func (m *Model) Flip() {
+	e, ok := m.Current()
+	if !ok || !m.listed() || !m.Translates(e) || e.Secret() {
+		return
+	}
+	v := m.version(e)
+	now := m.translations.ways[e.ID]
+	if now.From == "" {
+		select {
+		case <-v.ready:
+			now = v.way
+		default:
+		}
+	}
+	if now.From != "" {
+		m.translations.ways[e.ID] = Way{now.To, now.From}
+	} else {
+		a, b, _ := strings.Cut(m.Pair, ":")
+		m.translations.ways[e.ID] = Way{a, b}
+	}
+	m.Note, m.Done = "", ""
+	m.version(e)
+}
+
+// nutsAt is where /nuts is among the words of the search, and the word
+// behind it; -1 where it is not, or where there is no nuts.
+func (m *Model) nutsAt() (at int, arg string) {
+	if m.Translator == nil {
+		return -1, ""
+	}
+	terms := strings.Fields(m.Query)
+	at = slices.Index(terms, nutsWord)
+	if at >= 0 && at+1 < len(terms) {
+		arg = terms[at+1]
+	}
+	return at, arg
+}
+
+// RunNuts is Enter on a search that holds /nuts: /nuts en-pl turns
+// translation on for the two languages, /nuts off turns it off. It reports
+// whether it did; the search is then what it was without it. Esc does not
+// turn it off: it is pressed too often.
+func (m *Model) RunNuts() bool {
+	at, arg := m.nutsAt()
+	if at < 0 {
+		return false
+	}
+	done := "Translation is off."
+	if arg == "off" {
+		m.Pair = ""
+	} else {
+		pair, err := ParsePair(arg)
+		if err != nil {
+			m.Note, m.Done = err.Error(), ""
+			return true
+		}
+		m.Pair, done = pair, "Translation is on, "+ShowPair(pair)+": the preview shows it, Shift+Enter pastes it. /nuts off turns it off."
+	}
+	terms := strings.Fields(m.Query)
+	m.Query = strings.Join(slices.Delete(terms, at, min(at+2, len(terms))), " ")
+	m.reload()
+	m.Done = done
+	return true
+}
+
+// NutsHint is what the last row says while /nuts is being typed.
+func (m *Model) NutsHint() string {
+	at, arg := m.nutsAt()
+	switch {
+	case at < 0:
+		return ""
+	case arg == "off":
+		return "Enter turns translation off"
+	case arg == "":
+		return "/nuts en-pl translates between two languages, both ways; /nuts off turns it off"
+	}
+	if pair, err := ParsePair(arg); err == nil {
+		return "Enter translates " + ShowPair(pair)
+	}
+	return errPair.Error()
+}

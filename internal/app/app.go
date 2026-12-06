@@ -222,6 +222,9 @@ type State struct {
 	// asks the person once. On a Mac it is the build of nclip that had
 	// macOS ask for its leave, so that each build has it asked once.
 	Typing string `json:"typing,omitempty"`
+	// Translate is the pair of languages /nuts turned translation on for,
+	// as nuts takes it: "en:pl". Empty while it is off.
+	Translate string `json:"translate,omitempty"`
 }
 
 // Place is where the preview's window was left by hand: its corner, counted

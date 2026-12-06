@@ -116,7 +116,7 @@ var keys = func() []event.Filter {
 		key.Filter{Name: key.NameHome, Required: key.ModCtrl}, key.Filter{Name: key.NameEnd, Required: key.ModCtrl},
 		key.Filter{Name: key.NameEscape},
 		key.Filter{Name: key.NameReturn, Optional: key.ModShift | key.ModCtrl}, key.Filter{Name: key.NameEnter, Optional: key.ModShift | key.ModCtrl},
-		key.Filter{Name: key.NameTab, Optional: key.ModShift},
+		key.Filter{Name: key.NameTab, Optional: key.ModShift | key.ModCtrl},
 		key.Filter{Name: key.NameLeftArrow}, key.Filter{Name: key.NameRightArrow},
 		key.Filter{Name: key.NameSpace}, key.Filter{Name: key.NameDeleteForward},
 	}
@@ -402,6 +402,11 @@ func (u *UI) key(gtx C, k key.Event) {
 		}
 	case key.NameReturn, key.NameEnter:
 		switch {
+		case m.RunNuts():
+			// /nuts turned translation on or off; the search is what it
+			// was without it.
+			fillLine(&u.search, m.Query)
+			u.Remember()
 		case k.Modifiers.Contain(key.ModCtrl):
 			u.paste(popup.OneLine)
 		case k.Modifiers.Contain(key.ModShift):
@@ -410,7 +415,9 @@ func (u *UI) key(gtx C, k key.Event) {
 			u.paste(popup.Whole)
 		}
 	case key.NameTab:
-		if k.Modifiers.Contain(key.ModShift) {
+		if k.Modifiers.Contain(key.ModCtrl) {
+			m.Flip()
+		} else if k.Modifiers.Contain(key.ModShift) {
 			m.CyclePersona()
 			u.Remember()
 		} else {
@@ -666,7 +673,8 @@ func band(gtx C, height int, content layout.Widget) D {
 }
 
 // corner says whose copies are listed, whose new copies are, and that
-// recording is paused; over the trash, that it is the trash.
+// recording is paused; over the trash, that it is the trash; and while
+// translation is on, between which languages.
 func (u *UI) corner(gtx C) D {
 	t := u.Theme
 	who, c := "all", t.Pal.Muted
@@ -681,6 +689,12 @@ func (u *UI) corner(gtx C) D {
 				return D{}
 			}
 			return t.label(gtx, "trash  ·  ", sizeText, t.Pal.Attention, face, 1)
+		}),
+		layout.Rigid(func(gtx C) D {
+			if !u.M.Translating() {
+				return D{}
+			}
+			return t.label(gtx, popup.ShowPair(u.M.Pair)+"  ·  ", sizeText, t.Pal.Muted, face, 1)
 		}),
 		layout.Rigid(func(gtx C) D {
 			if !u.Paused() {
@@ -992,7 +1006,8 @@ func (u *UI) help(gtx C) D {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
 		}
 	}
-	keys, search := column("Keys", popup.HelpKeys, 150), column("Search", popup.HelpSearch, 170)
+	k, s := u.M.Help()
+	keys, search := column("Keys", k, 150), column("Search", s, 170)
 	return layout.UniformInset(edge).Layout(gtx, func(gtx C) D {
 		if gtx.Constraints.Max.X < gtx.Dp(760) {
 			// A narrow popup: one under the other, and the wheel moves it.
@@ -1080,6 +1095,8 @@ func (u *UI) foot(gtx C) D {
 		words, c = m.Note, t.Pal.Attention
 	case m.Done != "":
 		words, c = m.Done, t.Pal.Text
+	case m.Listed() && m.NutsHint() != "":
+		words = m.NutsHint()
 	case m.Mode == popup.Tagging:
 		if _, offers := m.Completion(); len(offers) > 0 {
 			words = "#" + strings.Join(offers, "  #") + "      "

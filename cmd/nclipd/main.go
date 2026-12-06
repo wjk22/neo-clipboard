@@ -246,13 +246,24 @@ func oneLine(text string) string {
 // the clipboard kept out of other clipboard histories. So does a picture
 // that was not looked at yet: what is written in it is not known, and it
 // may be one.
-func onto(s *store.Store, id int64, form popup.Form) (store.Entry, platform.Clip, error) {
+//
+// While the popup translates, other gives Shift+Enter the other version of
+// a text, its translation, and reports whether it has one for the entry;
+// it is nil otherwise.
+func onto(s *store.Store, id int64, form popup.Form, other func(store.Entry) (string, bool, error)) (store.Entry, platform.Clip, error) {
 	e, err := s.Get(id)
 	if err != nil {
 		return e, platform.Clip{}, err
 	}
 	written := form != popup.Whole
 	clip := platform.Clip{Private: e.Secret() || e.Kind == store.Picture && !e.Read}
+	if other != nil {
+		if text, has, err := other(e); has {
+			// With the line ends of the system, which every program there takes.
+			clip.Text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\n", platform.LineEnd)
+			return e, clip, err
+		}
+	}
 	switch {
 	case e.Kind == store.Picture && written && e.Text == "":
 		return e, clip, errNoText
@@ -295,10 +306,10 @@ func onto(s *store.Store, id int64, form popup.Form) (store.Entry, platform.Clip
 // several, a picture without text whose text was asked for. A picture that
 // was not read yet stops it all with an unreadError: its text is not known.
 // The entries are returned as the history has them now.
-func clips(s *store.Store, ids []int64, form popup.Form) (now []store.Entry, out []platform.Clip, err error) {
+func clips(s *store.Store, ids []int64, form popup.Form, other func(store.Entry) (string, bool, error)) (now []store.Entry, out []platform.Clip, err error) {
 	var missing error = store.ErrNotFound
 	for _, id := range ids {
-		e, clip, err := onto(s, id, form)
+		e, clip, err := onto(s, id, form, other)
 		switch {
 		case errors.Is(err, store.ErrNotFound):
 			continue
@@ -308,7 +319,7 @@ func clips(s *store.Store, ids []int64, form popup.Form) (now []store.Entry, out
 			now, missing = append(now, e), err
 			continue
 		case err != nil:
-			return now, nil, err
+			return append(now, e), nil, err
 		}
 		now = append(now, e)
 		last := len(out) - 1

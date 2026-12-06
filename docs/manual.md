@@ -3,7 +3,7 @@
 Everything nclip does, in one place: every key of the popup, every term of the search, the command line, the settings, secrets, the trash, the recovery words, and what AIs get. The [README](../README.md) is the short version.
 
 - [Install](#install)
-- [The popup](#the-popup): [the keys](#the-keys), [the panel](#the-panel), [marks](#marks), [pins and kept entries](#pins-and-kept-entries), [Memories](#memories), [the trash](#the-trash), [pasting](#pasting), [Settings](#settings), [the tray icon](#the-tray-icon)
+- [The popup](#the-popup): [the keys](#the-keys), [the panel](#the-panel), [marks](#marks), [pins and kept entries](#pins-and-kept-entries), [Memories](#memories), [the trash](#the-trash), [pasting](#pasting), [translating](#translating), [Settings](#settings), [the tray icon](#the-tray-icon)
 - [The command line](#the-command-line): [searching](#searching)
 - [Text in pictures](#text-in-pictures)
 - [WSL](#wsl)
@@ -78,7 +78,7 @@ The first time you press Enter in the popup, macOS asks you one thing; it is des
 
 Press **Ctrl+`** in any program. The history opens at the mouse pointer, on the screen the pointer is on, moved inward near an edge so all of it is visible. The cursor is in the search field and the newest entry is selected.
 
-Type to search, **↑ ↓** to choose, **Enter** to paste into the program you came from, at its cursor. **Shift+Enter** pastes the text of it: of a picture what is written in it (see [Text in pictures](#text-in-pictures)), of a piece of a table or a document its plain text. **Ctrl+Enter** pastes the text of it on one line: every line break, with the spaces around it, becomes one space, and the ends are trimmed. The entry itself stays as it is. **Esc** closes the popup and you are back where you were.
+Type to search, **↑ ↓** to choose, **Enter** to paste into the program you came from, at its cursor. **Shift+Enter** pastes the text of it: of a picture what is written in it (see [Text in pictures](#text-in-pictures)), of a piece of a table or a document its plain text, and while [translating](#translating) a text's translation. **Ctrl+Enter** pastes the text of it on one line: every line break, with the spaces around it, becomes one space, and the ends are trimmed. The entry itself stays as it is. **Esc** closes the popup and you are back where you were.
 
 ### The keys
 
@@ -96,9 +96,11 @@ What you type in lower case is the search, with the same words, `#tags`, `@copie
 | **Shift+S** | [Settings](#settings) |
 | **Tab** | switch between one plain line per entry and two columns: the content on two lines (for a picture, its window and size, and below how its text starts), beside it the number in bold, the type, date and time, and the tags. The type word has its colour: picture magenta, link cyan, file blue, secret red. nclip remembers your choice. |
 | **Shift+Tab** | whose copies: all, then each of your personas (see [Who copied](#who-copied)) |
+| **Ctrl+Tab** | with nuts installed and translation on: translate the selected text the other way; see [Translating](#translating) |
 | **PgUp PgDn, Ctrl+Home, Ctrl+End** | move further |
 | **/t /p /l /f /s** | typed in the search: only texts, pictures, links, files or secrets. Each is short for its type tag, `/p` for `#type:picture`, and goes with everything else you type: `/p invoice`, `/l github @!today`. |
 | **/trash** | typed in the search: [the trash](#the-trash) instead of the history |
+| **/nuts en-pl**, **/nuts off** | typed in the search, then Enter, with nuts installed: [translating](#translating) on and off |
 | **/?** | typed in the search: help, with these keys and the search, over the list. Esc or any other key goes back. |
 
 Because capitals are commands, the search field never holds one: a date with a time is typed with a small t, `@!2026-12-02t18:00`. And because ← → are the panel's, the cursor of the search field stays at its end: Backspace corrects. While the search can't be read yet, for example a date half typed, the list stays as it was, the last row says what is missing, and Enter pastes nothing.
@@ -139,9 +141,22 @@ On the command line, `nclip --trash` lists the trash, also with something piped 
 
 ### Pasting
 
-Pasting gives the original: a text as it was copied, a picture as a picture, copied files as files (or as their paths, in a program that takes text). A text that was copied with its HTML or rich text, as Excel, Word and browsers copy, goes back with them: a range of cells pasted into Word is a table again, a formatted paragraph keeps its fonts. Only these two forms are kept beside the plain text, not Excel's own formats or embedded objects, and the list, the search and the command line go by the plain text. Shift+Enter pastes the plain text alone. nclip types the paste only into the window you came from. If another window has come to the front meanwhile, something else was copied, or you still hold Ctrl, Shift, Alt or Win, it types nothing: the entry is on the clipboard and Ctrl+V pastes it. The same goes for windows that run as administrator.
+Pasting gives the original: a text as it was copied, a picture as a picture, copied files as files (or as their paths, in a program that takes text). A text that was copied with its HTML or rich text, as Excel, Word and browsers copy, goes back with them: a range of cells pasted into Word is a table again, a formatted paragraph keeps its fonts. Only these two forms are kept beside the plain text, not Excel's own formats or embedded objects, and the list, the search and the command line go by the plain text. Shift+Enter pastes the plain text alone, or while [translating](#translating) the translation. nclip types the paste only into the window you came from. If another window has come to the front meanwhile, something else was copied, or you still hold Ctrl, Shift, Alt or Win, it types nothing: the entry is on the clipboard and Ctrl+V pastes it. The same goes for windows that run as administrator.
 
 The popup follows the system's dark or light setting, and the screen's scaling up to 125 %: on a screen scaled to 150 % or more it stays as at 125 %, so that it does not fill the screen.
+
+### Translating
+
+With nuts installed, the translator of the n suite, the popup translates. Type `/nuts en-pl` in the search and press Enter. From then on the preview (→) shows a text and under it its translation, with the way nuts took: `pl → en`. It goes both ways: a Polish text comes out in English, anything else in Polish. nuts decides which; nclip detects no language itself. Any two languages nuts knows go, written as BCP-47 codes: `/nuts de-pl`. A language with a region or a script takes a colon between the two: `/nuts en:pt-br`. While translation is on, the popup's corner shows the pair, `en⇄pl`, and the tray icon says `Translate: en⇄pl`.
+
+- **Enter** pastes the original, as always. **Shift+Enter** pastes the other version: of a text its translation, the way the preview shows it, and of a picture what is written in it, as without translation. If nuts is still at it, the paste follows once it is done, as long as you are still on that entry.
+- **Ctrl+Tab** translates the selected text the other way, for a word that is the same in both languages, `hotel` or `ok`, where nuts took the wrong one. Once more turns it back. The pair stays as it is.
+- Only the text the preview shows, or that Shift+Enter pastes, goes to nuts, never the whole list. nuts sends it to the server it is set up for. A secret never goes: the preview says that it is not translated, Shift+Enter pastes nothing then, and Enter pastes it as it is. Pictures, files and links are not translated.
+- Translations are kept in memory while translation is on, never in the history.
+- If nuts can't answer, because its server can't be reached or it found no translation, the preview says why in nuts' own words. Enter works as always.
+- **/nuts off** turns translation off. Esc does not, and it stays on when the popup closes and when nclipd starts again: `state.json` remembers it.
+
+Without nuts there is no `/nuts`: the word is searched for like any other, and neither the help, the corner nor the tray icon says anything about translation. nclipd looks for nuts on its PATH whenever the popup opens. That is the PATH it was started with, so after installing nuts, quit nclipd and start it again. On a Mac nclip doesn't translate yet; with nuts there, the menu bar icon's menu says so.
 
 ### Settings
 
@@ -174,7 +189,7 @@ Underneath is a plain file, `%LOCALAPPDATA%\nclip\config.json`, which you can ed
 
 ### The tray icon
 
-A click opens the popup; pointing at it shows the persona your copies are recorded for. A right click offers your personas, **Settings…**, **Pause** and **Quit**. While paused, nothing you copy is recorded and the icon turns grey with a pause sign; what you pipe into `nclip` yourself is still stored. nclipd always starts recording. Windows tucks new tray icons behind the **^**; drag it out to keep it in view.
+A click opens the popup; pointing at it shows the persona your copies are recorded for, and with nuts installed whether the popup [translates](#translating): `Translate: en⇄pl` or `Translate: off`. A right click offers your personas, that line about translation, **Settings…**, **Pause** and **Quit**. While paused, nothing you copy is recorded and the icon turns grey with a pause sign; what you pipe into `nclip` yourself is still stored. nclipd always starts recording. Windows tucks new tray icons behind the **^**; drag it out to keep it in view.
 
 ## The command line
 
@@ -240,7 +255,7 @@ Two shell notes. Windows PowerShell 5 turns every non-ASCII character into `?` b
 nclip reads what is written in every picture you copy, with the text recognition that is part of Windows, in the languages Windows has it for on your computer; on Linux with Tesseract, see [Linux](#linux), and on a Mac with the recognition of macOS, see [macOS](#macos). Nothing is downloaded and nothing leaves the computer. It happens in the background a moment after the copy and never slows a copy down; the pictures that were in your history before are read once, newest first.
 
 - **Search finds it.** A word that is written in a picture finds the picture, in the popup and on the command line. The details (Shift+D) show the whole text with the found words in yellow, and the Tab view shows how it starts.
-- **Shift+Enter pastes it**, the text instead of the picture, into the window you came from and with the same care as Enter. On a picture that has not been read yet, it reads it first and pastes then. On a picture without text it pastes nothing, and the last row says so. On a text entry it does what Enter does.
+- **Shift+Enter pastes it**, the text instead of the picture, into the window you came from and with the same care as Enter. On a picture that has not been read yet, it reads it first and pastes then. On a picture without text it pastes nothing, and the last row says so. On a text entry it pastes the plain text, or while [translating](#translating) the translation.
 - **`nclip 0x3f` prints it** on the terminal, and `nclip --text 0x3f` into a pipe or a file too. `nclip -l --text` is the text of the newest picture. With `--text`, a picture without text prints nothing.
 - **A secret stays one.** A screenshot of a password or a key is tagged `#secret` like a copied one (see [Secrets](#secrets)).
 
@@ -383,7 +398,7 @@ Everything is in `%LOCALAPPDATA%\nclip`, on Linux in `~/.local/share/nclip`, on 
 | `key` | the key to it, locked by Windows (DPAPI) to your login; on a Mac locked to it through your login keychain; on Linux a file that only you can read |
 | `images\2026\12\2026-12-02 18-21-07 0a3f4.png` | pictures, one PNG each, a folder per month, **not encrypted**, so you can open them like any other picture |
 | `config.json` | the [settings](#settings): your personas, the hotkey, apps to ignore, how long to keep |
-| `state.json` | the popup's view and persona as you left them, and the place and size you gave the panel |
+| `state.json` | the popup's view and persona as you left them, the place and size you gave the panel, and the two languages it [translates](#translating) between |
 | `nclipd.log` | what went wrong, never what was copied |
 
 Copied files are not kept, only their paths.

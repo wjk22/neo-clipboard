@@ -67,6 +67,7 @@ type daemon struct {
 	inFront bool            // KWin said that the popup's window is in front, this use
 	pasting bool            // an entry is on its way into the window the popup was called from
 	reads   map[int64]asked // the pictures that are being read for Shift+Enter
+	waits   int             // counts the times Shift+Enter waited for a translation: the last of them pastes
 	target  string          // the window the popup was called from: where Enter pastes
 	lost    time.Time       // when the popup went away because another window came to the front
 	asked   time.Time       // when the popup was asked for, to say how long its window took
@@ -96,7 +97,8 @@ func run(home string, s *store.Store) error {
 	d.unread <- struct{}{}
 	d.desk = &platform.Desk{MaxText: store.MaxText, Copied: d.copied, Open: d.toggle, Menu: d.menu,
 		Trouble: func(what string) { log.Print(what) }, Front: d.front, Placed: d.placed, Token: state.Typing, Keep: d.keep}
-	d.model = &popup.Model{Store: s, Now: time.Now, Columns: state.View == "columns", Persona: state.Persona, Active: cfg.Active}
+	d.model = &popup.Model{Store: s, Now: time.Now, Columns: state.View == "columns", Persona: state.Persona, Active: cfg.Active, Pair: state.Translate}
+	d.model.Arrived = func() { d.redraw() }
 	d.model.Setup = &popup.Setup{
 		Config:       func() app.Config { return app.LoadConfig(home) },
 		Save:         d.configure,
@@ -137,7 +139,7 @@ func run(home string, s *store.Store) error {
 	} else {
 		d.desk.Hotkey = hotkey
 	}
-	d.desk.SetTray(tip(cfg.Active, false), false)
+	d.setTray()
 	return d.desk.Run()
 }
 
@@ -171,7 +173,7 @@ func (d *daemon) configure(c app.Config) error {
 	if err := app.SaveConfig(d.home, c); err != nil {
 		return err
 	}
-	d.desk.SetTray(tip(app.LoadConfig(d.home).Active, d.paused.Load()), d.paused.Load())
+	d.setTray()
 	return nil
 }
 
@@ -261,6 +263,7 @@ func (d *daemon) call(settings bool) {
 	cfg := app.LoadConfig(d.home)
 	d.theme.SetDark(d.desk.DarkMode())
 	d.model.Active = cfg.Active
+	d.model.Translator = nutsTranslator()
 	d.model.Open(cfg.Personas)
 	d.ui.Opened()
 	if settings {

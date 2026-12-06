@@ -26,11 +26,12 @@
 - **It answers in a blink.** The list follows every letter you type. A search over ten thousand entries takes a few milliseconds, and nclip's own tests fail if one ever takes a tenth of a second.
 - **Your hand never leaves the keyboard.** Lower case searches, capitals are commands. **←** shows an entry's details, **→** its picture or its whole text, beside the list while you keep typing; **← ←** and **→ →** go from one to the other. The mouse works. You never need it.
 - **A screenshot is found by a word written in it.** The text in every picture you copy is read on your computer, by Windows' own recognition, by macOS's, or on Linux by Tesseract. Type the word and there is the screenshot; Shift+Enter pastes its text instead of the picture.
+- **It translates, where nuts is installed.** `/nuts en-pl` in the popup, and the preview shows a text with its translation under it, Polish into English and anything else into Polish. Shift+Enter pastes the translation, Ctrl+Tab turns the way round. [More in the manual.](docs/manual.md#translating)
 - **Your AI teammates use it too.** Say "look at nclip 3f", and your coding agent reads what you copied, without you pasting it into the chat. What it copies for you is on your clipboard and in your history, under its own name. One [skill file](docs/ai/nclip/SKILL.md) teaches it all of that.
 - **Secrets look like `s^2********3t`.** Passwords, keys and tokens are recognised, in a screenshot too. They are masked wherever they show, and the AIs that search your history get none of them.
 - **The same search everywhere.** What you type in the popup is what you type in a shell: `nclip invoice`, `nclip /p \@!yesterday`, `make 2>&1 | nclip \#build`. In cmd, PowerShell, Git Bash and WSL, and in bash and zsh on Linux and on a Mac.
 - **Two small programs, no bloat.** Written in Go. No account, no Node, no Electron, no browser engine. One command installs them into your own user folder.
-- **Nothing leaves the machine.** The history is one encrypted file. Its key stays on your computer, on Windows and on a Mac locked to your login, and 24 recovery words bring the history back on a new one, Windows, Linux or Mac. No cloud, no sync, no telemetry.
+- **Nothing leaves the machine.** The history is one encrypted file. Its key stays on your computer, on Windows and on a Mac locked to your login, and 24 recovery words bring the history back on a new one, Windows, Linux or Mac. No cloud, no sync, no telemetry. Translation, if you turn it on, sends the text you look at to the server nuts uses, and nothing else.
 - **Every copy counts.** Nothing is merged or skipped as a duplicate. Each copy has its number, its time, the program it came from and who copied it, you or one of your AIs.
 
 ## Install

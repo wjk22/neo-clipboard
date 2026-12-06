@@ -81,6 +81,10 @@ type Model struct {
 	Tag      string // what is typed into the tag line
 	Set      Page   // the settings page, while it is up
 
+	Translator Translator // nuts, where it is installed; nil where it isn't
+	Pair       string     // the two languages /nuts turned translation on for, as "en:pl"; "" while it is off
+	Arrived    func()     // a translation came: the popup is drawn again
+
 	back   Mode    // where the tag line was opened from
 	more   bool    // the history has entries beyond those read
 	stale  bool    // the list is not what the search field asks for
@@ -93,6 +97,8 @@ type Model struct {
 	shown  []string // the tags the line showed when it opened
 	words  [][]rune // the words of the search, as Marks looks for them
 	asked  []string // the tags the search names
+
+	translations translations
 }
 
 // Open starts a new use of the popup: an empty search, the newest entry
@@ -113,7 +119,8 @@ var lowerT = regexp.MustCompile(`(\d{4}-\d{2}-\d{2})t(\d{2}:\d{2})`)
 
 // What the search field takes that is no term of the grammar, each a word
 // with a slash: /? brings up the help, /trash makes the list the trash's,
-// and /t, /p, /l, /f and /s are short for the type tags, which query.Expand
+// /nuts turns translation on and off where nuts is installed (see
+// translate.go), and /t, /p, /l, /f and /s are short for the type tags, which query.Expand
 // writes out.
 const (
 	helpWord  = "/?"
@@ -143,8 +150,13 @@ func (m *Model) Listed() bool { return m.listed() }
 func (m *Model) filter() (store.Filter, error) {
 	f := store.Filter{Copier: m.Persona, Limit: page}
 	var terms []string
-	for _, t := range strings.Fields(m.Query) {
+	nuts, _ := m.nutsAt()
+	for i, t := range strings.Fields(m.Query) {
 		switch {
+		case nuts >= 0 && (i == nuts || i == nuts+1):
+			continue // /nuts and its languages: not words to search for
+		case m.Translator != nil && strings.HasPrefix(nutsWord, t):
+			continue // the start of /nuts
 		case t == trashWord:
 			f.Trash = true
 			continue

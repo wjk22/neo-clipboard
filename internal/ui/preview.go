@@ -5,6 +5,7 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"os"
+	"strings"
 	"sync"
 	"unicode/utf8"
 
@@ -29,6 +30,8 @@ type shownText struct {
 	code    bool
 	columns int
 	lines   []Line // code: raw, wrapped at so many columns
+	told    string // the translation under it, as popup.Translation gave it
+	extra   []Line // and its lines: an empty one, the way, the translation
 
 	fitFor image.Point // the room the text was measured for
 	fit    image.Point // the room it wants of that
@@ -44,7 +47,8 @@ const previewProse = unit.Dp(880)
 
 // preview shows the selected entry whole: a text with its syntax coloured, a
 // picture at its full size, or as large as fits. A secret picture is not
-// shown until Shift+V shows it.
+// shown until Shift+V shows it. While translation is on, a text has its
+// translation under it.
 //
 // It also says how large the window should be for what it shows, as
 // PanelWant: a short line wants a small window.
@@ -105,6 +109,13 @@ func (u *UI) preview(gtx C) D {
 		if s.code && s.columns != columns {
 			s.lines, s.columns = Wrap(s.raw, columns), columns
 		}
+		tr, translated := u.M.Translation(e)
+		if told := tr.Way + "\x00" + tr.Note + "\x00" + tr.Text; told != s.told || translated != (s.extra != nil) {
+			s.told, s.extra, s.fitFor = told, nil, image.Point{}
+			if translated {
+				s.extra = translationLines(tr)
+			}
+		}
 		padding := image.Pt(gtx.Dp(inset.Left+inset.Right), gtx.Dp(inset.Top+inset.Bottom))
 		if within := room.Sub(padding); u.PanelMax != (image.Point{}) {
 			if !s.code {
@@ -115,11 +126,44 @@ func (u *UI) preview(gtx C) D {
 			}
 			want(s.fit.Add(padding))
 		}
-		return u.body.Layout(gtx, len(s.lines), func(gtx C, i int) D {
+		return u.body.Layout(gtx, len(s.lines)+len(s.extra), func(gtx C, i int) D {
 			gtx.Constraints.Min = image.Point{}
+			if j := i - len(s.lines); j >= 0 {
+				return u.told(gtx, s.extra[j], j == 1, ten.Size.Y)
+			}
 			return u.line(gtx, e, s.lines[i], s.code, ten.Size.Y)
 		})
 	})
+}
+
+// translationLines are the lines under a text that has a translation: an
+// empty one, the one that says which way it went or why there is none, and
+// the translation.
+func translationLines(tr popup.Shown) []Line {
+	said := tr.Note
+	if tr.Way != "" {
+		said = tr.Way + "      Ctrl+Tab the other way"
+	}
+	lines := []Line{{}, {{Text: said}}}
+	if tr.Text != "" {
+		for _, l := range strings.Split(tr.Text, "\n") {
+			lines = append(lines, Line{{Text: strings.TrimRight(l, "\r")}})
+		}
+	}
+	return lines
+}
+
+// told draws a line under the text: the one that says the way in the
+// muted colour, and the translation as ordinary writing. Nothing in it is
+// marked: the search does not look into a translation.
+func (u *UI) told(gtx C, l Line, way bool, height int) D {
+	c := u.Theme.Pal.Text
+	if way {
+		c = u.Theme.Pal.Muted
+	}
+	d := u.Theme.marked(gtx, spanText(l), sizeText, c, face, 0, nil)
+	d.Size.Y = max(d.Size.Y, height)
+	return d
 }
 
 // line draws one line of the preview's text.
@@ -186,6 +230,10 @@ func (u *UI) measure(gtx C, e store.Entry, s *shownText, room image.Point, ten i
 	if s.code {
 		// As many columns as the longest line has, whatever the rounding.
 		size.X = max(size.X, (letters*ten.X+9)/10)
+	}
+	for j := 0; j < len(s.extra) && size.Y < room.Y; j++ {
+		d := u.told(gtx, s.extra[j], j == 1, ten.Y)
+		size.X, size.Y = max(size.X, d.Size.X), size.Y+d.Size.Y
 	}
 	return image.Pt(min(size.X+2, room.X), min(size.Y, room.Y))
 }
