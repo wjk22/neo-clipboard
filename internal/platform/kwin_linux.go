@@ -160,18 +160,28 @@ func (s *session) kwin(plugin string, front func(Window), placed func(popup, wor
 	if err := os.WriteFile(file, fmt.Appendf(nil, kwinScript, os.Getpid(), s.conn.Names()[0]), 0o600); err != nil {
 		return nil, err
 	}
-	defer os.Remove(file)
 	scripts := s.conn.Object(kwinName, "/Scripting")
 	scripts.Call(scripting+".unloadScript", 0, plugin)
 	var id int32
 	if err := scripts.Call(scripting+".loadScript", 0, file, plugin).Store(&id); err != nil {
+		os.Remove(file)
 		return nil, err
 	}
 	if id < 0 {
+		os.Remove(file)
 		return nil, fmt.Errorf("KWin did not take nclip's script")
 	}
-	unload = func() { scripts.Call(scripting+".unloadScript", 0, plugin) }
-	if err := s.conn.Object(kwinName, dbus.ObjectPath("/Scripting/Script"+strconv.Itoa(int(id)))).Call("org.kde.kwin.Script.run", 0).Err; err != nil {
+	// The file stays while the script is loaded: KWin reads it after it was
+	// told to run it.
+	unload = func() {
+		scripts.Call(scripting+".unloadScript", 0, plugin)
+		os.Remove(file)
+	}
+	// KWin numbers a script by how many it holds, so after any script was
+	// taken out a new one can get the number of one that runs, and a run
+	// on /Scripting/Script<number> would go to that one. Scripting.start
+	// runs every loaded script that isn't running, this one too.
+	if err := scripts.Call(scripting+".start", 0).Err; err != nil {
 		unload()
 		return nil, err
 	}
