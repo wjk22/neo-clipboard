@@ -3,9 +3,12 @@ package platform
 import (
 	"bytes"
 	"crypto/rand"
+	"encoding/binary"
 	"errors"
+	"image/png"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -94,9 +97,61 @@ func format(name string) func() uintptr {
 	})
 }
 
-// Setup is for systems whose installer asks something of nclipd itself;
-// install.ps1 does everything.
-func Setup([]string) (bool, error) { return false, nil }
+// Setup is what install.ps1 asks of nclipd, which knows its own icon:
+// "nclipd --desktop" writes nclip.ico beside nclipd.exe, for the Start menu's
+// entry, and "nclipd --desktop remove" takes it away again. It reports
+// whether the arguments were such a call.
+func Setup(args []string) (bool, error) {
+	if len(args) == 0 || args[0] != "--desktop" {
+		return false, nil
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return true, err
+	}
+	file := filepath.Join(filepath.Dir(self), "nclip.ico")
+	if len(args) > 1 && args[1] == "remove" {
+		if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return true, err
+		}
+		return true, nil
+	}
+	icon, err := iconFile()
+	if err != nil {
+		return true, err
+	}
+	return true, os.WriteFile(file, icon, 0o644)
+}
+
+// iconFile is nclip's icon as a .ico file, in the sizes Windows shows: each
+// a PNG inside, which Windows reads since Vista.
+func iconFile() ([]byte, error) {
+	sizes := []int{16, 24, 32, 48, 64, 256}
+	var pictures [][]byte
+	for _, size := range sizes {
+		var picture bytes.Buffer
+		if err := png.Encode(&picture, trayIcon(size, false)); err != nil {
+			return nil, err
+		}
+		pictures = append(pictures, picture.Bytes())
+	}
+	var out bytes.Buffer
+	binary.Write(&out, binary.LittleEndian, [3]uint16{0, 1, uint16(len(sizes))})
+	offset := 6 + 16*len(sizes)
+	for i, size := range sizes {
+		side := uint8(size) // 256 is written as 0
+		binary.Write(&out, binary.LittleEndian, struct {
+			Width, Height, Colors, Reserved uint8
+			Planes, Bits                    uint16
+			Size, Offset                    uint32
+		}{side, side, 0, 0, 1, 32, uint32(len(pictures[i])), uint32(offset)})
+		offset += len(pictures[i])
+	}
+	for _, picture := range pictures {
+		out.Write(picture)
+	}
+	return out.Bytes(), nil
+}
 
 // Hold is for systems where a program has to stay for what it copied to
 // stay; Windows keeps a copy itself.

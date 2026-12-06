@@ -26,7 +26,7 @@ cd neo-clipboard
 install
 ```
 
-That builds `nclip.exe` and `nclipd.exe`, copies them to `%LOCALAPPDATA%\Programs\nclip`, puts that folder on your PATH, and starts `nclipd` now and at every login. `nclipd` is the part that records what you copy; it owns the popup and the tray icon. The installer asks nothing and needs no administrator rights. If Go is not installed, it fetches Go from go.dev into the clone for the build.
+That builds `nclip.exe` and `nclipd.exe`, copies them to `%LOCALAPPDATA%\Programs\nclip`, puts that folder on your PATH, adds **Neo Clipboard** to the Start menu, and starts `nclipd` now and at every login. `nclipd` is the part that records what you copy; it owns the popup and the tray icon. The installer asks nothing and needs no administrator rights. If Go is not installed, it fetches Go from go.dev into the clone for the build.
 
 From bash or zsh (Git Bash, MSYS), run `./install.cmd` or `cmd //c install`: a plain `install` there is the Unix tool of the same name.
 
@@ -46,7 +46,7 @@ cd neo-clipboard
 
 The installer is a guided one. It asks a few things, each with a suggestion that Enter takes: the folder for the two programs (`~/.local/bin`), whether nclip starts when you log in, whether that folder goes onto your PATH if it is not there, and the languages Tesseract reads pictures in (see [Text in pictures](#text-in-pictures)). Then it shows what it is going to do, and does it after one last Enter, **Deploy**. `./install --yes` takes every suggestion and asks nothing.
 
-It builds `nclip` and `nclipd`, copies them to that folder, tells the desktop about nclip (a desktop file and an icon in your own `~/.local/share`), has KDE start `nclipd` at login, and starts it now. If Go is not installed, it fetches Go from go.dev into the clone for the build.
+It builds `nclip` and `nclipd`, copies them to that folder, tells the desktop about nclip (a desktop file and an icon in your own `~/.local/share`: **Neo Clipboard** in the application menu, found by `nclip` too), has KDE start `nclipd` at login, and starts it now. If Go is not installed, it fetches Go from go.dev into the clone for the build.
 
 Everything goes into your own account. The one exception are packages, through apt and only after you said yes: what the build needs where it is missing (a C compiler and the headers of Wayland, xkbcommon and EGL, for nclipd's window), and Tesseract with the languages you named. apt asks for a password, yours through sudo, or root's through su where sudo is not set up for you. On a system without apt, install those yourself first; the installer names them.
 

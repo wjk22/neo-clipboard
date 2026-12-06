@@ -4,8 +4,9 @@
 
 .DESCRIPTION
   Builds nclip.exe and nclipd.exe from this clone, copies them to
-  %LOCALAPPDATA%\Programs\nclip, puts that folder on the user's PATH, has
-  nclipd start at login, and starts it now. It asks nothing and needs no
+  %LOCALAPPDATA%\Programs\nclip, puts that folder on the user's PATH, adds
+  Neo Clipboard to the Start menu, has nclipd start at login, and starts it
+  now. It asks nothing and needs no
   administrator rights. Running it again after `git pull` updates nclip.
 
   On a computer with WSL it ends with a note: the lines for the shell there
@@ -20,8 +21,8 @@
   Runs under Windows PowerShell 5.1 and under PowerShell 7.
 
 .PARAMETER Uninstall
-  Stops nclipd and removes the programs, the PATH entry and the start at
-  login. The history in %LOCALAPPDATA%\nclip stays.
+  Stops nclipd and removes the programs, the PATH entry, the Start menu
+  entry and the start at login. The history in %LOCALAPPDATA%\nclip stays.
 
 .EXAMPLE
   .\install.cmd
@@ -34,6 +35,7 @@ $Clone = $PSScriptRoot
 $Target = Join-Path $env:LOCALAPPDATA 'Programs\nclip'
 $Watcher = Join-Path $Target 'nclipd.exe'
 $RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$Link = Join-Path ([Environment]::GetFolderPath('Programs')) 'Neo Clipboard.lnk'
 $Package = 'github.com/wjk22/neo-clipboard'
 
 function Set-UserPath([string]$Folder, [bool]$Present) {
@@ -192,6 +194,7 @@ function Get-WslNote {
 if ($Uninstall) {
     Stop-Watcher
     Remove-ItemProperty -Path $RunKey -Name 'nclip' -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $Link -ErrorAction SilentlyContinue
     Set-UserPath $Target $false
     if (Test-Path -LiteralPath $Target) { Remove-Item -LiteralPath $Target -Recurse -Force }
     Write-Host 'nclip is removed.'
@@ -229,6 +232,15 @@ foreach ($name in 'LICENSE', 'README.md') {
 # look for them.
 Copy-Item -LiteralPath (Join-Path $Clone 'docs') -Destination $Target -Recurse -Force
 Set-UserPath $Target $true
+# The Start menu's entry, with nclip's icon, which nclipd writes beside
+# itself: it draws the icon rather than carrying one.
+Start-Process -FilePath $Watcher -ArgumentList '--desktop' -Wait
+$shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($Link)
+$shortcut.TargetPath = $Watcher
+$shortcut.WorkingDirectory = $Target
+$shortcut.IconLocation = (Join-Path $Target 'nclip.ico') + ',0'
+$shortcut.Description = 'Clipboard history: everything you copied, to search and paste'
+$shortcut.Save()
 if (-not $startsOff) { Set-ItemProperty -Path $RunKey -Name 'nclip' -Value ('"{0}"' -f $Watcher) }
 Start-Process -FilePath $Watcher
 

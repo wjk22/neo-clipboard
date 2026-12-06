@@ -249,8 +249,8 @@ func iconFile(size int) string {
 
 // desktopEntry is the desktop file of nclipd at a path.
 func desktopEntry(nclipd string) string {
-	return "[Desktop Entry]\nType=Application\nName=nclip\nComment=Clipboard history: everything you copied, to search and paste\n" +
-		"Exec=\"" + nclipd + "\"\nIcon=" + AppID + "\nCategories=Utility;\nStartupNotify=false\n"
+	return "[Desktop Entry]\nType=Application\nName=Neo Clipboard\nComment=Clipboard history: everything you copied, to search and paste\n" +
+		"Keywords=nclip;clipboard;history;\nExec=\"" + nclipd + "\"\nIcon=" + AppID + "\nCategories=Utility;\nStartupNotify=false\n"
 }
 
 func writeEntry(file string) error {

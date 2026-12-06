@@ -1,6 +1,9 @@
 package platform
 
 import (
+	"bytes"
+	"encoding/binary"
+	"image/png"
 	"testing"
 )
 
@@ -55,5 +58,35 @@ func TestClipFormsOfARichCopy(t *testing.T) {
 	}
 	if forms := clipForms(Clip{PNG: []byte("x"), HTML: html}, Mark{7}); len(forms) != 2 && len(forms) != 3 || forms[1].format != fmtPNG() {
 		t.Errorf("a picture with HTML: %v", forms)
+	}
+}
+
+// The Start menu's icon: a .ico whose entries say where each picture is and
+// how large, and each a PNG of that size.
+func TestIconFile(t *testing.T) {
+	file, err := iconFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var head [3]uint16
+	binary.Read(bytes.NewReader(file), binary.LittleEndian, &head)
+	if head[0] != 0 || head[1] != 1 || head[2] != 6 {
+		t.Fatalf("header %v, want 0 1 6", head)
+	}
+	for i := 0; i < int(head[2]); i++ {
+		entry := file[6+16*i:]
+		size := int(entry[0])
+		if size == 0 {
+			size = 256
+		}
+		length := binary.LittleEndian.Uint32(entry[8:])
+		offset := binary.LittleEndian.Uint32(entry[12:])
+		picture, err := png.Decode(bytes.NewReader(file[offset : offset+length]))
+		if err != nil {
+			t.Fatalf("entry %d: %v", i, err)
+		}
+		if b := picture.Bounds(); b.Dx() != size || b.Dy() != size || entry[1] != entry[0] {
+			t.Fatalf("entry %d: says %d, picture is %v", i, size, b)
+		}
 	}
 }
