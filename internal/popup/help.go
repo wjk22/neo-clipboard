@@ -70,12 +70,13 @@ func (m *Model) Help() (keys, search [][2]string) {
 		case "Shift+Enter":
 			keys[len(keys)-1][1] = k[1] + "; with /nuts on, a text's translation"
 		case "Ctrl+Enter":
-			keys = append(keys, [2]string{"Ctrl+Tab", "with /nuts on: translate the entry the other way"})
+			keys = append(keys, [2]string{"Ctrl+Tab", "with /nuts on for two languages: translate the entry the other way"})
 		}
 	}
 	for _, s := range HelpSearch {
 		if s[0] == "/trash" {
 			search = append(search, [2]string{"/nuts en-pl", "translate what you copy both ways, shown in the preview, until /nuts off or the tray icon turns it off"})
+			search = append(search, [2]string{"/nuts en", "translate what you copy into one language, whatever it is in"})
 		}
 		search = append(search, s)
 	}

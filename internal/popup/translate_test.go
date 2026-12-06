@@ -32,6 +32,14 @@ func (f *fakeNuts) translate(how, text string) (string, Way, error) {
 	}
 	from, to := "en", "pl"
 	switch {
+	case !strings.ContainsAny(how, ":-"): // into one language; one already in it stays as it is
+		from, to = "en", how
+		if strings.ContainsAny(text, "ńś") {
+			from = "pl"
+		}
+		if from == to {
+			return text, Way{from, to}, nil
+		}
 	case strings.Contains(how, "-"):
 		from, to, _ = strings.Cut(how, "-")
 	case strings.ContainsAny(text, "ńś") || text == "hotel":
@@ -68,7 +76,9 @@ func TestParsePair(t *testing.T) {
 		"en:pt-br":    "en:pt-BR",
 		"zh-hant:en":  "zh-Hant:en",
 		"en-pt-br":    "",
-		"en":          "",
+		"en":          "en",
+		"de":          "de",
+		"english":     "",
 		"en-en":       "",
 		"english-pl":  "",
 		"off-pl:x":    "",
@@ -84,6 +94,78 @@ func TestParsePair(t *testing.T) {
 	}
 	if got := ShowPair("en:pt-BR"); got != "en⇄pt-BR" {
 		t.Errorf("shown as %q", got)
+	}
+	if got := ShowPair("en"); got != "→en" {
+		t.Errorf("one language shown as %q", got)
+	}
+}
+
+// /nuts en translates everything into one language. A text nuts finds in
+// it already is shown as already in it, asked for once, and Shift+Enter
+// pastes it as it is; Ctrl+Tab has no other way to go. It is a mode like a
+// pair: either replaces the other, and the tray keeps the last.
+func TestIntoOneLanguage(t *testing.T) {
+	m, s := open(t)
+	nuts := &fakeNuts{}
+	m.Translator = nuts.translate
+	english := add(t, s, store.New{Content: "Good morning"})
+	polish := add(t, s, store.New{Content: "Dzień dobry"})
+	m.Open(nil)
+
+	m.SetQuery("/nuts en")
+	if m.NutsHint() != "Enter translates everything into en" {
+		t.Errorf("hint %q", m.NutsHint())
+	}
+	if !m.RunNuts() || m.Pair != "en" || m.Last != "en" || !m.Translating() || !strings.Contains(m.Done, "→en") {
+		t.Fatalf("on: pair %q, last %q, done %q", m.Pair, m.Last, m.Done)
+	}
+
+	select1 := func(id int64) store.Entry {
+		t.Helper()
+		for i, e := range m.Entries {
+			if e.ID == id {
+				m.Selected = i
+				return e
+			}
+		}
+		t.Fatalf("entry %d is not listed", id)
+		return store.Entry{}
+	}
+	e := select1(polish.ID)
+	if got := arrive(t, m); got.Way != "pl → en" || got.Text != "[en] Dzień dobry" || got.Flips {
+		t.Errorf("Polish: %+v", got)
+	}
+	if text, _, err := m.Other(e); err != nil || text != "[en] Dzień dobry" {
+		t.Errorf("Shift+Enter on Polish: %q %v", text, err)
+	}
+	m.Flip()
+	if got := arrive(t, m); got.Way != "pl → en" {
+		t.Errorf("Ctrl+Tab turned it: %+v", got)
+	}
+
+	e = select1(english.ID)
+	if got := arrive(t, m); got.Note != "already en" || got.Text != "" || got.Way != "" {
+		t.Errorf("English: %+v", got)
+	}
+	if text, wait, err := m.Other(e); err != nil || wait != nil || text != "Good morning" {
+		t.Errorf("Shift+Enter on English: %q %v", text, err)
+	}
+	m.Translation(e)
+	m.Flip()
+	if got := nuts.asked(); !slices.Equal(got, []string{"en|Dzień dobry", "en|Good morning"}) {
+		t.Errorf("nuts was asked %q, want each once", got)
+	}
+
+	// A pair replaces it, and it a pair; the tray turns the last one on.
+	m.SetQuery("/nuts en-pl")
+	m.RunNuts()
+	if m.Pair != "en:pl" || m.Last != "en:pl" {
+		t.Errorf("/nuts en-pl after /nuts en: pair %q, last %q", m.Pair, m.Last)
+	}
+	m.SetQuery("/nuts en")
+	m.RunNuts()
+	if !m.SwitchTranslation() || m.Pair != "" || m.Last != "en" || !m.SwitchTranslation() || m.Pair != "en" {
+		t.Errorf("the tray with /nuts en: pair %q, last %q", m.Pair, m.Last)
 	}
 }
 
@@ -350,12 +432,12 @@ func TestHelpWithNuts(t *testing.T) {
 		all = append(all, l[0]+" "+l[1])
 	}
 	text := strings.Join(all, "\n")
-	for _, want := range []string{"Ctrl+Tab", "/nuts en-pl", "translation"} {
+	for _, want := range []string{"Ctrl+Tab", "/nuts en-pl", "/nuts en", "translation"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the help with nuts lacks %q", want)
 		}
 	}
-	if len(keys) != len(HelpKeys)+1 || len(search) != len(HelpSearch)+1 {
+	if len(keys) != len(HelpKeys)+1 || len(search) != len(HelpSearch)+2 {
 		t.Error("the help lost a line")
 	}
 }

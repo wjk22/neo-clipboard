@@ -166,3 +166,16 @@ func TestTheTwoSidesOfAText(t *testing.T) {
 		t.Errorf("the first paragraph beside its translation is %v, in sides of %d", row.Size, side)
 	}
 }
+
+// The label names the way; Ctrl+Tab only where there is another way to go.
+func TestTheLabelOfOneLanguage(t *testing.T) {
+	if label, _, _ := translation(popup.Shown{Way: "pl → en", Text: "x"}); label != "pl → en" {
+		t.Errorf("into one language: %q", label)
+	}
+	if label, _, _ := translation(popup.Shown{Way: "pl → en", Text: "x", Flips: true}); label != "pl → en  ·  Ctrl+Tab the other way" {
+		t.Errorf("between two: %q", label)
+	}
+	if label, lines, noted := translation(popup.Shown{Note: "already en"}); label != "" || !noted || lines[0][0].Text != "already en" {
+		t.Errorf("already in it: %q %v %v", label, lines, noted)
+	}
+}

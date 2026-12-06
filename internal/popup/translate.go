@@ -10,11 +10,13 @@ import (
 )
 
 // Translation, where nuts, the translator of the n suite, is installed.
-// /nuts en-pl turns it on for two languages, both ways, and /nuts off turns
-// it off; it stays on until then. While it is on, the preview of a text
-// shows the text and beside it its translation, and Shift+Enter pastes the
-// translation. nuts decides the way, and Ctrl+Tab translates the entry the
-// other way where it decided wrong. A new text copy is translated as it is
+// /nuts en-pl turns it on for two languages, both ways, /nuts en for one,
+// into which everything is translated, and /nuts off turns it off; it stays
+// on until then. While it is on, the preview of a text shows the text with
+// its translation, and Shift+Enter pastes the translation. nuts decides the
+// way, and between two languages Ctrl+Tab translates the entry the other
+// way where it decided wrong. A text nuts finds in the language it is to go
+// into is shown as already in it. A new text copy is translated as it is
 // recorded, in the background, so that the popup has it when it comes up;
 // otherwise only the entry that is shown, or pasted, is translated. The
 // translations are kept in memory, never in the history. A secret is never
@@ -32,25 +34,30 @@ func (w Way) String() string {
 }
 
 // Translator is nuts: how is what it is given to know the languages by, a
-// pair both ways as "en:pl" or one way as "pl-en". It gives the
+// pair both ways as "en:pl", one way as "pl-en", or one language to
+// translate everything into, as "en". It gives the
 // translation and the way it took, or nuts' own reason why there is none.
 type Translator func(how, text string) (string, Way, error)
 
-// nutsWord turns translation on and off: /nuts en-pl, /nuts off.
+// nutsWord turns translation on and off: /nuts en-pl, /nuts en, /nuts off.
 const nutsWord = "/nuts"
 
 // code is a language as BCP-47 writes it, in the lower case the search
 // field has.
 var code = regexp.MustCompile(`^[a-z]{2,3}(-[a-z0-9]{2,8})*$`)
 
-var errPair = errors.New("/nuts takes two languages, as /nuts en-pl, or with regions as /nuts en:pt-br; /nuts off turns it off")
+var errPair = errors.New("/nuts takes two languages, as /nuts en-pl, or with regions as /nuts en:pt-br, or one to translate everything into, as /nuts en; /nuts off turns it off")
 
-// ParsePair reads the two languages /nuts was given into the pair nuts
-// takes, as "en:pl". Two languages with a hyphen between them, or, where a
-// language has a region or a script, with a colon. The search field has no
-// capitals, so a region gets them back here: pt-br is pt-BR.
+// ParsePair reads the languages /nuts was given into what nuts takes: two
+// as "en:pl", with a hyphen between them or, where a language has a region
+// or a script, with a colon; or one language without either, as "en", into
+// which everything is translated. The search field has no capitals, so a
+// region gets them back here: pt-br is pt-BR.
 func ParsePair(s string) (string, error) {
 	s = strings.ToLower(s)
+	if !strings.ContainsAny(s, ":-") && code.MatchString(s) {
+		return s, nil
+	}
 	var a, b string
 	if i := strings.Index(s, ":"); i >= 0 {
 		a, b = s[:i], s[i+1:]
@@ -78,8 +85,22 @@ func canonical(code string) string {
 	return strings.Join(parts, "-")
 }
 
-// ShowPair is a pair as people see it: en⇄pl.
-func ShowPair(pair string) string { return strings.Replace(pair, ":", "⇄", 1) }
+// ShowPair is a pair as people see it, en⇄pl, and one language →en.
+func ShowPair(pair string) string {
+	if one(pair) {
+		return "→" + pair
+	}
+	return strings.Replace(pair, ":", "⇄", 1)
+}
+
+// one reports whether translation goes into one language, not between two.
+func one(pair string) bool { return pair != "" && !strings.Contains(pair, ":") }
+
+// already reports whether nuts found a text in the language it was to go
+// into: it names the same language on both sides of the way.
+func (v *version) already() bool {
+	return v.err == nil && v.way.From != "" && strings.EqualFold(v.way.From, v.way.To)
+}
 
 // Translating reports whether translation is on, and nuts there.
 func (m *Model) Translating() bool { return m.Translator != nil && m.Pair != "" }
@@ -189,10 +210,12 @@ func (m *Model) Ahead(e store.Entry) {
 	m.ask(e, true)
 }
 
-// Shown is an entry's translation as the preview shows it beside the text:
-// the way and the translation, or a note why there is none (yet).
+// Shown is an entry's translation as the preview shows it with the text:
+// the way and the translation, or a note why there is none (yet). Flips
+// says that Ctrl+Tab translates it the other way: between two languages.
 type Shown struct {
 	Way, Text, Note string
+	Flips           bool
 }
 
 // Translation is what the preview shows beside an entry; nothing where it
@@ -213,7 +236,10 @@ func (m *Model) Translation(e store.Entry) (Shown, bool) {
 	if v.err != nil {
 		return Shown{Note: "Not translated: " + v.err.Error()}, true
 	}
-	return Shown{Way: v.way.String(), Text: v.text}, true
+	if v.already() {
+		return Shown{Note: "already " + v.way.To}, true
+	}
+	return Shown{Way: v.way.String(), Text: v.text, Flips: !one(m.Pair)}, true
 }
 
 // TranslateError is why Shift+Enter has no translation to paste: words for
@@ -238,16 +264,20 @@ func (m *Model) Other(e store.Entry) (text string, wait <-chan struct{}, err err
 	if v.err != nil {
 		return "", nil, TranslateError{"Not translated: " + v.err.Error()}
 	}
+	if v.already() {
+		return e.Content, nil, nil
+	}
 	return v.text, nil, nil
 }
 
 // Flip is Ctrl+Tab: the selected text is translated the other way than it
 // was, for the times nuts took the wrong one, as with a word that is the
 // same in both languages. Where no way is known yet, it is the first
-// language of the pair into the second. The pair stays as it is.
+// language of the pair into the second. The pair stays as it is. Into one
+// language there is no other way, and it does nothing.
 func (m *Model) Flip() {
 	e, ok := m.Current()
-	if !ok || !m.listed() || !m.Translates(e) || e.Secret() {
+	if !ok || !m.listed() || !m.Translates(e) || e.Secret() || one(m.Pair) {
 		return
 	}
 	v := m.version(e)
@@ -343,9 +373,11 @@ func (m *Model) NutsHint() string {
 	case arg == "off":
 		return "Enter turns translation off"
 	case arg == "":
-		return "/nuts en-pl translates between two languages, both ways; /nuts off turns it off"
+		return "/nuts en-pl translates between two languages, both ways; /nuts en everything into one; /nuts off turns it off"
 	}
-	if pair, err := ParsePair(arg); err == nil {
+	if pair, err := ParsePair(arg); err == nil && one(pair) {
+		return "Enter translates everything into " + pair
+	} else if err == nil {
 		return "Enter translates " + ShowPair(pair)
 	}
 	return errPair.Error()

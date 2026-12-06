@@ -29,7 +29,8 @@ func nutsProgram() string {
 var way = regexp.MustCompile(`(\S+) → (\S+)`)
 
 // translator runs a program as nuts: how is what it is given to know the
-// languages by, a pair both ways as "en:pl" or one way as "pl-en".
+// languages by, a pair both ways as "en:pl", one way as "pl-en", or one
+// language to translate everything into, as "en".
 func translator(program string) popup.Translator {
 	return func(how, text string) (string, popup.Way, error) {
 		run := exec.Command(program, how)

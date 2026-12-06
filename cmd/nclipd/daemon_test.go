@@ -341,3 +341,60 @@ func TestTheTraySwitchesTranslation(t *testing.T) {
 		t.Errorf("/nuts off: %+v", item)
 	}
 }
+
+// /nuts en at copy: every text goes to nuts once, as "nuts en". One nuts
+// finds in English already is shown so, and Shift+Enter pastes it as it is;
+// the other one's translation.
+func TestIntoOneLanguageAtCopy(t *testing.T) {
+	home := t.TempDir()
+	s, err := store.Open(home, make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	nuts, given := fakeNuts(t)
+	arrived := make(chan struct{}, 16)
+	d := &daemon{home: home, store: s, unread: make(chan struct{}, 1)}
+	d.model = &popup.Model{Store: s, Now: time.Now, Translator: nuts, Pair: "en", Arrived: func() { arrived <- struct{}{} }}
+	at := time.Now()
+	for _, text := range []string{"Good morning", "Dzień dobry"} {
+		at = at.Add(time.Minute)
+		d.copied(platform.Copy{Text: text, At: at, App: "kate"})
+		select {
+		case <-arrived:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%q was not translated at copy", text)
+		}
+	}
+	entries, err := s.Find(store.Filter{})
+	if err != nil || len(entries) != 2 {
+		t.Fatal(len(entries), err)
+	}
+	other := func(e store.Entry) (string, bool, error) {
+		text, wait, err := d.model.Other(e)
+		if wait != nil {
+			<-wait
+			text, _, err = d.model.Other(e)
+		}
+		return text, true, err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, e := range entries {
+		shown, _ := d.model.Translation(e)
+		_, clip, err := clips(s, []int64{e.ID}, popup.PlainText, other)
+		switch e.Content {
+		case "Good morning":
+			if shown.Note != "already en" || err != nil || clip[0].Text != "Good morning" {
+				t.Errorf("English: shown %+v, Shift+Enter %+v %v", shown, clip, err)
+			}
+		case "Dzień dobry":
+			if shown.Way != "pl → en" || shown.Text != "[en] Dzień dobry" || err != nil || clip[0].Text != "[en] Dzień dobry" {
+				t.Errorf("Polish: shown %+v, Shift+Enter %+v %v", shown, clip, err)
+			}
+		}
+	}
+	if got := given(); !slices.Equal(got, []string{"en|Good morning", "en|Dzień dobry"}) {
+		t.Errorf("nuts was given %q, want each once", got)
+	}
+}

@@ -169,8 +169,8 @@ func (u *UI) preview(gtx C) D {
 // translation: the label with the way nuts took and Ctrl+Tab, and the
 // translation's lines; or a line that says why there is none (yet).
 func translation(tr popup.Shown) (label string, lines []Line, noted bool) {
-	if tr.Way != "" {
-		label = tr.Way + "  ·  Ctrl+Tab the other way"
+	if label = tr.Way; label != "" && tr.Flips {
+		label += "  ·  Ctrl+Tab the other way"
 	}
 	if tr.Note != "" {
 		return label, []Line{{{Text: tr.Note}}}, true

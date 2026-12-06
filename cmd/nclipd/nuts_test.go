@@ -28,6 +28,17 @@ func TestMain(m *testing.M) {
 		case text == "fail":
 			fmt.Fprintln(os.Stderr, "nuts: the endpoint http://10.8.0.217:8080/v1 is not reachable")
 			os.Exit(1)
+		case !strings.ContainsAny(how, ":-"): // into one language
+			from := "en"
+			if strings.Contains(text, "ń") {
+				from = "pl"
+			}
+			if from == how {
+				fmt.Println(text)
+			} else {
+				fmt.Printf("[%s] %s\n", how, text)
+			}
+			fmt.Fprintf(os.Stderr, "nuts: %s → %s\n", from, how)
 		case strings.Contains(how, "-"):
 			from, to, _ := strings.Cut(how, "-")
 			fmt.Printf("[%s] %s\n", to, text)
@@ -74,11 +85,17 @@ func TestTranslator(t *testing.T) {
 	if text, way, err := nuts("pl-en", "hotel"); err != nil || text != "[en] hotel" || way.String() != "pl → en" {
 		t.Errorf("one way: %q %v %v", text, way, err)
 	}
+	if text, way, err := nuts("en", "Dzień dobry"); err != nil || text != "[en] Dzień dobry" || way.String() != "pl → en" {
+		t.Errorf("into one language: %q %v %v", text, way, err)
+	}
+	if text, way, err := nuts("en", "Good morning"); err != nil || text != "Good morning" || way.String() != "en → en" {
+		t.Errorf("already in it: %q %v %v", text, way, err)
+	}
 	// nuts' own reason, without "nuts:", and without what it was given.
 	if text, _, err := nuts("en:pl", "fail"); err == nil || err.Error() != "the endpoint http://10.8.0.217:8080/v1 is not reachable" || text != "" {
 		t.Errorf("failing: %q %v", text, err)
 	}
-	if got, want := given(), []string{"en:pl|Dzień dobry", "en:pl|Good morning", "pl-en|hotel", "en:pl|fail"}; !reflect.DeepEqual(got, want) {
+	if got, want := given(), []string{"en:pl|Dzień dobry", "en:pl|Good morning", "pl-en|hotel", "en|Dzień dobry", "en|Good morning", "en:pl|fail"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("nuts was given %q, want %q", got, want)
 	}
 	// A program that isn't there.
