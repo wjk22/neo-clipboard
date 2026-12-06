@@ -816,20 +816,43 @@ func ClipboardSequence() uint32 {
 
 // PasteInto types Ctrl+V into a window, if that window is in front and the
 // clipboard still holds the write with the given mark, unchanged since the
-// given sequence number was read; see typing.paste.
-func PasteInto(target uintptr, sequence uint32, mark Mark) error {
+// given sequence number was read; see typing.paste. It reports a key that
+// was still held down and was let go to type it.
+func PasteInto(target uintptr, sequence uint32, mark Mark) (held string, err error) {
 	return desktop.paste(target, sequence, mark)
+}
+
+// modifier is a key held for another, as Windows tells it apart by side.
+type modifier struct {
+	vk       uint16
+	name     string
+	extended bool // sent with KEYEVENTF_EXTENDEDKEY
+}
+
+// modifiers are the keys that would make another shortcut of Ctrl+V. Ctrl
+// is among them only for being down: send types Ctrl itself, and lets go
+// of it at the end.
+var modifiers = []modifier{
+	{0xA0, "Shift", false}, {0xA1, "Shift", false},
+	{0xA2, "Ctrl", false}, {0xA3, "Ctrl", true},
+	{0xA4, "Alt", false}, {0xA5, "Alt", true},
+	{0x5B, "the Windows key", true}, {0x5C, "the Windows key", true},
+}
+
+func down(vk uint16) bool {
+	state, _, _ := pGetAsyncKeyState.Call(uintptr(vk))
+	return state&0x8000 != 0
 }
 
 // desktop is Windows as pasting sees it.
 var desktop = typing{
-	held: func() bool {
-		for _, vk := range []uintptr{0x10, 0x11, 0x12, 0x5B, 0x5C} { // Shift, Ctrl, Alt, the two Windows keys
-			if state, _, _ := pGetAsyncKeyState.Call(vk); state&0x8000 != 0 {
-				return true
+	held: func() string {
+		for _, m := range modifiers {
+			if down(m.vk) {
+				return m.name
 			}
 		}
-		return false
+		return ""
 	},
 	front: func() uintptr {
 		front, _, _ := pGetForegroundWindow.Call()
@@ -837,12 +860,25 @@ var desktop = typing{
 	},
 	sequence: ClipboardSequence,
 	mine:     mine,
+	// send presses Ctrl first and only then lets go of Shift, Alt or a
+	// Windows key that is still down: let go alone, Alt would hand the
+	// window's menu bar the keyboard and the Windows key would open Start.
+	// A key let go here is up for Windows from then on, also while the
+	// person still holds it.
 	send: func() error {
-		const control, keyUp = 0x11, 2
-		keys := []keyInput{
-			{kind: 1, vk: control}, {kind: 1, vk: 'V'},
-			{kind: 1, vk: 'V', flags: keyUp}, {kind: 1, vk: control, flags: keyUp},
+		const control, keyUp, extendedKey = 0x11, 2, 1
+		keys := []keyInput{{kind: 1, vk: control}}
+		for _, m := range modifiers {
+			if m.name == "Ctrl" || !down(m.vk) {
+				continue
+			}
+			k := keyInput{kind: 1, vk: m.vk, flags: keyUp}
+			if m.extended {
+				k.flags |= extendedKey
+			}
+			keys = append(keys, k)
 		}
+		keys = append(keys, keyInput{kind: 1, vk: 'V'}, keyInput{kind: 1, vk: 'V', flags: keyUp}, keyInput{kind: 1, vk: control, flags: keyUp})
 		if n, _, err := pSendInput.Call(uintptr(len(keys)), uintptr(unsafe.Pointer(&keys[0])), unsafe.Sizeof(keys[0])); int(n) != len(keys) {
 			return errors.New("Windows did not let nclip paste (" + err.Error() + "); the entry is on the clipboard")
 		}

@@ -387,9 +387,13 @@ func (d *daemon) send(clips []platform.Clip, _ popup.Form) {
 				log.Print("pasting: the window the popup was called from did not come back to the front; the entry is on the clipboard")
 				return
 			}
-			if err := platform.PasteInto(target, sequence, mark); err != nil {
+			held, err := platform.PasteInto(target, sequence, mark)
+			if err != nil {
 				log.Print("pasting: ", err)
 				return
+			}
+			if held != "" {
+				log.Print("pasting: ", held, " was still down; nclip let go of it and pasted")
 			}
 		}
 	}()

@@ -223,7 +223,12 @@ type pasteDesk struct {
 
 func (d *pasteDesk) typing() typing {
 	return typing{
-		held:     func() bool { d.held--; return d.held >= 0 },
+		held: func() string {
+			if d.held--; d.held >= 0 {
+				return "Shift"
+			}
+			return ""
+		},
 		front:    func() uintptr { return d.front },
 		sequence: func() uint32 { return d.sequence },
 		mine: func(m Mark) error {
@@ -253,13 +258,34 @@ func TestPasteTypesIntoTheTargetOnly(t *testing.T) {
 	ours, theirs := Mark{1}, Mark{2}
 	// All as it should be: the target gets the keys.
 	d := &pasteDesk{front: target, sequence: 7, mark: ours}
-	if err := d.typing().paste(target, 7, ours); err != nil || len(d.typed) != 1 || d.typed[0] != target {
-		t.Errorf("the plain case: %v, typed into %v", err, d.typed)
+	if held, err := d.typing().paste(target, 7, ours); err != nil || held != "" || len(d.typed) != 1 || d.typed[0] != target {
+		t.Errorf("the plain case: %q, %v, typed into %v", held, err, d.typed)
 	}
 	// The keys of the hotkey are still down for a moment: it waits.
 	d = &pasteDesk{front: target, sequence: 7, mark: ours, held: 5}
-	if err := d.typing().paste(target, 7, ours); err != nil || len(d.typed) != 1 || d.waits != 6 {
-		t.Errorf("keys held for a moment: %v, typed into %v after %d waits", err, d.typed, d.waits)
+	if held, err := d.typing().paste(target, 7, ours); err != nil || held != "" || len(d.typed) != 1 || d.waits != 6 {
+		t.Errorf("keys held for a moment: %q, %v, typed into %v after %d waits", held, err, d.typed, d.waits)
+	}
+	// Shift is held on, as after Shift+Enter while the person waits for the
+	// paste: it is let go, and the paste is typed. So is a key pressed during
+	// the last wait, or while the mark is read.
+	for name, d := range map[string]*pasteDesk{
+		"held on":               {front: target, sequence: 7, mark: ours, held: 1000},
+		"pressed meanwhile":     {front: target, sequence: 7, mark: ours},
+		"pressed while reading": {front: target, sequence: 7, mark: ours},
+	} {
+		switch name {
+		case "pressed meanwhile":
+			d.during = func(int) { d.held = 1 }
+		case "pressed while reading":
+			d.reading = func() { d.held = 1 }
+		}
+		if held, err := d.typing().paste(target, 7, ours); err != nil || held != "Shift" || len(d.typed) != 1 || d.typed[0] != target {
+			t.Errorf("Shift %s: %q, %v, typed into %v", name, held, err, d.typed)
+		}
+		if name == "held on" && d.waits != 71 {
+			t.Errorf("Shift held on: %d waits", d.waits)
+		}
 	}
 	for name, d := range map[string]*pasteDesk{
 		// Another window comes to the front after the target was brought
@@ -271,34 +297,26 @@ func TestPasteTypesIntoTheTargetOnly(t *testing.T) {
 		// Another nclip wrote after this one, before the sequence number was
 		// read: the number is that write's, and so is the mark.
 		"another nclip's write": {front: target, sequence: 7, mark: theirs},
-		"keys held on":          {front: target, sequence: 7, mark: ours, held: 1000},
 		// The mark can't be read: another program keeps the clipboard open.
 		"the clipboard is held by another program": {front: target, sequence: 7, mark: ours, busy: true},
 	} {
 		if name == "another window in front" {
 			d.during = func(int) { d.front = other }
 		}
-		if err := d.typing().paste(target, 7, ours); err == nil || len(d.typed) != 0 {
+		if _, err := d.typing().paste(target, 7, ours); err == nil || len(d.typed) != 0 {
 			t.Errorf("%s: %v, typed into %v", name, err, d.typed)
 		}
-	}
-	// A key pressed during the last wait stops it too.
-	d = &pasteDesk{front: target, sequence: 7, mark: ours}
-	d.during = func(int) { d.held = 1 }
-	if err := d.typing().paste(target, 7, ours); err == nil || len(d.typed) != 0 {
-		t.Errorf("a key pressed meanwhile: %v, typed into %v", err, d.typed)
 	}
 	// Reading the mark can take a moment, while another program has the
 	// clipboard open. What changes in that moment is seen: the mark was this
 	// write's, and still nothing is typed.
 	for name, change := range map[string]func(d *pasteDesk){
 		"another window came to the front": func(d *pasteDesk) { d.front = other },
-		"a key was pressed":                func(d *pasteDesk) { d.held = 1 },
 		"something else was copied":        func(d *pasteDesk) { d.sequence++ },
 	} {
 		d := &pasteDesk{front: target, sequence: 7, mark: ours}
 		d.reading = func() { change(d) }
-		if err := d.typing().paste(target, 7, ours); err == nil || len(d.typed) != 0 {
+		if _, err := d.typing().paste(target, 7, ours); err == nil || len(d.typed) != 0 {
 			t.Errorf("while the mark was read, %s: %v, typed into %v", name, err, d.typed)
 		}
 	}

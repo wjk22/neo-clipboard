@@ -121,7 +121,7 @@ func TestLivePaste(t *testing.T) {
 	// The target is in front: the text arrives there and nowhere else.
 	sequence, mark := copied("made up for the test, one")
 	front(t, a)
-	if err := live.paste(a, sequence, mark); err != nil {
+	if _, err := live.paste(a, sequence, mark); err != nil {
 		t.Fatal("the plain paste: ", err)
 	}
 	pump(400 * time.Millisecond)
@@ -141,7 +141,7 @@ func TestLivePaste(t *testing.T) {
 			front(t, b)
 		}
 	}
-	err = stolen.paste(a, sequence, mark)
+	_, err = stolen.paste(a, sequence, mark)
 	pump(400 * time.Millisecond)
 	if err == nil || text(a) != "" || text(b) != "" {
 		t.Errorf("another window came to the front: %v, A has %q, B has %q", err, text(a), text(b))
@@ -159,7 +159,7 @@ func TestLivePaste(t *testing.T) {
 			copied("copied by something else")
 		}
 	}
-	err = changed.paste(a, sequence, mark)
+	_, err = changed.paste(a, sequence, mark)
 	pump(400 * time.Millisecond)
 	if err == nil || text(a) != "" || text(b) != "" {
 		t.Errorf("the clipboard changed: %v, A has %q, B has %q", err, text(a), text(b))
@@ -175,18 +175,42 @@ func TestLivePaste(t *testing.T) {
 		t.Fatal("two writes have the same mark")
 	}
 	front(t, a)
-	err = live.paste(a, sequence, mark)
+	_, err = live.paste(a, sequence, mark)
 	pump(400 * time.Millisecond)
 	if err == nil || text(a) != "" || text(b) != "" {
 		t.Errorf("another nclip wrote: %v, A has %q, B has %q", err, text(a), text(b))
 	}
 	t.Log("another nclip wrote: ", err)
 	// And that other write, checked as its own, is typed.
-	if err := live.paste(a, sequence, other); err != nil {
+	if _, err := live.paste(a, sequence, other); err != nil {
 		t.Fatal("the other write's own paste: ", err)
 	}
 	pump(400 * time.Millisecond)
 	if text(a) != "written by another nclip" {
 		t.Errorf("the other write's own paste: A has %q", text(a))
 	}
+
+	// Shift and Alt are held on, as after Shift+Enter: nclip lets go of
+	// them and types the paste, and they are up afterwards.
+	blank()
+	sequence, mark = copied("made up for the test, five")
+	front(t, a)
+	press := func(vk uint16, flags uint32) {
+		k := []keyInput{{kind: 1, vk: vk, flags: flags}}
+		pSendInput.Call(1, uintptr(unsafe.Pointer(&k[0])), unsafe.Sizeof(k[0]))
+	}
+	press(0xA0, 0) // left Shift
+	press(0xA4, 0) // left Alt
+	pump(50 * time.Millisecond)
+	letGo, err := live.paste(a, sequence, mark)
+	pump(400 * time.Millisecond)
+	if err != nil || letGo == "" || text(a) != "made up for the test, five" || text(b) != "" {
+		t.Errorf("Shift and Alt held: %q, %v, A has %q, B has %q", letGo, err, text(a), text(b))
+	}
+	if down(0xA0) || down(0xA4) {
+		t.Error("Shift or Alt is still down after the paste")
+		press(0xA0, 2)
+		press(0xA4, 2)
+	}
+	t.Log("held and let go: ", letGo)
 }
