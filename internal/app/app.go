@@ -97,6 +97,26 @@ type Config struct {
 	// left and the translation on the right; without it, stacked, the
 	// translation under the text.
 	Translation string `json:"translation,omitempty"`
+	// Theme is the popup's look: "light" or "dark", whatever the system's
+	// is; without it it is dark or light as the system is.
+	Theme string `json:"theme,omitempty"`
+}
+
+// The looks Theme names. Without one, the system's counts.
+const (
+	ThemeLight = "light"
+	ThemeDark  = "dark"
+)
+
+// Dark is whether the popup is dark; system is whether the system is.
+func (c Config) Dark(system bool) bool {
+	switch c.Theme {
+	case ThemeLight:
+		return false
+	case ThemeDark:
+		return true
+	}
+	return system
 }
 
 // SideBySide is Translation for a text beside its translation.
@@ -138,6 +158,9 @@ func LoadConfig(dir string) Config {
 	if c.Paste = strings.ToLower(strings.TrimSpace(c.Paste)); c.Paste != "copy" {
 		c.Paste = ""
 	}
+	if c.Theme = strings.ToLower(strings.TrimSpace(c.Theme)); c.Theme != ThemeLight && c.Theme != ThemeDark {
+		c.Theme = ""
+	}
 	return c
 }
 
@@ -177,8 +200,8 @@ func SaveConfig(dir string, c Config) error {
 		quoted, _ := json.Marshal(name)
 		raw = append(append(append(raw, quoted...), ':'), value...)
 	}
-	for _, name := range []string{"personas", "active", "hotkey", "ignore", "keep_days", "paste", "translation"} {
-		if value, has := parts[name]; has { // "paste" and "translation" are there only where they say something
+	for _, name := range []string{"personas", "active", "hotkey", "ignore", "keep_days", "paste", "translation", "theme"} {
+		if value, has := parts[name]; has { // "paste", "translation" and "theme" are there only where they say something
 			write(name, value)
 		}
 		delete(all, name)

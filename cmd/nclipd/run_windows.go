@@ -151,7 +151,7 @@ func run(home string, s *store.Store) error {
 		File:     app.ConfigFile(home),
 	}
 	d.theme = &ui.Theme{}
-	d.theme.SetDark(platform.DarkMode())
+	d.theme.SetDark(app.LoadConfig(home).Dark(platform.DarkMode()))
 	d.ui = ui.New(d.model, d.theme)
 	d.ui.Paste, d.ui.Hide, d.ui.Remember, d.ui.Paused = d.paste, d.escape, d.remember, d.paused.Load
 	d.ui.Invalidate = func() {
@@ -217,6 +217,7 @@ func (d *daemon) configure(c app.Config) error {
 	if err := app.SaveConfig(d.home, c); err != nil {
 		return err
 	}
+	d.theme.SetDark(app.LoadConfig(d.home).Dark(platform.DarkMode()))
 	d.setTray()
 	if c.Hotkey != before.Hotkey {
 		d.desk.SetHotkey(hotkey, func(err error) {
@@ -282,7 +283,7 @@ func (d *daemon) call(settings bool) {
 		}
 	}
 	cfg := app.LoadConfig(d.home)
-	dark := platform.DarkMode()
+	dark := cfg.Dark(platform.DarkMode())
 	d.theme.SetDark(dark)
 	d.model.Active = cfg.Active
 	d.model.Translator, d.model.Beside = nutsTranslator(), cfg.Translation == app.SideBySide

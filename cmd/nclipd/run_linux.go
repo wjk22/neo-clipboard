@@ -174,6 +174,7 @@ func (d *daemon) configure(c app.Config) error {
 	if err := app.SaveConfig(d.home, c); err != nil {
 		return err
 	}
+	d.theme.SetDark(app.LoadConfig(d.home).Dark(d.desk.DarkMode()))
 	d.setTray()
 	return nil
 }
@@ -262,7 +263,7 @@ func (d *daemon) call(settings bool) {
 		}
 	}
 	cfg := app.LoadConfig(d.home)
-	d.theme.SetDark(d.desk.DarkMode())
+	d.theme.SetDark(cfg.Dark(d.desk.DarkMode()))
 	d.model.Active = cfg.Active
 	d.model.Translator, d.model.Beside = nutsTranslator(), cfg.Translation == app.SideBySide
 	d.model.Open(cfg.Personas)

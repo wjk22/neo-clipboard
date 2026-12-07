@@ -1459,7 +1459,7 @@ type setup struct {
 
 func newSetup(t *testing.T, m *Model) *setup {
 	c := &setup{dir: t.TempDir()}
-	os.WriteFile(app.ConfigFile(c.dir), []byte(`{"personas": ["wojtek-work", "wojtek-private"], "active": "wojtek-work", "theme": "kept"}`), 0o600)
+	os.WriteFile(app.ConfigFile(c.dir), []byte(`{"personas": ["wojtek-work", "wojtek-private"], "active": "wojtek-work", "later": "kept"}`), 0o600)
 	m.Setup = &Setup{
 		Config: func() app.Config { return app.LoadConfig(c.dir) },
 		Save: func(cfg app.Config) error {
@@ -1479,6 +1479,29 @@ func newSetup(t *testing.T, m *Model) *setup {
 		File:         app.ConfigFile(c.dir),
 	}
 	return c
+}
+
+// The Theme row goes system, light, dark and round again, and config.json
+// keeps it; system is no key at all, as out of the box.
+func TestTheThemeSetting(t *testing.T) {
+	m, _ := open(t)
+	c := newSetup(t, m)
+	m.Open(nil)
+	m.Command('S')
+	for m.Set.Row().Is != SetTheme {
+		m.SettingsMove(1)
+	}
+	for _, want := range []struct{ value, theme string }{{"light", app.ThemeLight}, {"dark", app.ThemeDark}, {"system", ""}, {"light", app.ThemeLight}} {
+		m.SettingsEnter()
+		if r := m.Set.Row(); r.Is != SetTheme || !strings.HasPrefix(r.Value, want.value) || app.LoadConfig(c.dir).Theme != want.theme {
+			t.Fatalf("after Enter: %+v, config %q, want %q", r, app.LoadConfig(c.dir).Theme, want.theme)
+		}
+	}
+	for theme, dark := range map[string][2]bool{"": {false, true}, app.ThemeLight: {false, false}, app.ThemeDark: {true, true}} {
+		if got := (app.Config{Theme: theme}); got.Dark(false) != dark[0] || got.Dark(true) != dark[1] {
+			t.Errorf("theme %q: dark %v %v, want %v", theme, got.Dark(false), got.Dark(true), dark)
+		}
+	}
 }
 
 func TestSettings(t *testing.T) {
@@ -1706,7 +1729,7 @@ func TestSettings(t *testing.T) {
 	// What else was in the file is still there, and it reads as a person
 	// would write it.
 	raw, _ := os.ReadFile(app.ConfigFile(c.dir))
-	if !strings.Contains(string(raw), `"theme": "kept"`) || !strings.Contains(string(raw), "\"personas\": [\n    \"wojtek-club\"\n  ],\n  \"active\": \"wojtek-club\",\n  \"hotkey\"") {
+	if !strings.Contains(string(raw), `"later": "kept"`) || !strings.Contains(string(raw), "\"personas\": [\n    \"wojtek-club\"\n  ],\n  \"active\": \"wojtek-club\",\n  \"hotkey\"") {
 		t.Errorf("config.json:\n%s", raw)
 	}
 	// Esc leaves the page for the list, a second one the popup; the words

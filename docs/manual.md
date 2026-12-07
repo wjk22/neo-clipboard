@@ -171,6 +171,7 @@ Without nuts there is no `/nuts`: the word is searched for like any other, and n
 | **Start with Windows** | on or off; on Linux and on a Mac the row is **Start at login** |
 | **Apps to ignore** | programs whose copies are not recorded, by the name in their `#app:` tag, with commas between: `keepassxc, 1password` |
 | **Translation** | with nuts installed: how the preview shows a text with its translation, **stacked**, the translation under the text, as out of the box, or **side by side**; see [Translating](#translating) |
+| **Theme** | **system**, as out of the box: dark or light as Windows, the desktop or macOS is; or **light** or **dark**, whatever the system is. Enter goes from one to the next, and the popup changes at once. |
 | **Keep history** | forever by default, or a number of days. Entries older than that are deleted for good, within the hour. What is tagged `#keep` or `#pin` stays (see [Pins and kept entries](#pins-and-kept-entries)), and so does what is in the trash. |
 | **Recovery words** | Enter shows the 24 words on the page, Enter again hides them; see [The recovery words](#the-recovery-words) |
 | **Pictures folder** | Enter opens it in Explorer, on Linux in your file manager, on a Mac in the Finder |
@@ -188,7 +189,7 @@ Underneath is a plain file, `%LOCALAPPDATA%\nclip\config.json`, which you can ed
 }
 ```
 
-`active` is the default persona, and `keep_days` 0 is forever. With nuts installed, `"translation": "side by side"` puts a translation beside its text instead of under it. What you change in the file counts the next time it is needed; a hotkey written there counts from the next start of `nclipd`. If the hotkey is taken when nclipd starts, `nclipd.log` says so and the tray icon still opens the popup. Start with Windows is not in the file: it is the entry `nclip` among Windows' own startup programs.
+`active` is the default persona, and `keep_days` 0 is forever. With nuts installed, `"translation": "side by side"` puts a translation beside its text instead of under it. `"theme": "light"` or `"theme": "dark"` keeps the popup in that look; without it, the popup is dark or light as the system is. What you change in the file counts the next time it is needed; a hotkey written there counts from the next start of `nclipd`. If the hotkey is taken when nclipd starts, `nclipd.log` says so and the tray icon still opens the popup. Start with Windows is not in the file: it is the entry `nclip` among Windows' own startup programs.
 
 ### The tray icon
 

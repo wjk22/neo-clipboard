@@ -1,6 +1,7 @@
 package popup
 
 import (
+	"cmp"
 	"fmt"
 	"runtime"
 	"slices"
@@ -60,7 +61,11 @@ const (
 	SetFile
 	SetPaste
 	SetTranslation
+	SetTheme
 )
+
+// systemLook is what the Theme row calls the look it follows.
+var systemLook = map[string]string{"windows": "Windows", "darwin": "macOS"}[runtime.GOOS]
 
 // Row is one line of the settings page.
 type Row struct {
@@ -188,7 +193,15 @@ func (m *Model) rows() {
 		}
 		p.Rows = append(p.Rows, Row{Is: SetTranslation, Name: "Translation", Value: layout, Hint: "Enter switch: how the preview shows a text with its translation"})
 	}
+	theme := "system: dark or light as " + cmp.Or(systemLook, "the desktop") + " is"
+	switch c.Theme {
+	case app.ThemeLight:
+		theme = "light"
+	case app.ThemeDark:
+		theme = "dark"
+	}
 	p.Rows = append(p.Rows,
+		Row{Is: SetTheme, Name: "Theme", Value: theme, Hint: "Enter switch: system, light, dark"},
 		Row{Is: SetWords, Name: "Recovery words", Value: words, Hint: "Enter show or hide the 24 words that open the history"},
 		Row{Is: SetPictures, Name: "Pictures folder", Value: m.Setup.Pictures, Hint: "Enter open"},
 		Row{Is: SetFile, Name: "Config file", Value: m.Setup.File, Hint: "Enter open: all of this, to edit by hand"},
@@ -304,6 +317,9 @@ func (m *Model) SettingsEnter() {
 			m.rows()
 		case SetTranslation:
 			c.Translation = map[bool]string{true: app.SideBySide}[c.Translation != app.SideBySide]
+			m.save(c)
+		case SetTheme:
+			c.Theme = map[string]string{"": app.ThemeLight, app.ThemeLight: app.ThemeDark}[c.Theme]
 			m.save(c)
 		case SetIgnore:
 			p.Editing, p.Asks, p.Edit = true, "programs as their #app: tags name them, like keepassxc, 1password; nothing for none", strings.Join(c.Ignore, ", ")
